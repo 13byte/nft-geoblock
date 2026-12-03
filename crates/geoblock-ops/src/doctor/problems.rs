@@ -10,6 +10,7 @@
 //! update log, which appears with the first `update`.
 //! Must not: probe anything.
 
+use geoblock_core::compile::plan::MapName;
 use geoblock_kernel::verify::KernelState;
 
 use crate::report::{Problem, Severity};
@@ -128,7 +129,7 @@ pub(crate) fn derive(report: &DoctorReport) -> Vec<Problem> {
             out.push(Problem::new(
                 "kernel_deep_mismatch",
                 Severity::Error,
-                format!("map elements differ: {}", deep.mismatched.join(", ")),
+                format!("map elements differ: {}", MapName::join(&deep.mismatched)),
             ));
         }
         if let Some(error) = &deep.error {

@@ -244,7 +244,11 @@ fn tiers_drills_and_failures() {
     let deep = run(&env, forced_deep(), t);
     assert_eq!(deep.deep.matches, Some(false));
     assert!(
-        deep.deep.repaired && deep.deep.mismatched.contains(&"src4".to_owned()),
+        deep.deep.repaired
+            && deep
+                .deep
+                .mismatched
+                .contains(&geoblock_core::compile::plan::MapName::Src4),
         "{deep:#?}"
     );
     assert_eq!(writes(&env), 1);

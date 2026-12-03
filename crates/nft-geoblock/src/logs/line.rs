@@ -13,18 +13,16 @@
 //! `2026-12-03 00:42:04  update  download  ok  1234 ms  op=0123456789abcdef  {"bytes":1}` (`FAILED`
 //! for `ok:false`; the detail object as stored, left out when it is `{}` or `null`). A missing
 //! value prints as `-`.
-//! Invariants: a kernel line must deserialize into `LogRecord`, an event line into `OpEvent`, or
-//! it is malformed (invalid UTF-8 and cut lines included); events are hidden whenever a filter
-//! is given, before they are parsed.
+//! Invariants: a kernel line must deserialize into `LogRecord`, an event line into
+//! `geoblock_state::oplog::StoredEvent` (a complete `geoblock.op.v1` object), or it is malformed
+//! (invalid UTF-8 and cut lines included); events are hidden whenever a filter is given, before
+//! they are parsed.
 //! Must not: rewrite or reorder a stored object in `--json` output.
 
-use std::borrow::Cow;
 use std::fmt::Write as _;
 
-use serde::Deserialize;
-use serde_json::value::RawValue;
-
 use geoblock_core::logline::LogRecord;
+use geoblock_state::oplog::StoredEvent;
 
 use crate::logs::{Filter, Stream};
 
@@ -34,23 +32,6 @@ pub enum Line {
     Show(String),
     Hidden,
     Malformed,
-}
-
-/// The fields of an operation-log line (`geoblock.op.v1`) the human view prints.
-#[derive(Deserialize)]
-struct OpEvent<'a> {
-    #[serde(borrow)]
-    ts: Cow<'a, str>,
-    #[serde(borrow)]
-    op_id: Cow<'a, str>,
-    #[serde(borrow)]
-    command: Cow<'a, str>,
-    #[serde(borrow)]
-    step: Cow<'a, str>,
-    ok: bool,
-    duration_ms: u64,
-    #[serde(borrow)]
-    detail: &'a RawValue,
 }
 
 /// `2026-12-03T00:42:04+09:00` -> `2026-12-03 00:42:04`; any other text as it is.
@@ -120,7 +101,7 @@ pub fn format(stream: Stream, bytes: &[u8], filter: &Filter, json: bool) -> Line
             if filter.active() {
                 return Line::Hidden;
             }
-            let Ok(event) = serde_json::from_str::<OpEvent>(text) else {
+            let Some(event) = StoredEvent::parse(text) else {
                 return Line::Malformed;
             };
             if json {
@@ -208,6 +189,22 @@ mod tests {
                 format(stream, stored.as_bytes(), &Filter::default(), true),
                 Line::Show(text.to_owned())
             );
+        }
+    }
+
+    #[test]
+    fn an_event_of_another_schema_is_not_an_event_of_the_stream() {
+        let other = EVENT.replace("geoblock.op.v1", "geoblock.op.v2");
+        assert_ne!(other, EVENT);
+        for json in [false, true] {
+            assert_eq!(
+                format(Stream::Update, other.as_bytes(), &Filter::default(), json),
+                Line::Malformed
+            );
+            assert!(matches!(
+                format(Stream::Update, EVENT.as_bytes(), &Filter::default(), json),
+                Line::Show(_)
+            ));
         }
     }
 

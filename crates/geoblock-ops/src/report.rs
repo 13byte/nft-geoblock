@@ -8,12 +8,13 @@
 use std::time::{Duration, Instant};
 
 use geoblock_core::canon::Sha256Hex;
+use geoblock_core::compile::plan::MapName;
 use geoblock_kernel::verify::KernelState;
 use geoblock_state::OpLog;
 use serde::Serialize;
-use serde_json::Value;
 
 use crate::error::{Code, OpsError};
+use crate::steplog::StepDetail;
 
 /// Which transaction an apply ran.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize)]
@@ -61,7 +62,7 @@ pub struct DeepReport {
     pub ran: bool,
     pub matches: Option<bool>,
     pub duration_ms: u64,
-    pub mismatched: Vec<String>,
+    pub mismatched: Vec<MapName>,
     pub repaired: bool,
     /// Code of the error that stopped the deep phase (`null` when it completed or did not
     /// run); phase 1 stays applied and reported.
@@ -153,7 +154,13 @@ impl<'a> Steps<'a> {
     }
 
     /// Record a step that started at `started`.
-    pub(crate) fn record(&mut self, name: &str, ok: bool, started: Instant, detail: Value) {
+    pub(crate) fn record(
+        &mut self,
+        name: &str,
+        ok: bool,
+        started: Instant,
+        detail: &StepDetail<'_>,
+    ) {
         let elapsed = started.elapsed();
         self.oplog.step(name, ok, elapsed, detail);
         self.list.push(StepReport {
@@ -168,17 +175,17 @@ impl<'a> Steps<'a> {
         &mut self,
         name: &str,
         action: impl FnOnce() -> Result<T, OpsError>,
-        detail: impl FnOnce(&T) -> Value,
+        detail: impl for<'t> FnOnce(&'t T) -> StepDetail<'t>,
     ) -> Result<T, OpsError> {
         let started = Instant::now();
         let result = action();
-        let value = match &result {
-            Ok(item) => detail(item),
+        match &result {
+            Ok(item) => self.record(name, true, started, &detail(item)),
             Err(error) => {
-                serde_json::json!({"error_code": error.code(), "error": error.to_string()})
+                let failed = StepDetail::failed(error.code().as_str(), error);
+                self.record(name, false, started, &failed);
             }
-        };
-        self.record(name, result.is_ok(), started, value);
+        }
         result
     }
 }
