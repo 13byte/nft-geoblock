@@ -41,7 +41,10 @@ the compatibility tests it is called the oracle.
   (`/var/log/iptables/`, `<var>/logs/geoip-update.log`) are neither read nor deleted.
 - Units: `nft-geoblock.service` (boot), `nft-geoblock-reconcile.service` + `.timer` (every minute),
   `nft-geoblock-update.service` + `.timer` (monthly: the 2nd at 03:00, up to 1 h random delay,
-  persistent).
+  persistent). Each service runs sandboxed (read-only system, system-call filter, no new
+  namespaces, `MemoryMax=2G`; boot and reconcile with `IPAddressDeny=any`) and with a
+  `TimeoutStartSec` above the worst case of its command's own timeouts (boot 780 s, reconcile
+  1200 s, update 1800 s).
 
 It does not own: any other nftables table (`ip filter`, `ip6 filter`, `sshguard`, Docker,
 libvirt, anything else), the FORWARD path, sshd, the log analysis tool that reads its output.
@@ -223,7 +226,7 @@ does.
 | Tier decision (pure), apply, reconcile, boot, update, doctor | `crates/geoblock-ops/src/` |
 | Arguments, envelope, exit codes, commands, log reading and following, schema | `crates/nft-geoblock/src/` |
 | Namespace suites | `tests/netns/` |
-| Units and log pipeline configuration | `config/` (syslog-ng snippet tested by `tests/syslog-ng/run.sh`) |
+| Units and log pipeline configuration | `config/` (syslog-ng snippet tested by `tests/syslog-ng/run.sh`; unit sandbox and limits by `tests/systemd/run.sh`, timeouts by `geoblock_ops::unit_limits`) |
 
 Dependency direction: `geoblock-core` <- `geoblock-state` <- `geoblock-dataset`; `geoblock-core` <- `geoblock-kernel`;
 all four <- `geoblock-ops` <- `nft-geoblock`. `geoblock-core` does no I/O; `geoblock-kernel` never opens the database;
@@ -243,6 +246,12 @@ all four <- `geoblock-ops` <- `nft-geoblock`. `geoblock-core` does no I/O; `geob
   run `scripts/check.sh --netns`. Kernel log prefixes (`GEOBLOCK-ACCEPT-<TOKEN>: `,
   `GEOBLOCK-DROP-<TOKEN>: `) and rate limits are a contract with the log analysis tool: do not
   change them.
+- A change to a unit file (`config/systemd/`): run `tests/systemd/run.sh` as root, with
+  `--dataset <full-size bundle>` when memory is concerned and `--online-update` when the update
+  unit's sandbox is. It runs each unit's command under the unit's own directives in a
+  throw-away network namespace with a private state directory, so it is safe on a host that
+  runs the tool; it is not part of `scripts/check.sh` (root and systemd). A longer timeout in
+  the code needs a longer `TimeoutStartSec` (`cargo test -p geoblock-ops unit_limits`).
 - A change to JSON output: additive fields only within `geoblock.v1`; re-bless
   `crates/nft-geoblock/tests/golden/`.
 - The compatibility vectors (`crates/*/tests/vectors`) are never regenerated: see "Namespace

@@ -126,7 +126,7 @@ All writes go through `nft -f -` with a script produced by `geoblock-core::compi
   and fails (the kernel stays open, as with the Python implementation). Its `nft -f` runs with
   a 30 s timeout (the table is tiny), so a boot that ends in the rescue, after a full apply that
   ran into its 120 s timeout, stays within 340 s of step timeouts plus the dataset load and
-  compile, below the boot unit's `TimeoutStartSec=360s`.
+  compile, well below the boot unit's `TimeoutStartSec=780s` (section 10).
 - delete: `delete table inet geoblock` (tests only).
 
 There is no intermediate state: the kernel switches generations atomically. The SSH invariant is
@@ -436,8 +436,12 @@ fixes, PR, merge.
   tier; the per-minute tier relies on the listing fingerprint and the kernel's element counts.
 - The MMDB conversion reproduces Python's output byte for byte: converting the month file behind
   the deployed dataset gave the same dataset hash (`crates/geoblock-dataset/examples/parity.rs`).
-- A full apply takes several seconds and several hundred MB in the `nft` process. Unit limits
-  (`TimeoutStartSec`) against the worst-case sum of the tool's own timeouts (nft apply 120 s,
+- A full apply takes several seconds and several hundred MB in the `nft` process: a unit's
+  cgroup peaks at about 930 MB with the full dataset (the tool, `nft` and the new table's
+  kernel memory; `tests/systemd/run.sh --dataset <bundle>`), against `MemoryMax=2G`. A unit
+  that reaches the limit loses its `nft` before the transaction commits: the table stays the
+  old one (at boot: the rescue path).
+- Unit limits (`TimeoutStartSec`) against the worst-case sum of the tool's own timeouts (nft apply 120 s,
   rescue apply 30 s, nft listing 30 s, `sshd -T` 30 s, one netlink request 10 s, writer lock
   30 s, 300 s for update, HTTP HEAD 30 s and GET 300 s; an element dump has only the 10 s
   silence bound per receive and takes about 18 s, so dumps are not in the sums, nor are the
@@ -448,26 +452,27 @@ fixes, PR, merge.
   Phase 1 after its lock, on its longest path (generation id 10 + shallow check 70 + policy
   apply 120 + read-back 50 + full apply after an interleaved commit 120 + read-back 90), is
   460 s, 600 s with both read-backs repeated, 630 s when it then fails:
-  - boot, 360 s: the rescue path after a full apply that did not commit is presence listing
+  - boot, 780 s: the rescue path after a full apply that did not commit is presence listing
     30 + lock 30 + generation id 10 + apply 120 + observation 30 + presence 30 + `sshd -T` 30 +
     rescue apply 30 + rescue listing 30 = 340 s, plus loading and compiling the dataset, so it
     fits. A committed apply reaches the rescue only when something else deletes the table
-    before its read-back (generation id and listing, +40 s = 380 s), which does not fit. With
+    before its read-back (generation id and listing, +40 s = 380 s). With
     the table absent, a committed apply whose read-back runs twice is 30 + 30 + 10 + 120 + 180
     = 370 s (430 s when it then fails: observation and presence); with the table present, boot
-    is presence 30 + lock 30 + phase 1 = 520 s (660 s, 690 s). A kill on these paths leaves
-    the new or the previous table in place.
-  - reconcile, 600 s: lock 30 + phase 1 = 490 s (630 s with both read-backs repeated, 660 s
-    when it then fails), so only the first fits. A deep mismatch adds lock 30 + the repair's
+    is presence 30 + lock 30 + phase 1 = 520 s (660 s, 690 s).
+  - reconcile, 1200 s: lock 30 + phase 1 = 490 s (630 s with both read-backs repeated, 660 s
+    when it then fails). A deep mismatch adds lock 30 + the repair's
     generation id 10 + full apply 120 + read-back 90 + lock 30 = 770 s, plus two element dumps;
     with every read-back repeated (or a repair that fails after them) up to 1000 s.
-  - update, 900 s: recovery lock 300 + HEAD 30 + GET 300 + publication lock 300 + the
+  - update, 1800 s: recovery lock 300 + HEAD 30 + GET 300 + publication lock 300 + the
     fallback phase 1 under that lock after a failed publication 460 = 1390 s (1530 s with
     read-back reruns, 1560 s when it then fails). A busy lock or a pending install transaction
     ends the run at once (exit 4 or 6), without a fallback reconcile.
-  Boot, reconcile and update fit their limits on every path in which no program, request or lock wait
-  stalls for its full timeout; the limits are not above the worst-case sums. A systemd kill on
-  the remaining paths is safe: an nft transaction is atomic (the table is the old or the new
+  Every limit is above the worst-case sum of its command plus an allowance for the work no
+  timeout bounds (60 s; 120 s more for the two dumps of a deep repair): the test
+  `geoblock_ops::unit_limits` computes the sums from the constants and reads the unit files, so
+  a longer timeout in the code fails until the unit follows. A systemd kill would still be
+  safe: an nft transaction is atomic (the table is the old or the new
   one), the kernel releases the `flock` with the process, and a proof is written only after
   verification, so the next run re-verifies (a killed update's candidate files are removed by a
   later update once older than an hour).

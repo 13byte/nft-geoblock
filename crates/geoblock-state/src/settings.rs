@@ -99,15 +99,20 @@ fn invalid(name: &str, value: &str) -> StateError {
     }
 }
 
+/// Default of `GEOBLOCK_RECONCILE_LOCK_TIMEOUT`.
+pub const RECONCILE_LOCK_TIMEOUT: Duration = Duration::from_secs(30);
+/// Default of `GEOBLOCK_UPDATE_LOCK_TIMEOUT`.
+pub const UPDATE_LOCK_TIMEOUT: Duration = Duration::from_secs(300);
+
 /// A lock timeout in seconds: unparsable, negative or NaN values are `InvalidSetting`; `inf`
 /// waits forever.
 fn lock_timeout(
     env: &BTreeMap<String, String>,
     name: &str,
-    default: f64,
+    default: Duration,
 ) -> Result<Option<Duration>, StateError> {
     let Some(raw) = env.get(name) else {
-        return Ok(Some(Duration::from_secs_f64(default)));
+        return Ok(Some(default));
     };
     let value = raw.trim().parse::<f64>().map_err(|_| invalid(name, raw))?;
     if value.is_infinite() && value > 0.0 {
@@ -165,8 +170,13 @@ impl Settings {
             })
             .filter(|value| *value >= 0.0)
             .unwrap_or(DEFAULT_DEEP_INTERVAL_SECONDS);
-        let reconcile_lock_timeout = lock_timeout(env, "GEOBLOCK_RECONCILE_LOCK_TIMEOUT", 30.0)?;
-        let update_lock_timeout = lock_timeout(env, "GEOBLOCK_UPDATE_LOCK_TIMEOUT", 300.0)?;
+        let reconcile_lock_timeout = lock_timeout(
+            env,
+            "GEOBLOCK_RECONCILE_LOCK_TIMEOUT",
+            RECONCILE_LOCK_TIMEOUT,
+        )?;
+        let update_lock_timeout =
+            lock_timeout(env, "GEOBLOCK_UPDATE_LOCK_TIMEOUT", UPDATE_LOCK_TIMEOUT)?;
         let kr_min_ipv4_threshold = match env.get("GEOBLOCK_KR_MIN_IPV4_THRESHOLD") {
             None => 1000,
             Some(raw) => raw
