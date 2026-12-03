@@ -394,8 +394,10 @@ impl TablePlan {
     }
 }
 
-/// One of the four verdict maps of the owned table.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+/// One of the four verdict maps of the owned table. Serialized as its nft name (`as_str`), also
+/// as a JSON object key.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum MapName {
     Always4,
     Always6,
@@ -418,6 +420,19 @@ impl MapName {
         }
     }
 
+    /// `names` as text, separated by `, `.
+    #[must_use]
+    pub fn join(names: &[MapName]) -> String {
+        let mut out = String::new();
+        for (index, name) in names.iter().enumerate() {
+            if index > 0 {
+                out.push_str(", ");
+            }
+            out.push_str(name.as_str());
+        }
+        out
+    }
+
     /// The address family of the map's keys.
     #[must_use]
     pub fn family(self) -> Family {
@@ -425,6 +440,12 @@ impl MapName {
             Self::Always4 | Self::Src4 => Family::V4,
             Self::Always6 | Self::Src6 => Family::V6,
         }
+    }
+}
+
+impl core::fmt::Display for MapName {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(self.as_str())
     }
 }
 

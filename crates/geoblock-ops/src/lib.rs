@@ -27,6 +27,7 @@ mod recover;
 mod render;
 mod report;
 mod status;
+mod steplog;
 #[cfg(test)]
 mod unit_limits;
 mod update;

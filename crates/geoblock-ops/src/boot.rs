@@ -29,7 +29,6 @@ use geoblock_kernel::{nft, sshd};
 use geoblock_state::error::Code as StateCode;
 use geoblock_state::{OpLog, StateError, Store, WriterLock};
 use serde::Serialize;
-use serde_json::json;
 
 use crate::ctx::Ctx;
 use crate::error::{Code, OpsError};
@@ -37,6 +36,7 @@ use crate::mutate::MUTATION_LOCK_TIMEOUT;
 use crate::reconcile::reconcile_locked;
 use crate::record;
 use crate::report::{ApplyMode, ApplyReport, ReconcileOptions};
+use crate::steplog::StepDetail;
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize)]
 pub struct BootReport {
@@ -94,10 +94,13 @@ fn record_boot_failure(
         Err(error) => Err(OpsError::State(error.clone())),
     };
     let outcome = match &recorded {
-        Ok(()) => json!({"firewall_status": status}),
-        Err(error) => json!({"error_code": error.code(), "error": error.to_string()}),
+        Ok(()) => StepDetail::Observed {
+            detail: None,
+            firewall_status: status,
+        },
+        Err(error) => StepDetail::failed(error.code().as_str(), error),
     };
-    oplog.step("record", recorded.is_ok(), Duration::ZERO, outcome);
+    oplog.step("record", recorded.is_ok(), Duration::ZERO, &outcome);
 }
 
 /// Restore the firewall at boot (see the module contract).
@@ -135,7 +138,11 @@ pub fn boot_restore(ctx: &Ctx, oplog: &mut OpLog, now: UtcSecond) -> Result<Boot
                 "rescue",
                 false,
                 started.elapsed(),
-                json!({"ports": [], "cause": cause, "error": problem}),
+                &StepDetail::Rescue {
+                    cause: &cause,
+                    error: Some(&problem),
+                    ports: &[],
+                },
             );
             record_boot_failure(ctx, oplog, &lock, "unattached", &detail, &cause, now);
             return Err(OpsError::RescueFailed(detail));
@@ -147,7 +154,11 @@ pub fn boot_restore(ctx: &Ctx, oplog: &mut OpLog, now: UtcSecond) -> Result<Boot
         "rescue",
         rescued.is_ok(),
         started.elapsed(),
-        json!({"ports": ports.as_slice(), "cause": cause}),
+        &StepDetail::Rescue {
+            cause: &cause,
+            error: None,
+            ports: ports.as_slice(),
+        },
     );
     rescued?;
     let detail = format!("rescue: {cause}");

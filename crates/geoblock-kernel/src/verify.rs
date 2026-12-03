@@ -22,6 +22,7 @@ use std::collections::BTreeMap;
 use std::time::Instant;
 
 use geoblock_core::canon::Sha256Hex;
+use geoblock_core::compile::plan::MapName;
 use geoblock_core::mapdigest::{self, MapDigest};
 use geoblock_core::net::Family;
 use geoblock_core::script::OWNED_TABLE_NAME;
@@ -73,22 +74,21 @@ pub struct ShallowStatus {
     pub fingerprint: Option<Sha256Hex>,
     pub markers: Markers,
     /// Kernel-reported element counts of the recorded maps (only maps the kernel reports).
-    pub counts: BTreeMap<String, u32>,
+    pub counts: BTreeMap<MapName, u32>,
 }
 
 /// One map a deep check dumps and compares.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExpectedMap {
-    pub name: String,
-    pub family: Family,
+    pub name: MapName,
     pub digest: MapDigest,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DeepStatus {
     pub matches: bool,
-    pub observed: BTreeMap<String, MapDigest>,
-    pub mismatched: Vec<String>,
+    pub observed: BTreeMap<MapName, MapDigest>,
+    pub mismatched: Vec<MapName>,
     pub interrupted_retries: u32,
     pub duration_ms: u64,
 }
@@ -152,8 +152,8 @@ pub(crate) fn differences(
 
 /// Count drift details, by map name order (pure).
 pub(crate) fn count_differences(
-    recorded: &BTreeMap<String, u32>,
-    observed: &BTreeMap<String, CountObservation>,
+    recorded: &BTreeMap<MapName, u32>,
+    observed: &BTreeMap<MapName, CountObservation>,
 ) -> Vec<String> {
     let mut found = Vec::new();
     for (name, want) in recorded {
@@ -219,13 +219,13 @@ pub(crate) fn classify(
 /// Folds observed counts into a classified status (pure part of `shallow`).
 pub(crate) fn apply_counts(
     status: &mut ShallowStatus,
-    recorded: &BTreeMap<String, u32>,
-    observed: &BTreeMap<String, CountObservation>,
+    recorded: &BTreeMap<MapName, u32>,
+    observed: &BTreeMap<MapName, CountObservation>,
 ) {
     status.counts = observed
         .iter()
         .filter_map(|(name, observation)| match observation {
-            CountObservation::Count(count) => Some((name.clone(), *count)),
+            CountObservation::Count(count) => Some((*name, *count)),
             _ => None,
         })
         .collect();
@@ -242,16 +242,18 @@ pub(crate) fn apply_counts(
     }
 }
 
-fn observe_counts(names: &[&String]) -> Result<BTreeMap<String, CountObservation>, KernelError> {
+fn observe_counts(
+    names: impl Iterator<Item = MapName>,
+) -> Result<BTreeMap<MapName, CountObservation>, KernelError> {
     let mut observed = BTreeMap::new();
     for name in names {
-        let observation = match netlink::set_count(OWNED_TABLE_NAME, name) {
+        let observation = match netlink::set_count(OWNED_TABLE_NAME, name.as_str()) {
             Ok(Some(count)) => CountObservation::Count(count),
             Ok(None) => CountObservation::NotReported,
             Err(KernelError::SetMissing { .. }) => CountObservation::Missing,
             Err(error) => return Err(error),
         };
-        observed.insert((*name).clone(), observation);
+        observed.insert(name, observation);
     }
     Ok(observed)
 }
@@ -263,7 +265,7 @@ pub fn shallow(
     programs: &Programs,
     expected: &Expected,
     recorded_fingerprint: Option<&Sha256Hex>,
-    recorded_counts: Option<&BTreeMap<String, u32>>,
+    recorded_counts: Option<&BTreeMap<MapName, u32>>,
 ) -> ShallowStatus {
     let mut status = classify(nft::list_owned(programs), expected, recorded_fingerprint);
     let Some(recorded) = recorded_counts else {
@@ -272,8 +274,7 @@ pub fn shallow(
     if !matches!(status.state, KernelState::Healthy | KernelState::Drift) {
         return status;
     }
-    let names: Vec<&String> = recorded.keys().collect();
-    match observe_counts(&names) {
+    match observe_counts(recorded.keys().copied()) {
         Ok(observed) => apply_counts(&mut status, recorded, &observed),
         Err(error) => {
             status.state = KernelState::Unknown;
@@ -286,14 +287,14 @@ pub fn shallow(
 /// One dump of a map: its normalised digest (`None` when the map is missing or its intervals
 /// overlap) and whether the kernel flagged the dump as interrupted.
 fn observe(map: &ExpectedMap) -> Result<(Option<MapDigest>, bool), KernelError> {
-    let dumped = match map.family {
-        Family::V4 => netlink::dump_verdict_map4(OWNED_TABLE_NAME, &map.name).map(|dump| {
+    let dumped = match map.name.family() {
+        Family::V4 => netlink::dump_verdict_map4(OWNED_TABLE_NAME, map.name.as_str()).map(|dump| {
             let digest = mapdigest::normalize4(dump.intervals)
                 .ok()
                 .map(|items| mapdigest::digest4(&items));
             (digest, dump.interrupted)
         }),
-        Family::V6 => netlink::dump_verdict_map6(OWNED_TABLE_NAME, &map.name).map(|dump| {
+        Family::V6 => netlink::dump_verdict_map6(OWNED_TABLE_NAME, map.name.as_str()).map(|dump| {
             let digest = mapdigest::normalize6(dump.intervals)
                 .ok()
                 .map(|items| mapdigest::digest6(&items));
@@ -362,10 +363,10 @@ pub fn deep(expected: &[ExpectedMap]) -> Result<DeepStatus, KernelError> {
                     interrupted_retries = interrupted_retries.saturating_add(1);
                     continue;
                 }
-                Step::Mismatch => mismatched.push(map.name.clone()),
+                Step::Mismatch => mismatched.push(map.name),
             }
             if let Some(digest) = digest {
-                observed.insert(map.name.clone(), digest);
+                observed.insert(map.name, digest);
             }
             break;
         }
@@ -485,16 +486,16 @@ mod tests {
     #[test]
     fn counts_turn_healthy_into_drift_naming_the_map() {
         let recorded = BTreeMap::from([
-            ("always4".to_owned(), 3),
-            ("src4".to_owned(), 100),
-            ("src6".to_owned(), 50),
-            ("always6".to_owned(), 2),
+            (MapName::Always4, 3),
+            (MapName::Src4, 100),
+            (MapName::Src6, 50),
+            (MapName::Always6, 2),
         ]);
         let observed = BTreeMap::from([
-            ("always4".to_owned(), CountObservation::Count(3)),
-            ("src4".to_owned(), CountObservation::Count(99)),
-            ("src6".to_owned(), CountObservation::Missing),
-            ("always6".to_owned(), CountObservation::NotReported),
+            (MapName::Always4, CountObservation::Count(3)),
+            (MapName::Src4, CountObservation::Count(99)),
+            (MapName::Src6, CountObservation::Missing),
+            (MapName::Always6, CountObservation::NotReported),
         ]);
         let mut status = classify(Ok(Some(listing('a', 'b', 'b', 1))), &expected(), None);
         apply_counts(&mut status, &recorded, &observed);
@@ -505,14 +506,14 @@ mod tests {
         );
         assert_eq!(
             status.counts,
-            BTreeMap::from([("always4".to_owned(), 3), ("src4".to_owned(), 99)])
+            BTreeMap::from([(MapName::Always4, 3), (MapName::Src4, 99)])
         );
 
-        let equal = BTreeMap::from([("src4".to_owned(), CountObservation::Count(100))]);
+        let equal = BTreeMap::from([(MapName::Src4, CountObservation::Count(100))]);
         let mut healthy = classify(Ok(Some(listing('a', 'b', 'b', 1))), &expected(), None);
         apply_counts(
             &mut healthy,
-            &BTreeMap::from([("src4".to_owned(), 100)]),
+            &BTreeMap::from([(MapName::Src4, 100)]),
             &equal,
         );
         assert_eq!(healthy.state, KernelState::Healthy);

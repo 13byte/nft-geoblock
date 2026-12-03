@@ -22,6 +22,7 @@ mod wire;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use geoblock_core::compile::plan::MapName;
 use geoblock_core::net::{Range4, Range6};
 use geoblock_core::script::OWNED_TABLE_NAME;
 use netlink_sys::{Socket, SocketAddr, protocols::NETLINK_NETFILTER};
@@ -206,14 +207,14 @@ pub fn set_count(table: &str, set: &str) -> Result<Option<u32>, KernelError> {
 ///
 /// # Errors
 /// As `set_count`, for the first failing set (a missing set is `SetMissing`).
-pub fn owned_set_counts(names: &[&str]) -> Result<BTreeMap<String, Option<u32>>, KernelError> {
+pub fn owned_set_counts(names: &[MapName]) -> Result<BTreeMap<MapName, Option<u32>>, KernelError> {
     let socket = open(SOCKET_BUFFER, RECV_TIMEOUT)?;
     let mut counts = BTreeMap::new();
     for (index, set) in names.iter().enumerate() {
         let seq = u32::try_from(index).map_or(u32::MAX, |index| index.saturating_add(SEQ));
         counts.insert(
-            (*set).to_owned(),
-            set_count_on(&socket, seq, OWNED_TABLE_NAME, set)?,
+            *set,
+            set_count_on(&socket, seq, OWNED_TABLE_NAME, set.as_str())?,
         );
     }
     Ok(counts)
