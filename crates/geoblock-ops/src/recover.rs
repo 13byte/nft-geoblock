@@ -14,11 +14,11 @@ use geoblock_core::country::CountryCode;
 use geoblock_dataset::JournalRecovery;
 use geoblock_state::{OpLog, Store, WriterLock};
 use serde::Serialize;
-use serde_json::json;
 
 use crate::ctx::Ctx;
 use crate::error::OpsError;
 use crate::mutate::MUTATION_LOCK_TIMEOUT;
+use crate::steplog::StepDetail;
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize)]
 pub struct RecoverReport {
@@ -47,11 +47,12 @@ pub fn recover_publication(ctx: &Ctx, oplog: &mut OpLog) -> Result<RecoverReport
         "recover",
         report.is_ok(),
         started.elapsed(),
-        match &report {
-            Ok(done) => {
-                json!({"journal": done.journal, "catalog_rewritten": done.catalog_rewritten})
-            }
-            Err(error) => json!({"error_code": error.code(), "error": error.to_string()}),
+        &match &report {
+            Ok(done) => StepDetail::Recovered {
+                catalog_rewritten: done.catalog_rewritten,
+                journal: done.journal,
+            },
+            Err(error) => StepDetail::failed(error.code().as_str(), error),
         },
     );
     Ok(report?)
@@ -72,24 +73,34 @@ pub fn migrate_db(
         "migrate_schema",
         migrated.is_ok(),
         started.elapsed(),
-        match &migrated {
-            Ok(m) => json!({"legacy_tables": m.legacy_tables, "dropped_legacy": m.dropped_legacy,
-                            "repaired_expiries": m.repaired_expiries}),
-            Err(e) => json!({"error_code": e.code(), "error": e.to_string()}),
+        &match &migrated {
+            Ok(m) => StepDetail::SchemaMigrated {
+                dropped_legacy: m.dropped_legacy,
+                legacy_tables: &m.legacy_tables,
+                repaired_expiries: m.repaired_expiries,
+            },
+            Err(error) => StepDetail::failed(error.code().as_str(), error),
         },
     );
     let migrated = migrated?;
     let mut store = Store::open_at(path)?;
     let started = Instant::now();
     let repaired = geoblock_dataset::recover_publication(&ctx.settings, &mut store, &lock);
-    oplog.step("recover", repaired.is_ok(), started.elapsed(), json!({}));
+    oplog.step(
+        "recover",
+        repaired.is_ok(),
+        started.elapsed(),
+        &StepDetail::Empty {},
+    );
     repaired?;
     let protected_added = store.ensure_protected_policies()?;
     oplog.step(
         "protected_policies",
         true,
         std::time::Duration::ZERO,
-        json!({ "added": protected_added }),
+        &StepDetail::ProtectedPolicies {
+            added: &protected_added,
+        },
     );
     Ok(MigrateDbReport {
         legacy_tables: migrated.legacy_tables,

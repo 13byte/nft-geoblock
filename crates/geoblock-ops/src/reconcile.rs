@@ -23,7 +23,6 @@ use geoblock_core::time::UtcSecond;
 use geoblock_kernel::verify::{self, Expected, KernelState};
 use geoblock_kernel::{netlink, netns};
 use geoblock_state::{OpLog, Store, WriterLock};
-use serde_json::json;
 
 use crate::apply::{self, PolicyApplied};
 use crate::ctx::Ctx;
@@ -36,6 +35,7 @@ use crate::report::{
     ApplyMode, ApplyReport, DeepReport, ReconcileOptions, ReconcileReport, Steps, VerifyTier,
     millis,
 };
+use crate::steplog::StepDetail;
 
 /// Reconcile under the writer lock, then the deep phase when due.
 pub fn reconcile(
@@ -132,7 +132,10 @@ fn failed(
         "record",
         recorded.is_ok(),
         std::time::Duration::ZERO,
-        json!({"firewall_status": record::python_status(state), "detail": detail}),
+        &StepDetail::Observed {
+            detail: Some(&detail),
+            firewall_status: record::python_status(state),
+        },
     );
     error
 }
@@ -148,7 +151,7 @@ fn prepare(
     let expired = steps.run(
         "expire",
         || store.delete_expired_overrides(now).map_err(OpsError::from),
-        |n| json!({"removed": n}),
+        |n| StepDetail::Expired { removed: *n },
     )?;
     let desired = bound_desired(&ctx.settings, store, lock, steps, now)?;
     Ok((expired, desired))
@@ -196,7 +199,10 @@ fn phase1(
                 "verify",
                 true,
                 started,
-                json!({"tier": "quick", "genid": observed.genid}),
+                &StepDetail::QuickChecked {
+                    genid: observed.genid,
+                    tier: VerifyTier::Quick,
+                },
             );
             (
                 Repair::None,
@@ -219,7 +225,11 @@ fn phase1(
                 "verify",
                 true,
                 started,
-                json!({"tier": "shallow", "state": status.state, "detail": status.detail}),
+                &StepDetail::ShallowChecked {
+                    detail: &status.detail,
+                    state: status.state,
+                    tier: VerifyTier::Shallow,
+                },
             );
             let same = proof.policy_hash == desired.policy_hash;
             let repair = decide::after_shallow(status.state, same, proof.overlap_free);
@@ -292,7 +302,9 @@ fn phase1(
                 now,
             )
         },
-        |()| json!({"proof_written": new_proof.is_some()}),
+        |()| StepDetail::ProofRecorded {
+            proof_written: new_proof.is_some(),
+        },
     )?;
     Ok(report(mode, tier, detail, desired))
 }

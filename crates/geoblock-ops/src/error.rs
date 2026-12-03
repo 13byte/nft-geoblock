@@ -10,6 +10,7 @@
 use core::fmt;
 
 use geoblock_core::canon::Sha256Hex;
+use geoblock_core::compile::plan::MapName;
 use geoblock_core::country::CountryCode;
 use geoblock_core::error::{Code as CoreCode, CoreError};
 use geoblock_dataset::DatasetError;
@@ -64,7 +65,7 @@ pub enum OpsError {
     RescueFailed(String),
     /// A deep mismatch was repaired by a full apply, and a dump of the new table still differs
     /// in these maps (sorted).
-    DeepRepairUnverified(Vec<String>),
+    DeepRepairUnverified(Vec<MapName>),
 }
 
 impl From<CoreError> for OpsError {
@@ -347,7 +348,7 @@ impl fmt::Display for OpsError {
                 f,
                 "the table applied to repair a deep mismatch still differs in map elements: {}; \
                  drift is recorded",
-                maps.join(", ")
+                MapName::join(maps)
             ),
         }
     }

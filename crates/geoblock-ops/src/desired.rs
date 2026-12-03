@@ -25,10 +25,10 @@ use geoblock_core::time::UtcSecond;
 use geoblock_dataset::{BundleMeta, load_active_catalog, recover_publication};
 use geoblock_kernel::verify::Expected;
 use geoblock_state::{Settings, Store, WriterLock};
-use serde_json::json;
 
 use crate::error::OpsError;
 use crate::report::Steps;
+use crate::steplog::StepDetail;
 
 /// What the store alone says.
 #[derive(Debug, Clone)]
@@ -167,13 +167,13 @@ fn recover(
     let started = Instant::now();
     let recovered = recover_publication(settings, store, lock);
     let detail = match &recovered {
-        Ok(outcome) => json!({
-            "journal": outcome.journal,
-            "catalog_rewritten": outcome.catalog_rewritten,
-        }),
-        Err(error) => json!({"error_code": error.code(), "error": error.to_string()}),
+        Ok(outcome) => StepDetail::Recovered {
+            catalog_rewritten: outcome.catalog_rewritten,
+            journal: outcome.journal,
+        },
+        Err(error) => StepDetail::failed(error.code().as_str(), error),
     };
-    steps.record("recover", recovered.is_ok(), started, detail);
+    steps.record("recover", recovered.is_ok(), started, &detail);
     recovered?;
     Ok(())
 }

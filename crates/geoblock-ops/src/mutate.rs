@@ -28,13 +28,13 @@ use geoblock_core::duration::{DurationSpec, expiry_from};
 use geoblock_core::time::UtcSecond;
 use geoblock_state::{Mutation, OpLog, PolicyMap, StateError, Store, WriterLock};
 use serde::Serialize;
-use serde_json::json;
 
 use crate::ctx::Ctx;
 use crate::desired::repaired_desired;
 use crate::error::OpsError;
 use crate::reconcile::reconcile_locked;
 use crate::report::{ApplyReport, ReconcileOptions, Steps};
+use crate::steplog::StepDetail;
 
 /// Writer-lock timeout of interactive mutations (oracle: 30 s).
 pub(crate) const MUTATION_LOCK_TIMEOUT: Duration = Duration::from_secs(30);
@@ -232,10 +232,13 @@ pub fn apply_request(
         "store",
         outcome.is_ok(),
         started.elapsed(),
-        match &outcome {
-            Ok(o) => json!({"revision_old": o.revision_old, "revision_new": o.revision_new,
-                            "mutations": translation.mutations.len()}),
-            Err(error) => json!({"error_code": error.code(), "error": error.to_string()}),
+        &match &outcome {
+            Ok(o) => StepDetail::Stored {
+                mutations: translation.mutations.len(),
+                revision_new: o.revision_new,
+                revision_old: o.revision_old,
+            },
+            Err(error) => StepDetail::failed(error.code().as_str(), error),
         },
     );
     let outcome = outcome?;

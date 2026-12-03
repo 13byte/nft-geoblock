@@ -1,10 +1,12 @@
 //! Contract: the operation log, JSON lines appended to `Settings::update_log_file` for the
 //! `update` command and to `Settings::ops_log_file` for every other command.
-//! Inputs: a command name, steps (name, ok, duration, detail), the clock.
+//! Inputs: a command name, steps (name, ok, duration, a `Detail`), the clock.
 //! Outputs: lines `{"schema":"geoblock.op.v1","ts","op_id","seq","command","step","ok",
 //! "duration_ms","detail"}` (keys in this order, compact; `ts` is local time with its numeric
-//! offset, `clock::local_rfc3339`), one `OpEvent` each; `read_tail` returns the newest events
-//! of the ops log's `<file>.1` then `<file>`.
+//! offset, `clock::local_rfc3339`; `detail` is the step's `Detail` as it serializes). A line
+//! reads back as an `OpEvent` (owned, `detail` parsed) or a `StoredEvent` (borrowed from the
+//! line, `detail` as stored); both refuse a line of another schema. `read_tail` returns the
+//! newest events of the ops log's `<file>.1` then `<file>`.
 //! Invariants: logging never fails an operation (failures are counted in `write_errors`); every
 //! line is written on an `O_APPEND` descriptor created `0600` (a missing directory is created
 //! `0750` whatever the umask; an existing directory keeps its mode), under an
@@ -15,6 +17,7 @@
 //! the first line is step `start`, the last (from `finish`) step `end`.
 //! Must not: panic, block for longer than another appender's single write, read the database.
 
+use std::borrow::Cow;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -22,7 +25,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
+use serde_json::value::RawValue;
 
 use crate::clock;
 use crate::error::StateError;
@@ -38,7 +42,72 @@ pub const ROTATE_BYTES: u64 = 8 * 1024 * 1024;
 /// `LogsDirectoryMode=` and syslog-ng's `dir-perm()` make it).
 pub const LOG_DIR_MODE: u32 = 0o750;
 
-/// One line of the operation log, fields in the stored key order.
+/// The `detail` of a step: a type that serializes as one JSON object. Only the types that
+/// describe a step implement it, so nothing else can be written as a detail.
+pub trait Detail: Serialize {}
+
+/// Detail of the `start` line.
+#[derive(Serialize)]
+struct Started {
+    pid: u32,
+}
+
+impl Detail for Started {}
+
+/// Detail of the `end` line.
+#[derive(Serialize)]
+struct Ended<'a> {
+    error_code: Option<&'a str>,
+}
+
+impl Detail for Ended<'_> {}
+
+/// One line as it is written, fields in the stored key order.
+#[derive(Serialize)]
+struct Line<'a, D: Detail + ?Sized> {
+    schema: &'a str,
+    ts: &'a str,
+    op_id: &'a str,
+    seq: u64,
+    command: &'a str,
+    step: &'a str,
+    ok: bool,
+    duration_ms: u64,
+    detail: &'a D,
+}
+
+/// One stored line as a reader sees it: every field borrowed from the line, `detail` exactly
+/// as it is stored.
+#[derive(Debug, Deserialize)]
+pub struct StoredEvent<'a> {
+    #[serde(borrow)]
+    pub schema: Cow<'a, str>,
+    #[serde(borrow)]
+    pub ts: Cow<'a, str>,
+    #[serde(borrow)]
+    pub op_id: Cow<'a, str>,
+    pub seq: u64,
+    #[serde(borrow)]
+    pub command: Cow<'a, str>,
+    #[serde(borrow)]
+    pub step: Cow<'a, str>,
+    pub ok: bool,
+    pub duration_ms: u64,
+    #[serde(borrow)]
+    pub detail: &'a RawValue,
+}
+
+impl<'a> StoredEvent<'a> {
+    /// The event `line` holds; `None` unless it is one complete `geoblock.op.v1` object.
+    #[must_use]
+    pub fn parse(line: &'a str) -> Option<StoredEvent<'a>> {
+        serde_json::from_str::<StoredEvent<'a>>(line)
+            .ok()
+            .filter(|event| event.schema == SCHEMA)
+    }
+}
+
+/// One line of the operation log read back whole, fields in the stored key order.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct OpEvent {
     pub schema: String,
@@ -186,17 +255,19 @@ impl OpLog {
             started: Instant::now(),
             write_errors: 0,
         };
-        log.write(
-            "start",
-            true,
-            Duration::ZERO,
-            json!({"pid": std::process::id()}),
-        );
+        let pid = std::process::id();
+        log.write("start", true, Duration::ZERO, &Started { pid });
         log
     }
 
     /// Record one step.
-    pub fn step(&mut self, name: &str, ok: bool, duration: Duration, detail: Value) {
+    pub fn step<D: Detail + ?Sized>(
+        &mut self,
+        name: &str,
+        ok: bool,
+        duration: Duration,
+        detail: &D,
+    ) {
         self.write(name, ok, duration, detail);
     }
 
@@ -204,29 +275,29 @@ impl OpLog {
     /// of lines that could not be written.
     pub fn finish(mut self, ok: bool, error_code: Option<&str>) -> u64 {
         let elapsed = self.started.elapsed();
-        self.write("end", ok, elapsed, json!({"error_code": error_code}));
+        self.write("end", ok, elapsed, &Ended { error_code });
         self.write_errors
     }
 
-    fn write(&mut self, step: &str, ok: bool, duration: Duration, detail: Value) {
-        let event = OpEvent {
-            schema: SCHEMA.to_owned(),
-            ts: clock::local_rfc3339(clock::now()),
-            op_id: self.id.clone(),
+    fn write<D: Detail + ?Sized>(&mut self, step: &str, ok: bool, duration: Duration, detail: &D) {
+        let line = Line {
+            schema: SCHEMA,
+            ts: &clock::local_rfc3339(clock::now()),
+            op_id: &self.id,
             seq: self.seq,
-            command: self.command.clone(),
-            step: step.to_owned(),
+            command: &self.command,
+            step,
             ok,
             duration_ms: millis(duration),
             detail,
         };
-        self.seq = self.seq.saturating_add(1);
-        let written = serde_json::to_string(&event)
+        let written = serde_json::to_string(&line)
             .map_err(std::io::Error::from)
             .and_then(|mut line| {
                 line.push('\n');
                 append(&self.path, &line)
             });
+        self.seq = self.seq.saturating_add(1);
         if written.is_err() {
             self.write_errors = self.write_errors.saturating_add(1);
         }
@@ -242,7 +313,8 @@ fn read_lines(path: &Path, out: &mut Vec<OpEvent>) -> Result<(), StateError> {
     // A torn or foreign line is skipped, not fatal: the log is diagnostic.
     out.extend(
         text.lines()
-            .filter_map(|line| serde_json::from_str::<OpEvent>(line).ok()),
+            .filter_map(|line| serde_json::from_str::<OpEvent>(line).ok())
+            .filter(|event| event.schema == SCHEMA),
     );
     Ok(())
 }
@@ -259,13 +331,92 @@ pub fn read_tail(settings: &Settings, max_lines: usize) -> Result<Vec<OpEvent>, 
 
 #[cfg(test)]
 mod tests {
-    use super::{LOG_DIR_MODE, OpLog, ROTATE_BYTES, read_tail, rotated_path};
+    use super::{
+        Detail, LOG_DIR_MODE, OpLog, ROTATE_BYTES, SCHEMA, StoredEvent, read_tail, rotated_path,
+    };
     use crate::error::Code;
     use crate::testutil::TempDir;
     use serde_json::{Value, json};
     use std::collections::BTreeMap;
     use std::os::unix::fs::PermissionsExt;
     use std::time::Duration;
+
+    /// Any JSON value as a detail, for these tests only.
+    impl Detail for Value {}
+
+    #[test]
+    fn a_written_line_reads_back_the_same_through_both_event_types() {
+        let dir = TempDir::new("oplog-views");
+        let settings = dir.settings();
+        let mut log = OpLog::start(&settings, "reconcile");
+        log.step(
+            "verify",
+            false,
+            Duration::from_millis(7),
+            &json!({"tier": "quick", "genid": 9}),
+        );
+        assert_eq!(log.finish(true, None), 0);
+        let text = std::fs::read_to_string(&settings.ops_log_file).unwrap();
+        let owned = read_tail(&settings, 10).unwrap();
+        assert_eq!(owned.len(), 3);
+        for (line, event) in text.lines().zip(&owned) {
+            let stored = StoredEvent::parse(line).unwrap();
+            assert_eq!(
+                (
+                    &*stored.schema,
+                    &*stored.ts,
+                    &*stored.op_id,
+                    stored.seq,
+                    &*stored.command,
+                    &*stored.step,
+                    stored.ok,
+                    stored.duration_ms,
+                ),
+                (
+                    event.schema.as_str(),
+                    event.ts.as_str(),
+                    event.op_id.as_str(),
+                    event.seq,
+                    event.command.as_str(),
+                    event.step.as_str(),
+                    event.ok,
+                    event.duration_ms,
+                )
+            );
+            assert_eq!(
+                serde_json::from_str::<Value>(stored.detail.get()).unwrap(),
+                event.detail
+            );
+            assert!(line.ends_with(&format!("\"detail\":{}}}", stored.detail.get())));
+        }
+        assert_eq!(owned[1].detail, json!({"tier": "quick", "genid": 9}));
+    }
+
+    #[test]
+    fn a_line_of_another_schema_or_a_cut_line_is_not_an_event() {
+        let dir = TempDir::new("oplog-foreign");
+        let settings = dir.settings();
+        let good = format!(
+            "{{\"schema\":\"{SCHEMA}\",\"ts\":\"2026-12-03T00:00:00+09:00\",\"op_id\":\"a\",\
+             \"seq\":0,\"command\":\"c\",\"step\":\"s\",\"ok\":true,\"duration_ms\":1,\"detail\":{{}}}}"
+        );
+        let other = good.replace(SCHEMA, "geoblock.op.v2");
+        let cut = &good[..good.len() - 12];
+        let no_seq = good.replace("\"seq\":0,", "");
+        assert!(StoredEvent::parse(&good).is_some());
+        for line in [other.as_str(), cut, no_seq.as_str(), "", "[]", "\"text\""] {
+            assert!(StoredEvent::parse(line).is_none(), "{line}");
+        }
+        std::fs::create_dir_all(settings.ops_log_file.parent().unwrap()).unwrap();
+        std::fs::write(
+            &settings.ops_log_file,
+            format!("{other}\n{cut}\n{good}\n{no_seq}\n"),
+        )
+        .unwrap();
+        let events = read_tail(&settings, 10).unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].step, "s");
+    }
 
     #[test]
     fn lines_have_the_documented_shape_and_key_order() {
@@ -276,7 +427,7 @@ mod tests {
             "apply",
             true,
             Duration::from_millis(1234),
-            json!({"mode": "policy", "n": 2}),
+            &json!({"mode": "policy", "n": 2}),
         );
         assert_eq!(log.finish(false, Some("kernel_apply_failed")), 0);
 
@@ -413,7 +564,7 @@ mod tests {
                             "s",
                             true,
                             Duration::ZERO,
-                            json!({"i": i, "pad": "x".repeat(300)}),
+                            &json!({"i": i, "pad": "x".repeat(300)}),
                         );
                     }
                     assert_eq!(log.finish(true, None), 0);
@@ -481,7 +632,7 @@ mod tests {
         std::fs::write(dir.path().join("file"), b"").unwrap();
         settings.ops_log_file = dir.path().join("file/inside/ops.jsonl");
         let mut log = OpLog::start(&settings, "x");
-        log.step("s", true, Duration::ZERO, json!({}));
+        log.step("s", true, Duration::ZERO, &json!({}));
         assert_eq!(log.finish(true, None), 3);
         assert!(read_tail(&settings, 5).is_err_and(|e| e.code() == Code::Io));
     }

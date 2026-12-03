@@ -19,17 +19,18 @@
 
 use std::time::Instant;
 
+use geoblock_core::compile::plan::MapName;
 use geoblock_core::time::UtcSecond;
 use geoblock_kernel::verify::{self, DeepStatus, ExpectedMap, KernelState};
 use geoblock_state::runtime::NftProof;
 use geoblock_state::{OpLog, Store, WriterLock, clock};
-use serde_json::json;
 
 use crate::ctx::Ctx;
 use crate::error::OpsError;
 use crate::reconcile::reconcile_locked;
 use crate::record;
 use crate::report::{DeepReport, ReconcileOptions};
+use crate::steplog::StepDetail;
 
 /// Whether the element dump is due (pure apart from the real clock).
 pub(crate) fn due(forced: bool, proof: &NftProof, interval: f64) -> bool {
@@ -50,17 +51,9 @@ pub(crate) fn expected_maps(proof: &NftProof) -> Vec<ExpectedMap> {
     proof
         .elements
         .iter()
-        .filter_map(|(name, digest)| {
-            let family = match name.as_str() {
-                "always4" | "src4" => geoblock_core::net::Family::V4,
-                "always6" | "src6" => geoblock_core::net::Family::V6,
-                _ => return None,
-            };
-            Some(ExpectedMap {
-                name: name.clone(),
-                family,
-                digest: digest.clone(),
-            })
+        .map(|(name, digest)| ExpectedMap {
+            name: *name,
+            digest: digest.clone(),
         })
         .collect()
 }
@@ -82,11 +75,14 @@ fn dump(
     let started = Instant::now();
     let result = verify::deep(&expected_maps(proof));
     let detail = match &result {
-        Ok(deep) => json!({"matches": deep.matches, "mismatched": deep.mismatched,
-                           "interrupted_retries": deep.interrupted_retries}),
-        Err(error) => json!({"error_code": error.code(), "error": error.to_string()}),
+        Ok(deep) => StepDetail::DeepChecked {
+            interrupted_retries: deep.interrupted_retries,
+            matches: deep.matches,
+            mismatched: &deep.mismatched,
+        },
+        Err(error) => StepDetail::failed(error.code().as_str(), error),
     };
-    oplog.step(step, result.is_ok(), started.elapsed(), detail);
+    oplog.step(step, result.is_ok(), started.elapsed(), &detail);
     result
         .map_err(|error| report.fail(&OpsError::from(error)))
         .ok()
@@ -170,7 +166,7 @@ fn record(
     }
     let detail = format!(
         "deep check: map elements differ: {}",
-        deep.mismatched.join(", ")
+        MapName::join(&deep.mismatched)
     );
     record::drift_without_proof(store, &detail, now)?;
     let options = ReconcileOptions {
@@ -184,7 +180,10 @@ fn record(
             "record",
             recorded.is_ok(),
             std::time::Duration::ZERO,
-            json!({"firewall_status": "drift", "detail": detail}),
+            &StepDetail::Observed {
+                detail: Some(&detail),
+                firewall_status: "drift",
+            },
         );
         return Err(error);
     }
@@ -214,7 +213,7 @@ fn recheck(
     }
     let detail = format!(
         "deep check after the repair: map elements differ: {}",
-        again.mismatched.join(", ")
+        MapName::join(&again.mismatched)
     );
     record::drift_without_proof(store, &detail, now)?;
     Err(OpsError::DeepRepairUnverified(again.mismatched.clone()))

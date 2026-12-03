@@ -18,13 +18,13 @@ use geoblock_core::time::UtcSecond;
 use geoblock_dataset::{DatasetError, UpdateOutcome, active_dataset_sha};
 use geoblock_state::{OpLog, StateError, Store, WriterLock};
 use serde::Serialize;
-use serde_json::json;
 
 use crate::ctx::Ctx;
 use crate::desired::count;
 use crate::error::OpsError;
 use crate::reconcile::reconcile_locked;
 use crate::report::{ReconcileOptions, ReconcileReport, StepReport};
+use crate::steplog::StepDetail;
 
 /// Whether `update` published a dataset.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize)]
@@ -62,14 +62,14 @@ pub fn update(
     let failed_at = run.steps.iter().find(|s| !s.ok).map(|s| s.name);
     for step in &run.steps {
         let detail = match (&run.result, Some(step.name) == failed_at) {
-            (Err(error), true) => json!({"error_code": error.code(), "error": error.to_string()}),
-            _ => json!({}),
+            (Err(error), true) => StepDetail::failed(error.code().as_str(), error),
+            _ => StepDetail::Empty {},
         };
         oplog.step(
             step.name.as_str(),
             step.ok,
             Duration::from_millis(step.duration_ms),
-            detail,
+            &detail,
         );
     }
     let steps: Vec<StepReport> = run
@@ -111,7 +111,7 @@ pub fn update(
             "publish_warnings",
             true,
             Duration::ZERO,
-            json!({ "warnings": warnings }),
+            &StepDetail::PublishWarnings { warnings },
         );
     }
     let reconcile = if apply {
