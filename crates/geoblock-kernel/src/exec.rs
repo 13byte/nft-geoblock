@@ -5,18 +5,24 @@
 //! pipes are always read to the end, so the child never blocks on them.
 //! Invariants: no shell; environment reduced to `PATH` and `LC_ALL=C`; stdin is fed from a
 //! writer thread while stdout and stderr are drained concurrently, so a 45 MB script cannot
-//! deadlock on a full pipe; on timeout the child is killed and reaped before returning. Helper
+//! deadlock on a full pipe; the child leads its own process group, and on timeout that whole
+//! group is killed (`SIGKILL`) and the child reaped before returning, so a helper the child
+//! started cannot keep the pipes open and hold the caller past the timeout. A child in its own
+//! group does not get the terminal's signals: when this process is interrupted, a running child
+//! finishes on its own (an `nft` transaction is atomic either way). Helper
 //! threads are started through `std::thread::Builder`: one that cannot be started is an `Io`
-//! error, returned after the child was killed and reaped (never a panic).
+//! error, returned after the group was killed and the child reaped (never a panic).
 //! A child killed by a signal reports status `128 + signal`.
 //! Must not: include stdin content in errors; leave a child unreaped.
 
 use std::io::{Read, Write};
-use std::os::unix::process::ExitStatusExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread::Builder;
 use std::time::{Duration, Instant};
+
+use rustix::process::{Pid, Signal, kill_process_group};
 
 use crate::error::{KernelError, trimmed_excerpt};
 
@@ -203,7 +209,9 @@ fn base_command(program: &Path, args: &[&str]) -> Command {
         .args(args)
         .env_clear()
         .env("PATH", CHILD_PATH)
-        .env("LC_ALL", "C");
+        .env("LC_ALL", "C")
+        // Its own process group, so a timeout can kill everything it started (`kill_group`).
+        .process_group(0);
     command
 }
 
@@ -256,8 +264,19 @@ fn joined<T>(
     }
 }
 
-/// Waits for `child`, polling with a growing pause; kills and reaps it at `deadline`.
-/// Returns `Ok(None)` on timeout.
+/// Kills the process group `child` leads. Only for a child that was not reaped yet: until
+/// then its pid, and with it the group id, cannot name anything else.
+fn kill_group(child: &mut Child) {
+    let group = i32::try_from(child.id()).ok().and_then(Pid::from_raw);
+    let killed = group.is_some_and(|group| kill_process_group(group, Signal::KILL).is_ok());
+    if !killed {
+        // The group is already empty, or cannot be signalled: the child itself at least.
+        let _ = child.kill();
+    }
+}
+
+/// Waits for `child`, polling with a growing pause; kills its process group and reaps it at
+/// `deadline`. Returns `Ok(None)` on timeout.
 fn wait_until(child: &mut Child, deadline: Instant) -> std::io::Result<Option<ExitStatus>> {
     let mut pause = Duration::from_millis(1);
     loop {
@@ -266,8 +285,8 @@ fn wait_until(child: &mut Child, deadline: Instant) -> std::io::Result<Option<Ex
         }
         let now = Instant::now();
         if now >= deadline {
-            // kill fails only when the child already exited; wait reaps it either way.
-            let _ = child.kill();
+            // The kill fails only when the child already exited; wait reaps it either way.
+            kill_group(child);
             child.wait()?;
             return Ok(None);
         }
@@ -276,10 +295,9 @@ fn wait_until(child: &mut Child, deadline: Instant) -> std::io::Result<Option<Ex
     }
 }
 
-/// Kills and reaps a child whose run is being abandoned.
+/// Kills the group of a child whose run is being abandoned, and reaps the child.
 fn reap(child: &mut Child) {
-    // kill fails only when the child already exited; wait reaps it either way.
-    let _ = child.kill();
+    kill_group(child);
     let _ = child.wait();
 }
 
@@ -351,6 +369,49 @@ mod tests {
         .unwrap_err();
         assert_eq!(error.code(), Code::Timeout);
         assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn timeout_kills_the_helpers_the_child_started() {
+        // The shell starts a helper that inherits both pipes and would hold them open for 30 s:
+        // the run can only return once the helper is dead too.
+        let dir = std::env::temp_dir().join(format!("geoblock-exec-group-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let pid_file = dir.join("helper.pid");
+        let script = format!("sleep 30 & echo $! > {}; wait", pid_file.display());
+        let started = Instant::now();
+        let error = run(sh(), &["-c", &script], None, Duration::from_millis(500)).unwrap_err();
+        assert_eq!(error.code(), Code::Timeout);
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "returned after {:?}",
+            started.elapsed()
+        );
+        let helper = std::fs::read_to_string(&pid_file).unwrap();
+        let state = std::fs::read_to_string(format!("/proc/{}/stat", helper.trim()))
+            .ok()
+            .and_then(|stat| {
+                let (_, rest) = stat.rsplit_once(") ")?;
+                rest.chars().next()
+            });
+        // Gone, or a zombie its new parent has not reaped yet.
+        assert!(matches!(state, None | Some('Z')), "helper state {state:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_child_runs_in_its_own_process_group() {
+        let output = run(
+            sh(),
+            &["-c", "echo $$; cut -d' ' -f5 /proc/$$/stat"],
+            None,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        let mut lines = text.lines();
+        assert_eq!(lines.next(), lines.next(), "pid equals pgid: {text}");
     }
 
     #[test]
