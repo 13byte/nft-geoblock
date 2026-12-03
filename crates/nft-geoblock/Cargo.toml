@@ -27,7 +27,7 @@ geoblock-ops.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 lexopt = "0.3"
-rustix = { version = "1.1", default-features = false, features = ["std", "fs"] }
+rustix = { version = "1.1", default-features = false, features = ["std", "fs", "event"] }
 
 [dev-dependencies]
 proptest.workspace = true

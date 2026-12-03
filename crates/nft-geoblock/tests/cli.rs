@@ -1,6 +1,7 @@
 //! Contract: end-to-end tests of the `nft-geoblock` binary that need no kernel: help, version, schema,
 //! usage errors, validation before any state is touched, `list` over a fixture state
-//! directory, the database precondition, and `logs` over a fixture operation log.
+//! directory, the database precondition, `logs` over a fixture operation log, and
+//! `logs --follow` ending when its reader goes away.
 //! Inputs: the built binary (`CARGO_BIN_EXE_nft-geoblock`), private directories under the temp dir.
 //! Invariants: the child environment is cleared except `PATH` and the `GEOBLOCK_*` variables set
 //! here, so the host's state and logs are never read; nothing outside the temp dir is written.
@@ -441,4 +442,37 @@ fn logs_json_prints_the_newest_stored_events_as_written() {
     let output = nft_geoblock(&["logs", "--stream", "update", "--json"], Some(dir.path()));
     assert_eq!(code(&output), 1);
     assert_eq!(error_code(&output), "log_file_unsafe");
+}
+
+#[test]
+fn logs_follow_on_quiet_logs_exits_when_its_reader_goes_away() {
+    let dir = TempDir::new("logs-follow-closed");
+    std::fs::create_dir_all(dir.path().join("logs")).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_nft-geoblock"))
+        .env_clear()
+        .args(["logs", "--follow", "--stream", "ops"])
+        .env("GEOBLOCK_VAR_DIR", dir.path())
+        .env("GEOBLOCK_LOG_DIR", dir.path().join("logs"))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    // Let it reach the follow loop, then close the read end. Nothing is ever appended to the
+    // log, so no write can report the closed pipe: only the wait between two polls can.
+    std::thread::sleep(Duration::from_millis(300));
+    drop(child.stdout.take());
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if std::time::Instant::now() >= deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("logs --follow kept running after its reader was gone");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(status.code(), Some(0));
 }
