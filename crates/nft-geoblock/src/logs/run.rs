@@ -1,23 +1,78 @@
 //! Contract: the `nft-geoblock logs` loop: history per selected stream, then optional following.
 //! Inputs: the selected `Source`s (output order), `LogsOptions`, whether `--json` was given, an
-//! output sink and a diagnostics sink.
+//! `Output` (the line sink, which also tells when its reader is gone) and a diagnostics sink.
 //! Outputs: one line per shown record (`line::format`) written to the output, each followed by
 //! `\n` and a flush; the number of malformed lines skipped, reported on the diagnostics sink after
 //! the history and after each following round that skipped any.
 //! Invariants: history is printed stream by stream in source order (no cross-stream time
 //! ordering); `--since-start` replaces history with the live files read from offset 0;
 //! following polls every stream in order every `POLL_INTERVAL` and never ends by itself; a
-//! closed output (EPIPE) is a clean end (`Ok`); a malformed line never stops the loop.
+//! closed output is a clean end (`Ok`), noticed on a write (EPIPE) or, while the logs are
+//! quiet, by the wait between two polls (`Output::closed_within`: `poll(2)` reports a pipe or
+//! socket whose reader is gone); a malformed line never stops the loop.
 //! Must not: write files, or retry a failed source silently.
 
 use std::cell::Cell;
 use std::io::{ErrorKind, Write};
+use std::os::fd::AsFd;
+use std::time::{Duration, Instant};
+
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
 use crate::error::CliError;
 use crate::logs::follow::{POLL_INTERVAL, Stop, Tracker};
 use crate::logs::line::Line;
 use crate::logs::tail::history;
 use crate::logs::{LogsOptions, Source, Stream, line};
+
+/// Where the lines go.
+pub trait Output: Write {
+    /// Wait up to `timeout`; true as soon as the reader of the output is gone (nothing written
+    /// from now on can arrive).
+    fn closed_within(&mut self, timeout: Duration) -> bool;
+}
+
+/// An output backed by a file descriptor (stdout).
+pub struct FdOutput<W>(pub W);
+
+impl<W: Write> Write for FdOutput<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
+    }
+}
+
+impl<W: Write + AsFd> Output for FdOutput<W> {
+    /// `poll(2)` with no requested events still reports `POLLERR` (a pipe without a reader) and
+    /// `POLLHUP` (a hung-up socket or terminal). A file or a live terminal reports nothing and
+    /// the call is a sleep.
+    fn closed_within(&mut self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let wait = Timespec {
+                tv_sec: i64::try_from(left.as_secs()).unwrap_or(i64::MAX),
+                tv_nsec: left.subsec_nanos().into(),
+            };
+            let mut fds = [PollFd::new(&self.0, PollFlags::empty())];
+            match poll(&mut fds, Some(&wait)) {
+                Ok(_) => {
+                    let gone = PollFlags::ERR | PollFlags::HUP | PollFlags::NVAL;
+                    return fds.iter().any(|fd| fd.revents().intersects(gone));
+                }
+                Err(rustix::io::Errno::INTR) if !left.is_zero() => {}
+                Err(_) => {
+                    // Not pollable: keep the cadence and let the next write tell.
+                    std::thread::sleep(left);
+                    return false;
+                }
+            }
+        }
+    }
+}
 
 fn write_line(out: &mut impl Write, text: &str) -> Result<(), Stop> {
     let result = out
@@ -49,7 +104,7 @@ fn run_inner(
     sources: &[Source],
     options: &LogsOptions,
     json: bool,
-    out: &mut impl Write,
+    out: &mut impl Output,
     err: &mut impl Write,
 ) -> Result<(), Stop> {
     let malformed = Cell::new(0_u64);
@@ -91,7 +146,9 @@ fn run_inner(
         if !options.follow {
             return Ok(());
         }
-        std::thread::sleep(POLL_INTERVAL);
+        if out.closed_within(POLL_INTERVAL) {
+            return Err(Stop::Closed);
+        }
     }
 }
 
@@ -100,7 +157,7 @@ pub fn run(
     sources: &[Source],
     options: &LogsOptions,
     json: bool,
-    out: &mut impl Write,
+    out: &mut impl Output,
     err: &mut impl Write,
 ) -> Result<(), CliError> {
     match run_inner(sources, options, json, out, err) {
@@ -111,12 +168,14 @@ pub fn run(
 
 #[cfg(test)]
 mod tests {
+    use std::io::Write;
     use std::path::Path;
+    use std::time::{Duration, Instant};
 
     use geoblock_state::Settings;
     use serde_json::Value;
 
-    use super::run;
+    use super::{FdOutput, Output, run};
     use crate::logs::testdir::TempDir;
     use crate::logs::{Filter, LogsOptions, Source, Stream, StreamSelect};
 
@@ -167,8 +226,41 @@ mod tests {
         dir
     }
 
+    /// An in-memory output whose reader goes away after `waits_left` waits (never, for `None`).
+    struct Sink {
+        bytes: Vec<u8>,
+        waits_left: Option<u32>,
+    }
+
+    impl Write for Sink {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.bytes.write(buf)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Output for Sink {
+        fn closed_within(&mut self, _timeout: Duration) -> bool {
+            match self.waits_left.as_mut() {
+                Some(0) => true,
+                Some(left) => {
+                    *left -= 1;
+                    false
+                }
+                None => false,
+            }
+        }
+    }
+
     fn collect(dir: &Path, options: &LogsOptions, json: bool) -> (Vec<u8>, Vec<u8>) {
-        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let mut out = Sink {
+            bytes: Vec::new(),
+            waits_left: None,
+        };
+        let mut err = Vec::new();
         run(
             &sources(dir, options.streams),
             options,
@@ -177,7 +269,55 @@ mod tests {
             &mut err,
         )
         .unwrap();
-        (out, err)
+        (out.bytes, err)
+    }
+
+    #[test]
+    fn following_quiet_logs_ends_when_the_reader_of_the_output_is_gone() {
+        let dir = fixture();
+        let options = LogsOptions {
+            follow: true,
+            lines: 1,
+            streams: StreamSelect::One(Stream::Update),
+            ..LogsOptions::default()
+        };
+        let mut out = Sink {
+            bytes: Vec::new(),
+            waits_left: Some(2),
+        };
+        // Nothing is appended: only the wait between two polls can end the loop.
+        run(
+            &sources(dir.path(), options.streams),
+            &options,
+            true,
+            &mut out,
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(lines(&out.bytes).len(), 1, "the history line only");
+    }
+
+    #[test]
+    fn a_pipe_without_a_reader_is_closed_and_a_pipe_with_one_is_not() {
+        let (reader, writer) = std::io::pipe().unwrap();
+        let mut out = FdOutput(writer);
+        let started = Instant::now();
+        assert!(!out.closed_within(Duration::from_millis(100)));
+        assert!(
+            started.elapsed() >= Duration::from_millis(100),
+            "waits the whole time"
+        );
+        drop(reader);
+        let started = Instant::now();
+        assert!(out.closed_within(Duration::from_secs(60)));
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "returns at once"
+        );
+        // A regular file never reports a missing reader.
+        let dir = TempDir::new("logs-output-file");
+        let file = std::fs::File::create(dir.path().join("out")).unwrap();
+        assert!(!FdOutput(file).closed_within(Duration::from_millis(10)));
     }
 
     #[test]
