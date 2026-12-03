@@ -27,6 +27,8 @@ mod recover;
 mod render;
 mod report;
 mod status;
+#[cfg(test)]
+mod unit_limits;
 mod update;
 
 pub use boot::{BootReport, boot_restore};
