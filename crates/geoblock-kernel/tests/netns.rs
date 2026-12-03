@@ -13,9 +13,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use geoblock_core::canon::Sha256Hex;
+use geoblock_core::compile::plan::MapName;
 use geoblock_core::compile::render::{ManagementPorts, render_delete, render_rescue};
 use geoblock_core::mapdigest;
-use geoblock_core::net::{Family, Range4, Range6};
+use geoblock_core::net::{Range4, Range6};
 use geoblock_kernel::verify::{self, Expected, ExpectedMap, KernelState};
 use geoblock_kernel::{KernelError, Programs, foreign, netlink, netns, nft};
 
@@ -113,35 +114,27 @@ fn expected_maps() -> Vec<ExpectedMap> {
     let d6 =
         |items: Vec<(Range6, String)>| mapdigest::digest6(&mapdigest::normalize6(items).unwrap());
     let net = |hi: u128| hi << 80;
-    let map = |name: &str, family, digest| ExpectedMap {
-        name: name.to_owned(),
-        family,
-        digest,
-    };
+    let map = |name, digest| ExpectedMap { name, digest };
     vec![
         map(
-            "always4",
-            Family::V4,
+            MapName::Always4,
             d4(vec![r4(0xcb00_7100, 0xcb00_71ff, "c4_KR")]),
         ),
         map(
-            "always6",
-            Family::V6,
+            MapName::Always6,
             d6(vec![r6(
                 net(0x2001_0db8_0001),
                 net(0x2001_0db8_0002) - 1,
                 "c6_KR",
             )]),
         ),
-        map("src4", Family::V4, d4(expected_src4())),
-        map("src6", Family::V6, d6(expected_src6())),
+        map(MapName::Src4, d4(expected_src4())),
+        map(MapName::Src6, d6(expected_src6())),
     ]
 }
 
-const MAPS: [&str; 4] = ["always4", "always6", "src4", "src6"];
-
-fn recorded_counts() -> BTreeMap<String, u32> {
-    netlink::owned_set_counts(&MAPS)
+fn recorded_counts() -> BTreeMap<MapName, u32> {
+    netlink::owned_set_counts(&MapName::ALL)
         .unwrap()
         .into_iter()
         .map(|(name, count)| (name, count.unwrap()))
@@ -205,10 +198,10 @@ fn owned_table_netlink_listing_and_verification() {
     assert_eq!(
         counts,
         BTreeMap::from([
-            ("always4".to_owned(), 1),
-            ("always6".to_owned(), 1),
-            ("src4".to_owned(), 7),
-            ("src6".to_owned(), 7),
+            (MapName::Always4, 1),
+            (MapName::Always6, 1),
+            (MapName::Src4, 7),
+            (MapName::Src6, 7),
         ])
     );
     assert_eq!(netlink::set_count(TABLE, "acc4").unwrap(), Some(0));
@@ -283,7 +276,7 @@ fn owned_table_netlink_listing_and_verification() {
     );
     let deep = verify::deep(&expected_maps()).unwrap();
     assert!(!deep.matches);
-    assert_eq!(deep.mismatched, ["src4"]);
+    assert_eq!(deep.mismatched, [MapName::Src4]);
     // ... and the count tier does not see it (same count), as designed.
     let same = verify::shallow(&programs, &expected, None, Some(&counts));
     assert_eq!(same.state, KernelState::Healthy, "{}", same.detail);
@@ -299,7 +292,7 @@ fn owned_table_netlink_listing_and_verification() {
         vec![r4(0xcb00_7100, 0xcb00_71ff, "jump c4_KR")]
     );
     let deep = verify::deep(&expected_maps()).unwrap();
-    assert_eq!(deep.mismatched, ["always4", "src4"]);
+    assert_eq!(deep.mismatched, [MapName::Always4, MapName::Src4]);
 
     // A removed element changes the count: shallow drift naming the map.
     sh("nft delete element inet geoblock src6 '{ fc00::/7 }'");
@@ -310,8 +303,11 @@ fn owned_table_netlink_listing_and_verification() {
     // A catch-all element cannot be decoded as an interval: that map is a mismatch, not an error.
     sh("nft add element inet geoblock src6 '{ * : accept }'");
     let deep = verify::deep(&expected_maps()).unwrap();
-    assert_eq!(deep.mismatched, ["always4", "src4", "src6"]);
-    assert!(!deep.observed.contains_key("src6"));
+    assert_eq!(
+        deep.mismatched,
+        [MapName::Always4, MapName::Src4, MapName::Src6]
+    );
+    assert!(!deep.observed.contains_key(&MapName::Src6));
     assert!(matches!(
         netlink::dump_verdict_map6(TABLE, "src6").unwrap_err(),
         KernelError::MapInvalid {
@@ -324,8 +320,8 @@ fn owned_table_netlink_listing_and_verification() {
         "nft delete map inet geoblock always6 2>/dev/null || { nft flush chain inet geoblock input; nft delete map inet geoblock always6; }",
     );
     let deep = verify::deep(&expected_maps()).unwrap();
-    assert!(deep.mismatched.contains(&"always6".to_owned()));
-    assert!(!deep.observed.contains_key("always6"));
+    assert!(deep.mismatched.contains(&MapName::Always6));
+    assert!(!deep.observed.contains_key(&MapName::Always6));
     let missing = verify::shallow(&programs, &expected, None, Some(&counts));
     assert_eq!(missing.state, KernelState::Drift);
     assert!(

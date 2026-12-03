@@ -151,7 +151,7 @@ SEQ are dropped). Key order is syslog-ng's; readers must not depend on it.
 | `cc` | string | the prefix token: a country code, `STATIC`, `OTHER`, `UNKNOWN` | never |
 | `src`, `dst` | string | addresses as the kernel prints them (IPv6 in full: `2001:0db8:0000:...`) | never for IP packets |
 | `sport`, `dport` | number | `SPT=`, `DPT=` | the protocol has no ports (ICMP, ICMPv6, ...) |
-| `proto` | string | `PROTO=` (`TCP`, `UDP`, `ICMP`, `ICMPv6`, or a number) | never for IP packets |
+| `proto` | string | the first word of `PROTO=` (`TCP`, `UDP`, `ICMP`, `ICMPv6`, or a number) | never for IP packets |
 | `flags` | array of strings | TCP flag words in kernel order (`CWR ECE URG ACK PSH RST SYN FIN`); IP flags such as `DF` are not included | not TCP, or no flag set |
 | `iface` | string | `IN=` | `IN=` is empty |
 | `len` | number | the first `LEN=` (IP length; UDP repeats the key for its own length) | never for IP packets |
@@ -164,7 +164,8 @@ SEQ are dropped). Key order is syslog-ng's; readers must not depend on it.
 `ops.jsonl` and `update.jsonl` hold `geoblock.op.v1` events, keys in this order:
 `schema`, `ts` (same convention as above; the offset comes from the system time zone, `TZ`
 else `/etc/localtime`, read by `jiff`; `+00:00` when it cannot be determined), `op_id`, `seq`, `command`, `step`, `ok`, `duration_ms`,
-`detail` (an object). Logging never fails a command.
+`detail` (an object, its keys in alphabetical order; one shape per step, `StepDetail` in
+`crates/geoblock-ops/src/steplog.rs`). Logging never fails a command.
 
 `nft-geoblock logs` prints, per selected stream in the order drop, access, ops, update, the
 newest `--lines` records (continuing into `<file>.1`), then with `--follow` new ones (rotation by
@@ -184,7 +185,8 @@ packet without ports; an event shows `FAILED` for `ok:false` and omits an empty 
 `--json` each record is printed exactly as stored, one object per line, no envelope.
 `--country`, `--verdict` and `--src` (a prefix of the stored `src` text) select kernel records
 and hide every event. A line that is not a record of its stream (for example a pre-JSON
-`drop.log` line, a cut line) is skipped and counted on stderr.
+`drop.log` line, a cut line, an event whose `schema` is not `geoblock.op.v1`) is skipped and
+counted on stderr.
 
 ## Kernel layout (layout version 1)
 

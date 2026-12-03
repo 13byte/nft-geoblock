@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 
 use geoblock_core::action::Verdict;
 use geoblock_core::canon::Sha256Hex;
+use geoblock_core::compile::plan::MapName;
 use geoblock_core::time::UtcSecond;
 use geoblock_kernel::nft::{InputHook, Markers};
 use geoblock_kernel::systemd::UnitState;
@@ -82,7 +83,7 @@ pub struct PolicySection {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct DeepSummary {
     pub matches: Option<bool>,
-    pub mismatched: Vec<String>,
+    pub mismatched: Vec<MapName>,
     pub duration_ms: u64,
     pub error: Option<String>,
 }
@@ -98,8 +99,8 @@ pub struct KernelSection {
     pub fingerprint_observed: Option<Sha256Hex>,
     pub genid_recorded: Option<u32>,
     pub genid_observed: Option<u32>,
-    pub counts_recorded: BTreeMap<String, u32>,
-    pub counts_observed: BTreeMap<String, u32>,
+    pub counts_recorded: BTreeMap<MapName, u32>,
+    pub counts_observed: BTreeMap<MapName, u32>,
     pub proof_at: Option<UtcSecond>,
     pub proof_age_seconds: Option<f64>,
     pub deep_at: Option<UtcSecond>,

@@ -19,7 +19,7 @@
 
 use std::collections::BTreeMap;
 
-use geoblock_core::compile::plan::{compile, compile_policy};
+use geoblock_core::compile::plan::{MapName, compile, compile_policy};
 use geoblock_core::compile::render::{render_full, render_policy};
 use geoblock_core::script::{LAYOUT_VERSION, NftScript};
 use geoblock_dataset::{DatasetError, load_active_dataset};
@@ -28,16 +28,13 @@ use geoblock_kernel::verify::{Expected, KernelState};
 use geoblock_kernel::{netlink, netns};
 use geoblock_state::clock;
 use geoblock_state::runtime::NftProof;
-use serde_json::json;
 
 use crate::ctx::Ctx;
 use crate::decide::sole_commit;
 use crate::desired::{Desired, count};
 use crate::error::OpsError;
 use crate::report::Steps;
-
-/// Interval maps of the layout, in proof order.
-pub(crate) const MAPS: [&str; 4] = ["always4", "always6", "src4", "src6"];
+use crate::steplog::StepDetail;
 
 /// Read-backs after an apply before giving up on a generation that keeps moving.
 const READ_BACK_ATTEMPTS: u32 = 2;
@@ -47,7 +44,7 @@ struct AppliedTable {
     genid: u32,
     listing: OwnedListing,
     /// The map element counts, when the read-back took them.
-    counts: BTreeMap<String, u32>,
+    counts: BTreeMap<MapName, u32>,
 }
 
 fn apply_script(ctx: &Ctx, script: &NftScript, steps: &mut Steps<'_>) -> Result<(), OpsError> {
@@ -55,7 +52,10 @@ fn apply_script(ctx: &Ctx, script: &NftScript, steps: &mut Steps<'_>) -> Result<
     steps.run(
         "nft_apply",
         || nft::apply(&ctx.programs, script).map_err(OpsError::from),
-        |()| json!({"kind": script.kind().as_str(), "bytes": bytes}),
+        |()| StepDetail::Applied {
+            bytes,
+            kind: script.kind().as_str(),
+        },
     )
 }
 
@@ -123,8 +123,8 @@ fn read_once(ctx: &Ctx, expected: &Expected, with_counts: bool) -> Result<Applie
 }
 
 /// Element counts the kernel reports for the four maps (maps it does not count are left out).
-fn kernel_counts() -> Result<BTreeMap<String, u32>, OpsError> {
-    Ok(netlink::owned_set_counts(&MAPS)?
+fn kernel_counts() -> Result<BTreeMap<MapName, u32>, OpsError> {
+    Ok(netlink::owned_set_counts(&MapName::ALL)?
         .into_iter()
         .filter_map(|(name, found)| found.map(|n| (name, n)))
         .collect())
@@ -149,7 +149,10 @@ pub(crate) fn full(
             }
             Ok(dataset)
         },
-        |d| json!({"sha256": d.sha256, "countries": d.countries.len()}),
+        |d| StepDetail::DatasetLoaded {
+            countries: d.countries.len(),
+            sha256: &d.sha256,
+        },
     )?;
     let plan = steps.run(
         "compile",
@@ -167,16 +170,19 @@ pub(crate) fn full(
             }
             Ok(plan)
         },
-        |p| {
-            json!({"chains": p.chains().len(), "overlap_free": p.overlap_free(),
-                   "elements": p.element_counts()})
+        |p| StepDetail::Compiled {
+            chains: p.chains().len(),
+            elements: p.element_counts(),
+            overlap_free: p.overlap_free(),
         },
     )?;
     drop(dataset);
     let script = steps.run(
         "render",
         || render_full(&plan).map_err(OpsError::from),
-        |s| json!({"bytes": s.as_str().len()}),
+        |s| StepDetail::Rendered {
+            bytes: s.as_str().len(),
+        },
     )?;
     apply_script(ctx, &script, steps)?;
     drop(script);
@@ -196,7 +202,7 @@ pub(crate) fn full(
                 elements: plan
                     .map_digests()
                     .iter()
-                    .map(|(name, digest)| (name.as_str().to_owned(), digest.clone()))
+                    .map(|(name, digest)| (name, digest.clone()))
                     .collect(),
                 kernel_counts: table.counts,
                 deep_at: None,
@@ -205,7 +211,11 @@ pub(crate) fn full(
                 accept_log_rate: Some(ctx.settings.accept_log_rate.as_python()),
             })
         },
-        |p| json!({"genid": p.genid, "fingerprint": p.fingerprint, "kernel_counts": p.kernel_counts}),
+        |p| StepDetail::FullVerified {
+            fingerprint: &p.fingerprint,
+            genid: p.genid,
+            kernel_counts: &p.kernel_counts,
+        },
     )
 }
 
@@ -238,12 +248,16 @@ pub(crate) fn policy(
             )
             .map_err(OpsError::from)
         },
-        |p| json!({"chains": p.chains().len()}),
+        |p| StepDetail::PolicyCompiled {
+            chains: p.chains().len(),
+        },
     )?;
     let script = steps.run(
         "render",
         || render_policy(&plan).map_err(OpsError::from),
-        |s| json!({"bytes": s.as_str().len()}),
+        |s| StepDetail::Rendered {
+            bytes: s.as_str().len(),
+        },
     )?;
     apply_script(ctx, &script, steps)?;
     let expected = desired.expected();
@@ -259,10 +273,11 @@ pub(crate) fn policy(
                 ..previous.clone()
             })
         },
-        |p| {
-            json!({"genid": p.genid, "genid_before": genid_before,
-                   "sole_commit": sole_commit(genid_before, p.genid),
-                   "fingerprint": p.fingerprint})
+        |p| StepDetail::PolicyVerified {
+            fingerprint: &p.fingerprint,
+            genid: p.genid,
+            genid_before,
+            sole_commit: sole_commit(genid_before, p.genid),
         },
     )?;
     Ok(if sole_commit(genid_before, proof.genid) {

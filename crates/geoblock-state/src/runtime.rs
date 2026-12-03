@@ -10,6 +10,7 @@
 use std::collections::BTreeMap;
 
 use geoblock_core::canon::{Sha256Hex, canonical_json_unicode};
+use geoblock_core::compile::plan::MapName;
 use geoblock_core::mapdigest::MapDigest;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -61,11 +62,12 @@ pub struct NftProof {
     pub policy_hash: Sha256Hex,
     /// SHA-256 of `nft -s -t list table inet geoblock`.
     pub fingerprint: Sha256Hex,
-    /// Expected interval digests of `always4`, `always6`, `src4`, `src6` (from the compiled plan).
-    pub elements: BTreeMap<String, MapDigest>,
+    /// Expected interval digests of the verdict maps (from the compiled plan). A proof that
+    /// names anything but a verdict map does not parse, and reads as no proof.
+    pub elements: BTreeMap<MapName, MapDigest>,
     /// Element counts the kernel reported for those maps right after the apply (empty when the
     /// kernel does not report counts). The per-tick check compares against these.
-    pub kernel_counts: BTreeMap<String, u32>,
+    pub kernel_counts: BTreeMap<MapName, u32>,
     /// Python `time.time()` of the last full element dump that matched `elements`; `None` until
     /// one has run for this apply.
     pub deep_at: Option<f64>,
@@ -81,6 +83,7 @@ pub struct NftProof {
 mod tests {
     use super::{NftProof, decode_value, encode_value};
     use geoblock_core::canon::Sha256Hex;
+    use geoblock_core::compile::plan::MapName;
     use geoblock_core::mapdigest::MapDigest;
     use serde_json::{Value, json};
     use std::collections::BTreeMap;
@@ -103,12 +106,12 @@ mod tests {
             policy_hash: hex('b'),
             fingerprint: hex('c'),
             elements: BTreeMap::from([
-                ("always4".to_owned(), digest(1)),
-                ("always6".to_owned(), digest(2)),
-                ("src4".to_owned(), digest(3)),
-                ("src6".to_owned(), digest(4)),
+                (MapName::Always4, digest(1)),
+                (MapName::Always6, digest(2)),
+                (MapName::Src4, digest(3)),
+                (MapName::Src6, digest(4)),
             ]),
-            kernel_counts: BTreeMap::from([("src4".to_owned(), 7), ("src6".to_owned(), 9)]),
+            kernel_counts: BTreeMap::from([(MapName::Src4, 7), (MapName::Src6, 9)]),
             deep_at: Some(1_764_633_700.5),
             layout: 1,
             overlap_free: true,
@@ -132,6 +135,27 @@ mod tests {
         assert_eq!(decode_value("null"), Value::Null);
         let identity = "0a".repeat(32);
         assert_eq!(decode_value(&identity), Value::String(identity.clone()));
+    }
+
+    #[test]
+    fn maps_are_stored_under_their_nft_names_and_no_other_name_is_a_proof() {
+        let stored = serde_json::to_value(sample_proof()).unwrap();
+        assert_eq!(
+            stored["elements"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .collect::<Vec<_>>(),
+            ["always4", "always6", "src4", "src6"]
+        );
+        assert_eq!(stored["kernel_counts"], json!({"src4": 7, "src6": 9}));
+        assert_eq!(
+            serde_json::from_value::<NftProof>(stored.clone()).unwrap(),
+            sample_proof()
+        );
+        let mut foreign = stored;
+        foreign["kernel_counts"]["src5"] = json!(1);
+        assert!(serde_json::from_value::<NftProof>(foreign).is_err());
     }
 
     #[test]
