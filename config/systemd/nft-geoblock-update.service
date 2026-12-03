@@ -13,7 +13,7 @@ Environment="GEOBLOCK_VAR_DIR=/var/lib/nft-geoblock"
 Environment="GEOBLOCK_LOG_DIR=/var/log/nft-geoblock"
 Environment="PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 ExecStart=/usr/local/nft-geoblock/current/bin/nft-geoblock update --json
-TimeoutStartSec=900s
+TimeoutStartSec=1800s
 TimeoutStopSec=30s
 UMask=0077
 StandardOutput=journal
@@ -39,3 +39,15 @@ LogsDirectoryMode=0750
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
 AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
 RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK AF_UNIX
+ProtectClock=true
+ProtectProc=invisible
+PrivateIPC=true
+RestrictNamespaces=true
+RestrictRealtime=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallFilter=@chown
+SystemCallErrorNumber=EPERM
+SocketBindDeny=any
+MemoryMax=2G
