@@ -1,0 +1,36 @@
+[
+ {
+  "bytes": "{\"prior_bundle\":null,\"prior_catalog\":[],\"prior_link\":null,\"schema\":1,\"target_bundle\":\"9996cf0c520cf1e5c35813115b55707d4a2664a866c063125bdbc83e11d5f7ee\",\"target_catalog_identity\":\"711542096be54a003267a80d5fcb642cb8761696d46250d88817d5179aeda872\",\"target_created\":true,\"target_link\":\"datasets/9996cf0c520cf1e5c35813115b55707d4a2664a866c063125bdbc83e11d5f7ee\"}\n",
+  "document": {
+   "prior_bundle": null,
+   "prior_catalog": [],
+   "prior_link": null,
+   "schema": 1,
+   "target_bundle": "9996cf0c520cf1e5c35813115b55707d4a2664a866c063125bdbc83e11d5f7ee",
+   "target_catalog_identity": "711542096be54a003267a80d5fcb642cb8761696d46250d88817d5179aeda872",
+   "target_created": true,
+   "target_link": "datasets/9996cf0c520cf1e5c35813115b55707d4a2664a866c063125bdbc83e11d5f7ee"
+  },
+  "name": "first_publication"
+ },
+ {
+  "bytes": "{\"prior_bundle\":\"64beb605c7b6309d1f05023bd645415ff52f0e2a1802a2e5d7da6477f9719164\",\"prior_catalog\":[[\"KR\",1,1]],\"prior_link\":\"datasets/64beb605c7b6309d1f05023bd645415ff52f0e2a1802a2e5d7da6477f9719164\",\"schema\":1,\"target_bundle\":\"9996cf0c520cf1e5c35813115b55707d4a2664a866c063125bdbc83e11d5f7ee\",\"target_catalog_identity\":\"711542096be54a003267a80d5fcb642cb8761696d46250d88817d5179aeda872\",\"target_created\":false,\"target_link\":\"datasets/9996cf0c520cf1e5c35813115b55707d4a2664a866c063125bdbc83e11d5f7ee\"}\n",
+  "document": {
+   "prior_bundle": "64beb605c7b6309d1f05023bd645415ff52f0e2a1802a2e5d7da6477f9719164",
+   "prior_catalog": [
+    [
+     "KR",
+     1,
+     1
+    ]
+   ],
+   "prior_link": "datasets/64beb605c7b6309d1f05023bd645415ff52f0e2a1802a2e5d7da6477f9719164",
+   "schema": 1,
+   "target_bundle": "9996cf0c520cf1e5c35813115b55707d4a2664a866c063125bdbc83e11d5f7ee",
+   "target_catalog_identity": "711542096be54a003267a80d5fcb642cb8761696d46250d88817d5179aeda872",
+   "target_created": false,
+   "target_link": "datasets/9996cf0c520cf1e5c35813115b55707d4a2664a866c063125bdbc83e11d5f7ee"
+  },
+  "name": "with_prior"
+ }
+]

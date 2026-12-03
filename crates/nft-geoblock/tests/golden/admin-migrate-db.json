@@ -1,0 +1,1 @@
+{"schema":"geoblock.v1","command":"admin migrate-db","ok":true,"data":{"legacy_tables":["ledger"],"dropped_legacy":false,"protected_added":["KR"]}}

@@ -1,0 +1,12 @@
+[Unit]
+Description=nft-geoblock monthly dataset update timer
+
+[Timer]
+OnCalendar=*-*-02 03:00:00
+AccuracySec=1min
+RandomizedDelaySec=1h
+Persistent=true
+Unit=nft-geoblock-update.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,52 @@
+//! Contract: crate root of `geoblock-ops`, the orchestration layer (PLAN.md sections 2.4, 2.5, 4):
+//! desired state, apply (full, policy, rescue), reconcile tiers, mutate-and-apply, status,
+//! doctor, boot restore and update. Every operation returns data
+//! (`Serialize` reports) or `OpsError`.
+//! Inputs: `Ctx` (settings + program paths), an `OpLog` for writers, `now`.
+//! Invariants: writers take the writer lock themselves; the kernel is written only through
+//! `geoblock_kernel::nft::apply` with scripts rendered by `geoblock-core`.
+//! Must not: parse arguments, print, or exit the process.
+
+#![forbid(unsafe_code)]
+
+mod apply;
+mod boot;
+mod ctx;
+mod decide;
+mod deep;
+mod desired;
+mod doctor;
+mod error;
+mod explain;
+mod list;
+mod mutate;
+mod observe;
+mod reconcile;
+mod record;
+mod recover;
+mod render;
+mod report;
+mod status;
+mod update;
+
+pub use boot::{BootReport, boot_restore};
+pub use ctx::Ctx;
+pub use doctor::{
+    DatabaseSection, DatasetSection, DeepSummary, DoctorReport, FileFacts, ForeignTableEntry,
+    ForeignTablesSection, HooksSection, KernelSection, LockSection, LogPipelineSection,
+    OperationsSection, PathEntry, PathsSection, PerFamily, PolicySection, SshSection, UNITS,
+    UnitsSection, VersionSection, doctor,
+};
+pub use error::{Code, ErrorClass, OpsError};
+pub use explain::{Explanation, MatchedRule, explain};
+pub use list::{CountryRow, list};
+pub use mutate::{MutationReport, PolicyRequest, apply_request};
+pub use reconcile::reconcile;
+pub use recover::{MigrateDbReport, RecoverReport, migrate_db, recover_publication};
+pub use render::{CheckReport, RenderKind, check, counters, foreign_view, render};
+pub use report::{
+    ApplyMode, ApplyReport, DeepReport, Problem, ReconcileOptions, ReconcileReport, Severity,
+    StepReport, VerifyTier,
+};
+pub use status::{DatasetStatus, KernelStatus, StatusReport, status};
+pub use update::{Publication, UpdateReport, update};

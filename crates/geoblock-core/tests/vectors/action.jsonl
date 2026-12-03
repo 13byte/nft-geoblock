@@ -1,0 +1,38 @@
+{"input": "allow", "ok": true, "value": "allow"}
+{"input": "block", "ok": true, "value": "block"}
+{"input": " ALLOW\t", "ok": true, "value": "allow"}
+{"input": "Block", "ok": true, "value": "block"}
+{"input": "deny", "ok": false}
+{"input": "", "ok": false}
+{"input": "al low", "ok": false}
+{"input": "\tallow\t", "ok": true, "value": "allow"}
+{"input": "\nallow\n", "ok": true, "value": "allow"}
+{"input": "\u000ballow\u000b", "ok": true, "value": "allow"}
+{"input": "\fallow\f", "ok": true, "value": "allow"}
+{"input": "\rallow\r", "ok": true, "value": "allow"}
+{"input": "\u001callow\u001c", "ok": true, "value": "allow"}
+{"input": "\u001dallow\u001d", "ok": true, "value": "allow"}
+{"input": "\u001eallow\u001e", "ok": true, "value": "allow"}
+{"input": "\u001fallow\u001f", "ok": true, "value": "allow"}
+{"input": " allow ", "ok": true, "value": "allow"}
+{"input": "\u0085allow\u0085", "ok": true, "value": "allow"}
+{"input": "\u00a0allow\u00a0", "ok": true, "value": "allow"}
+{"input": "\u1680allow\u1680", "ok": true, "value": "allow"}
+{"input": "\u2000allow\u2000", "ok": true, "value": "allow"}
+{"input": "\u2001allow\u2001", "ok": true, "value": "allow"}
+{"input": "\u2002allow\u2002", "ok": true, "value": "allow"}
+{"input": "\u2003allow\u2003", "ok": true, "value": "allow"}
+{"input": "\u2004allow\u2004", "ok": true, "value": "allow"}
+{"input": "\u2005allow\u2005", "ok": true, "value": "allow"}
+{"input": "\u2006allow\u2006", "ok": true, "value": "allow"}
+{"input": "\u2007allow\u2007", "ok": true, "value": "allow"}
+{"input": "\u2008allow\u2008", "ok": true, "value": "allow"}
+{"input": "\u2009allow\u2009", "ok": true, "value": "allow"}
+{"input": "\u200aallow\u200a", "ok": true, "value": "allow"}
+{"input": "\u2028allow\u2028", "ok": true, "value": "allow"}
+{"input": "\u2029allow\u2029", "ok": true, "value": "allow"}
+{"input": "\u202fallow\u202f", "ok": true, "value": "allow"}
+{"input": "\u205fallow\u205f", "ok": true, "value": "allow"}
+{"input": "\u3000allow\u3000", "ok": true, "value": "allow"}
+{"input": "bloc\u212a", "ok": true, "value": "block"}
+{"input": "a\u212alow", "ok": false}

@@ -1,0 +1,3 @@
+{"cc":"KR","dport":22,"dst":"198.51.100.1","flags":["SYN"],"iface":"eth0","len":60,"proto":"TCP","sport":59248,"src":"192.0.2.57","ts":"2026-12-03T00:42:04+09:00","ttl":50,"verdict":"ACCEPT"}
+{"cc":"STATIC","dst":"198.51.100.1","iface":"eth0","len":84,"proto":"ICMP","src":"198.18.0.1","ts":"2026-12-03T00:42:07+09:00","ttl":64,"verdict":"ACCEPT"}
+{"cc":"KR","dport":443,"dst":"2001:0db8:0000:0000:0000:0000:0000:0001","flags":["SYN"],"iface":"eth0","len":80,"proto":"TCP","sport":50000,"src":"2001:0db8:0000:0000:0000:0000:0000:0057","ts":"2026-12-03T00:42:09+09:00","ttl":57,"verdict":"ACCEPT"}

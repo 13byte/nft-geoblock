@@ -1,0 +1,41 @@
+[Unit]
+Description=nft-geoblock dataset update
+Wants=network-online.target
+Requires=nft-geoblock.service
+After=network-online.target nft-geoblock.service
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+WorkingDirectory=/var/lib/nft-geoblock
+Environment="GEOBLOCK_VAR_DIR=/var/lib/nft-geoblock"
+Environment="GEOBLOCK_LOG_DIR=/var/log/nft-geoblock"
+Environment="PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+ExecStart=/usr/local/nft-geoblock/current/bin/nft-geoblock update --json
+TimeoutStartSec=900s
+TimeoutStopSec=30s
+UMask=0077
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=nft-geoblock-update
+
+PrivateTmp=true
+PrivateDevices=true
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectControlGroups=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+ProtectKernelLogs=true
+ProtectHostname=true
+LockPersonality=true
+RestrictSUIDSGID=true
+MemoryDenyWriteExecute=true
+ReadWritePaths=/var/lib/nft-geoblock
+LogsDirectory=nft-geoblock
+LogsDirectoryMode=0750
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
+RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK AF_UNIX

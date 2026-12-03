@@ -1,0 +1,24 @@
+//! Contract: crate root of `geoblock-core`. Declares the module tree only; see PLAN.md section 5 for
+//! what this crate owns and what it must not do (no I/O, no clock, no environment).
+
+#![forbid(unsafe_code)]
+
+pub mod action;
+pub mod canon;
+pub mod compile;
+pub mod country;
+pub mod dataset;
+pub mod duration;
+pub mod error;
+pub mod logline;
+pub mod mapdigest;
+pub mod names;
+pub mod net;
+pub mod policy;
+pub mod rate;
+pub mod script;
+pub mod statics;
+pub mod time;
+pub mod verdict;
+
+mod pytext;

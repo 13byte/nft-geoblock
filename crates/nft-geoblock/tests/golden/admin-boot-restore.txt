@@ -1,0 +1,5 @@
+apply: -
+degraded: true
+detail: dataset missing
+mode: rescue
+ssh_ports: 22, 2222

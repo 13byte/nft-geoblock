@@ -1,0 +1,6 @@
+{"schema":"geoblock.v1","command":"status","ok":false,"error":{"code":"unknown_flag","message":"unknown flag --bogus for nft-geoblock status","exit_code":2,"detail":{}}}
+error[unknown_flag]: unknown flag --bogus for nft-geoblock status
+{"schema":"geoblock.v1","command":"allow","ok":false,"error":{"code":"lock_busy","message":"timed out acquiring /tmp/state/locks/maintenance.lock: held by pid 4242","exit_code":4,"detail":{"holder_pid":4242,"lock_path":"/tmp/state/locks/maintenance.lock"}}}
+error[lock_busy]: timed out acquiring /tmp/state/locks/maintenance.lock: held by pid 4242
+{"schema":"geoblock.v1","command":"block","ok":false,"error":{"code":"saved_not_applied","message":"policy saved (revision 8) but not applied: nft exited with status 1; the previous kernel table stays active, fix the cause and run nft-geoblock reconcile","exit_code":5,"detail":{"cause_code":"program_failed","revision":8}}}
+error[saved_not_applied]: policy saved (revision 8) but not applied: nft exited with status 1; the previous kernel table stays active, fix the cause and run nft-geoblock reconcile

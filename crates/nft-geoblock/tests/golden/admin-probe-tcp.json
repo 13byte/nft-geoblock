@@ -1,0 +1,1 @@
+{"schema":"geoblock.v1","command":"admin probe-tcp","ok":true,"data":{"connected":true,"banner":"SSH-2.0-OpenSSH_9.9","matched":true,"error":null,"elapsed_ms":3}}

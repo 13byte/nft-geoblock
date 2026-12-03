@@ -1,0 +1,848 @@
+{"input": "30m", "ok": true, "seconds": 1800}
+{"input": "1m", "ok": true, "seconds": 60}
+{"input": "1h", "ok": true, "seconds": 3600}
+{"input": "24h", "ok": true, "seconds": 86400}
+{"input": "1d", "ok": true, "seconds": 86400}
+{"input": "7d", "ok": true, "seconds": 604800}
+{"input": "1w", "ok": true, "seconds": 604800}
+{"input": "2w", "ok": true, "seconds": 1209600}
+{"input": "0h", "ok": false}
+{"input": "invalid", "ok": false}
+{"input": "30", "ok": false}
+{"input": "1y", "ok": false}
+{"input": "1s", "ok": false}
+{"input": "-1h", "ok": false}
+{"input": "  30m  ", "ok": true, "seconds": 1800}
+{"input": "30M", "ok": true, "seconds": 1800}
+{"input": "1H", "ok": true, "seconds": 3600}
+{"input": "7D", "ok": true, "seconds": 604800}
+{"input": "2W", "ok": true, "seconds": 1209600}
+{"input": "", "ok": false}
+{"input": "   ", "ok": false}
+{"input": "+1h", "ok": false}
+{"input": "1 h", "ok": false}
+{"input": "h", "ok": false}
+{"input": "1hh", "ok": false}
+{"input": "999999999d", "ok": false}
+{"input": "1000000000d", "ok": false}
+{"input": "142857142w", "ok": true, "seconds": 86399999481600}
+{"input": "142857143w", "ok": false}
+{"input": "23999999999h", "ok": false}
+{"input": "24000000000h", "ok": false}
+{"input": "1439999999999m", "ok": false}
+{"input": "1440000000000m", "ok": false}
+{"input": "0001m", "ok": true, "seconds": 60}
+{"input": "1_0m", "ok": false}
+{"input": "\u00b2m", "ok": false}
+{"input": "\u2155m", "ok": false}
+{"input": "\u2167m", "ok": false}
+{"input": "1m\n", "ok": true, "seconds": 60}
+{"input": "\u30001d\u3000", "ok": true, "seconds": 86400}
+{"input": "\u001c1d\u001f", "ok": true, "seconds": 86400}
+{"input": "1\u200bd", "ok": false}
+{"input": "9999999999999999999999999999999999999999d", "ok": false}
+{"input": "142857142m", "ok": true, "seconds": 8571428520}
+{"input": "142857142h", "ok": true, "seconds": 514285711200}
+{"input": "142857142d", "ok": true, "seconds": 12342857068800}
+{"input": "142857143m", "ok": false}
+{"input": "142857143h", "ok": false}
+{"input": "142857143d", "ok": false}
+{"input": "0m", "ok": false}
+{"input": "2m", "ok": true, "seconds": 120}
+{"input": "3m", "ok": true, "seconds": 180}
+{"input": "4m", "ok": true, "seconds": 240}
+{"input": "5m", "ok": true, "seconds": 300}
+{"input": "6m", "ok": true, "seconds": 360}
+{"input": "7m", "ok": true, "seconds": 420}
+{"input": "8m", "ok": true, "seconds": 480}
+{"input": "9m", "ok": true, "seconds": 540}
+{"input": "\u0660m", "ok": false}
+{"input": "\u0661m", "ok": true, "seconds": 60}
+{"input": "\u0662m", "ok": true, "seconds": 120}
+{"input": "\u0663m", "ok": true, "seconds": 180}
+{"input": "\u0664m", "ok": true, "seconds": 240}
+{"input": "\u0665m", "ok": true, "seconds": 300}
+{"input": "\u0666m", "ok": true, "seconds": 360}
+{"input": "\u0667m", "ok": true, "seconds": 420}
+{"input": "\u0668m", "ok": true, "seconds": 480}
+{"input": "\u0669m", "ok": true, "seconds": 540}
+{"input": "\u06f0m", "ok": false}
+{"input": "\u06f1m", "ok": true, "seconds": 60}
+{"input": "\u06f2m", "ok": true, "seconds": 120}
+{"input": "\u06f3m", "ok": true, "seconds": 180}
+{"input": "\u06f4m", "ok": true, "seconds": 240}
+{"input": "\u06f5m", "ok": true, "seconds": 300}
+{"input": "\u06f6m", "ok": true, "seconds": 360}
+{"input": "\u06f7m", "ok": true, "seconds": 420}
+{"input": "\u06f8m", "ok": true, "seconds": 480}
+{"input": "\u06f9m", "ok": true, "seconds": 540}
+{"input": "\u07c0m", "ok": false}
+{"input": "\u07c1m", "ok": true, "seconds": 60}
+{"input": "\u07c2m", "ok": true, "seconds": 120}
+{"input": "\u07c3m", "ok": true, "seconds": 180}
+{"input": "\u07c4m", "ok": true, "seconds": 240}
+{"input": "\u07c5m", "ok": true, "seconds": 300}
+{"input": "\u07c6m", "ok": true, "seconds": 360}
+{"input": "\u07c7m", "ok": true, "seconds": 420}
+{"input": "\u07c8m", "ok": true, "seconds": 480}
+{"input": "\u07c9m", "ok": true, "seconds": 540}
+{"input": "\u0966m", "ok": false}
+{"input": "\u0967m", "ok": true, "seconds": 60}
+{"input": "\u0968m", "ok": true, "seconds": 120}
+{"input": "\u0969m", "ok": true, "seconds": 180}
+{"input": "\u096am", "ok": true, "seconds": 240}
+{"input": "\u096bm", "ok": true, "seconds": 300}
+{"input": "\u096cm", "ok": true, "seconds": 360}
+{"input": "\u096dm", "ok": true, "seconds": 420}
+{"input": "\u096em", "ok": true, "seconds": 480}
+{"input": "\u096fm", "ok": true, "seconds": 540}
+{"input": "\u09e6m", "ok": false}
+{"input": "\u09e7m", "ok": true, "seconds": 60}
+{"input": "\u09e8m", "ok": true, "seconds": 120}
+{"input": "\u09e9m", "ok": true, "seconds": 180}
+{"input": "\u09eam", "ok": true, "seconds": 240}
+{"input": "\u09ebm", "ok": true, "seconds": 300}
+{"input": "\u09ecm", "ok": true, "seconds": 360}
+{"input": "\u09edm", "ok": true, "seconds": 420}
+{"input": "\u09eem", "ok": true, "seconds": 480}
+{"input": "\u09efm", "ok": true, "seconds": 540}
+{"input": "\u0a66m", "ok": false}
+{"input": "\u0a67m", "ok": true, "seconds": 60}
+{"input": "\u0a68m", "ok": true, "seconds": 120}
+{"input": "\u0a69m", "ok": true, "seconds": 180}
+{"input": "\u0a6am", "ok": true, "seconds": 240}
+{"input": "\u0a6bm", "ok": true, "seconds": 300}
+{"input": "\u0a6cm", "ok": true, "seconds": 360}
+{"input": "\u0a6dm", "ok": true, "seconds": 420}
+{"input": "\u0a6em", "ok": true, "seconds": 480}
+{"input": "\u0a6fm", "ok": true, "seconds": 540}
+{"input": "\u0ae6m", "ok": false}
+{"input": "\u0ae7m", "ok": true, "seconds": 60}
+{"input": "\u0ae8m", "ok": true, "seconds": 120}
+{"input": "\u0ae9m", "ok": true, "seconds": 180}
+{"input": "\u0aeam", "ok": true, "seconds": 240}
+{"input": "\u0aebm", "ok": true, "seconds": 300}
+{"input": "\u0aecm", "ok": true, "seconds": 360}
+{"input": "\u0aedm", "ok": true, "seconds": 420}
+{"input": "\u0aeem", "ok": true, "seconds": 480}
+{"input": "\u0aefm", "ok": true, "seconds": 540}
+{"input": "\u0b66m", "ok": false}
+{"input": "\u0b67m", "ok": true, "seconds": 60}
+{"input": "\u0b68m", "ok": true, "seconds": 120}
+{"input": "\u0b69m", "ok": true, "seconds": 180}
+{"input": "\u0b6am", "ok": true, "seconds": 240}
+{"input": "\u0b6bm", "ok": true, "seconds": 300}
+{"input": "\u0b6cm", "ok": true, "seconds": 360}
+{"input": "\u0b6dm", "ok": true, "seconds": 420}
+{"input": "\u0b6em", "ok": true, "seconds": 480}
+{"input": "\u0b6fm", "ok": true, "seconds": 540}
+{"input": "\u0be6m", "ok": false}
+{"input": "\u0be7m", "ok": true, "seconds": 60}
+{"input": "\u0be8m", "ok": true, "seconds": 120}
+{"input": "\u0be9m", "ok": true, "seconds": 180}
+{"input": "\u0beam", "ok": true, "seconds": 240}
+{"input": "\u0bebm", "ok": true, "seconds": 300}
+{"input": "\u0becm", "ok": true, "seconds": 360}
+{"input": "\u0bedm", "ok": true, "seconds": 420}
+{"input": "\u0beem", "ok": true, "seconds": 480}
+{"input": "\u0befm", "ok": true, "seconds": 540}
+{"input": "\u0c66m", "ok": false}
+{"input": "\u0c67m", "ok": true, "seconds": 60}
+{"input": "\u0c68m", "ok": true, "seconds": 120}
+{"input": "\u0c69m", "ok": true, "seconds": 180}
+{"input": "\u0c6am", "ok": true, "seconds": 240}
+{"input": "\u0c6bm", "ok": true, "seconds": 300}
+{"input": "\u0c6cm", "ok": true, "seconds": 360}
+{"input": "\u0c6dm", "ok": true, "seconds": 420}
+{"input": "\u0c6em", "ok": true, "seconds": 480}
+{"input": "\u0c6fm", "ok": true, "seconds": 540}
+{"input": "\u0ce6m", "ok": false}
+{"input": "\u0ce7m", "ok": true, "seconds": 60}
+{"input": "\u0ce8m", "ok": true, "seconds": 120}
+{"input": "\u0ce9m", "ok": true, "seconds": 180}
+{"input": "\u0ceam", "ok": true, "seconds": 240}
+{"input": "\u0cebm", "ok": true, "seconds": 300}
+{"input": "\u0cecm", "ok": true, "seconds": 360}
+{"input": "\u0cedm", "ok": true, "seconds": 420}
+{"input": "\u0ceem", "ok": true, "seconds": 480}
+{"input": "\u0cefm", "ok": true, "seconds": 540}
+{"input": "\u0d66m", "ok": false}
+{"input": "\u0d67m", "ok": true, "seconds": 60}
+{"input": "\u0d68m", "ok": true, "seconds": 120}
+{"input": "\u0d69m", "ok": true, "seconds": 180}
+{"input": "\u0d6am", "ok": true, "seconds": 240}
+{"input": "\u0d6bm", "ok": true, "seconds": 300}
+{"input": "\u0d6cm", "ok": true, "seconds": 360}
+{"input": "\u0d6dm", "ok": true, "seconds": 420}
+{"input": "\u0d6em", "ok": true, "seconds": 480}
+{"input": "\u0d6fm", "ok": true, "seconds": 540}
+{"input": "\u0de6m", "ok": false}
+{"input": "\u0de7m", "ok": true, "seconds": 60}
+{"input": "\u0de8m", "ok": true, "seconds": 120}
+{"input": "\u0de9m", "ok": true, "seconds": 180}
+{"input": "\u0deam", "ok": true, "seconds": 240}
+{"input": "\u0debm", "ok": true, "seconds": 300}
+{"input": "\u0decm", "ok": true, "seconds": 360}
+{"input": "\u0dedm", "ok": true, "seconds": 420}
+{"input": "\u0deem", "ok": true, "seconds": 480}
+{"input": "\u0defm", "ok": true, "seconds": 540}
+{"input": "\u0e50m", "ok": false}
+{"input": "\u0e51m", "ok": true, "seconds": 60}
+{"input": "\u0e52m", "ok": true, "seconds": 120}
+{"input": "\u0e53m", "ok": true, "seconds": 180}
+{"input": "\u0e54m", "ok": true, "seconds": 240}
+{"input": "\u0e55m", "ok": true, "seconds": 300}
+{"input": "\u0e56m", "ok": true, "seconds": 360}
+{"input": "\u0e57m", "ok": true, "seconds": 420}
+{"input": "\u0e58m", "ok": true, "seconds": 480}
+{"input": "\u0e59m", "ok": true, "seconds": 540}
+{"input": "\u0ed0m", "ok": false}
+{"input": "\u0ed1m", "ok": true, "seconds": 60}
+{"input": "\u0ed2m", "ok": true, "seconds": 120}
+{"input": "\u0ed3m", "ok": true, "seconds": 180}
+{"input": "\u0ed4m", "ok": true, "seconds": 240}
+{"input": "\u0ed5m", "ok": true, "seconds": 300}
+{"input": "\u0ed6m", "ok": true, "seconds": 360}
+{"input": "\u0ed7m", "ok": true, "seconds": 420}
+{"input": "\u0ed8m", "ok": true, "seconds": 480}
+{"input": "\u0ed9m", "ok": true, "seconds": 540}
+{"input": "\u0f20m", "ok": false}
+{"input": "\u0f21m", "ok": true, "seconds": 60}
+{"input": "\u0f22m", "ok": true, "seconds": 120}
+{"input": "\u0f23m", "ok": true, "seconds": 180}
+{"input": "\u0f24m", "ok": true, "seconds": 240}
+{"input": "\u0f25m", "ok": true, "seconds": 300}
+{"input": "\u0f26m", "ok": true, "seconds": 360}
+{"input": "\u0f27m", "ok": true, "seconds": 420}
+{"input": "\u0f28m", "ok": true, "seconds": 480}
+{"input": "\u0f29m", "ok": true, "seconds": 540}
+{"input": "\u1040m", "ok": false}
+{"input": "\u1041m", "ok": true, "seconds": 60}
+{"input": "\u1042m", "ok": true, "seconds": 120}
+{"input": "\u1043m", "ok": true, "seconds": 180}
+{"input": "\u1044m", "ok": true, "seconds": 240}
+{"input": "\u1045m", "ok": true, "seconds": 300}
+{"input": "\u1046m", "ok": true, "seconds": 360}
+{"input": "\u1047m", "ok": true, "seconds": 420}
+{"input": "\u1048m", "ok": true, "seconds": 480}
+{"input": "\u1049m", "ok": true, "seconds": 540}
+{"input": "\u1090m", "ok": false}
+{"input": "\u1091m", "ok": true, "seconds": 60}
+{"input": "\u1092m", "ok": true, "seconds": 120}
+{"input": "\u1093m", "ok": true, "seconds": 180}
+{"input": "\u1094m", "ok": true, "seconds": 240}
+{"input": "\u1095m", "ok": true, "seconds": 300}
+{"input": "\u1096m", "ok": true, "seconds": 360}
+{"input": "\u1097m", "ok": true, "seconds": 420}
+{"input": "\u1098m", "ok": true, "seconds": 480}
+{"input": "\u1099m", "ok": true, "seconds": 540}
+{"input": "\u17e0m", "ok": false}
+{"input": "\u17e1m", "ok": true, "seconds": 60}
+{"input": "\u17e2m", "ok": true, "seconds": 120}
+{"input": "\u17e3m", "ok": true, "seconds": 180}
+{"input": "\u17e4m", "ok": true, "seconds": 240}
+{"input": "\u17e5m", "ok": true, "seconds": 300}
+{"input": "\u17e6m", "ok": true, "seconds": 360}
+{"input": "\u17e7m", "ok": true, "seconds": 420}
+{"input": "\u17e8m", "ok": true, "seconds": 480}
+{"input": "\u17e9m", "ok": true, "seconds": 540}
+{"input": "\u1810m", "ok": false}
+{"input": "\u1811m", "ok": true, "seconds": 60}
+{"input": "\u1812m", "ok": true, "seconds": 120}
+{"input": "\u1813m", "ok": true, "seconds": 180}
+{"input": "\u1814m", "ok": true, "seconds": 240}
+{"input": "\u1815m", "ok": true, "seconds": 300}
+{"input": "\u1816m", "ok": true, "seconds": 360}
+{"input": "\u1817m", "ok": true, "seconds": 420}
+{"input": "\u1818m", "ok": true, "seconds": 480}
+{"input": "\u1819m", "ok": true, "seconds": 540}
+{"input": "\u1946m", "ok": false}
+{"input": "\u1947m", "ok": true, "seconds": 60}
+{"input": "\u1948m", "ok": true, "seconds": 120}
+{"input": "\u1949m", "ok": true, "seconds": 180}
+{"input": "\u194am", "ok": true, "seconds": 240}
+{"input": "\u194bm", "ok": true, "seconds": 300}
+{"input": "\u194cm", "ok": true, "seconds": 360}
+{"input": "\u194dm", "ok": true, "seconds": 420}
+{"input": "\u194em", "ok": true, "seconds": 480}
+{"input": "\u194fm", "ok": true, "seconds": 540}
+{"input": "\u19d0m", "ok": false}
+{"input": "\u19d1m", "ok": true, "seconds": 60}
+{"input": "\u19d2m", "ok": true, "seconds": 120}
+{"input": "\u19d3m", "ok": true, "seconds": 180}
+{"input": "\u19d4m", "ok": true, "seconds": 240}
+{"input": "\u19d5m", "ok": true, "seconds": 300}
+{"input": "\u19d6m", "ok": true, "seconds": 360}
+{"input": "\u19d7m", "ok": true, "seconds": 420}
+{"input": "\u19d8m", "ok": true, "seconds": 480}
+{"input": "\u19d9m", "ok": true, "seconds": 540}
+{"input": "\u1a80m", "ok": false}
+{"input": "\u1a81m", "ok": true, "seconds": 60}
+{"input": "\u1a82m", "ok": true, "seconds": 120}
+{"input": "\u1a83m", "ok": true, "seconds": 180}
+{"input": "\u1a84m", "ok": true, "seconds": 240}
+{"input": "\u1a85m", "ok": true, "seconds": 300}
+{"input": "\u1a86m", "ok": true, "seconds": 360}
+{"input": "\u1a87m", "ok": true, "seconds": 420}
+{"input": "\u1a88m", "ok": true, "seconds": 480}
+{"input": "\u1a89m", "ok": true, "seconds": 540}
+{"input": "\u1a90m", "ok": false}
+{"input": "\u1a91m", "ok": true, "seconds": 60}
+{"input": "\u1a92m", "ok": true, "seconds": 120}
+{"input": "\u1a93m", "ok": true, "seconds": 180}
+{"input": "\u1a94m", "ok": true, "seconds": 240}
+{"input": "\u1a95m", "ok": true, "seconds": 300}
+{"input": "\u1a96m", "ok": true, "seconds": 360}
+{"input": "\u1a97m", "ok": true, "seconds": 420}
+{"input": "\u1a98m", "ok": true, "seconds": 480}
+{"input": "\u1a99m", "ok": true, "seconds": 540}
+{"input": "\u1b50m", "ok": false}
+{"input": "\u1b51m", "ok": true, "seconds": 60}
+{"input": "\u1b52m", "ok": true, "seconds": 120}
+{"input": "\u1b53m", "ok": true, "seconds": 180}
+{"input": "\u1b54m", "ok": true, "seconds": 240}
+{"input": "\u1b55m", "ok": true, "seconds": 300}
+{"input": "\u1b56m", "ok": true, "seconds": 360}
+{"input": "\u1b57m", "ok": true, "seconds": 420}
+{"input": "\u1b58m", "ok": true, "seconds": 480}
+{"input": "\u1b59m", "ok": true, "seconds": 540}
+{"input": "\u1bb0m", "ok": false}
+{"input": "\u1bb1m", "ok": true, "seconds": 60}
+{"input": "\u1bb2m", "ok": true, "seconds": 120}
+{"input": "\u1bb3m", "ok": true, "seconds": 180}
+{"input": "\u1bb4m", "ok": true, "seconds": 240}
+{"input": "\u1bb5m", "ok": true, "seconds": 300}
+{"input": "\u1bb6m", "ok": true, "seconds": 360}
+{"input": "\u1bb7m", "ok": true, "seconds": 420}
+{"input": "\u1bb8m", "ok": true, "seconds": 480}
+{"input": "\u1bb9m", "ok": true, "seconds": 540}
+{"input": "\u1c40m", "ok": false}
+{"input": "\u1c41m", "ok": true, "seconds": 60}
+{"input": "\u1c42m", "ok": true, "seconds": 120}
+{"input": "\u1c43m", "ok": true, "seconds": 180}
+{"input": "\u1c44m", "ok": true, "seconds": 240}
+{"input": "\u1c45m", "ok": true, "seconds": 300}
+{"input": "\u1c46m", "ok": true, "seconds": 360}
+{"input": "\u1c47m", "ok": true, "seconds": 420}
+{"input": "\u1c48m", "ok": true, "seconds": 480}
+{"input": "\u1c49m", "ok": true, "seconds": 540}
+{"input": "\u1c50m", "ok": false}
+{"input": "\u1c51m", "ok": true, "seconds": 60}
+{"input": "\u1c52m", "ok": true, "seconds": 120}
+{"input": "\u1c53m", "ok": true, "seconds": 180}
+{"input": "\u1c54m", "ok": true, "seconds": 240}
+{"input": "\u1c55m", "ok": true, "seconds": 300}
+{"input": "\u1c56m", "ok": true, "seconds": 360}
+{"input": "\u1c57m", "ok": true, "seconds": 420}
+{"input": "\u1c58m", "ok": true, "seconds": 480}
+{"input": "\u1c59m", "ok": true, "seconds": 540}
+{"input": "\ua620m", "ok": false}
+{"input": "\ua621m", "ok": true, "seconds": 60}
+{"input": "\ua622m", "ok": true, "seconds": 120}
+{"input": "\ua623m", "ok": true, "seconds": 180}
+{"input": "\ua624m", "ok": true, "seconds": 240}
+{"input": "\ua625m", "ok": true, "seconds": 300}
+{"input": "\ua626m", "ok": true, "seconds": 360}
+{"input": "\ua627m", "ok": true, "seconds": 420}
+{"input": "\ua628m", "ok": true, "seconds": 480}
+{"input": "\ua629m", "ok": true, "seconds": 540}
+{"input": "\ua8d0m", "ok": false}
+{"input": "\ua8d1m", "ok": true, "seconds": 60}
+{"input": "\ua8d2m", "ok": true, "seconds": 120}
+{"input": "\ua8d3m", "ok": true, "seconds": 180}
+{"input": "\ua8d4m", "ok": true, "seconds": 240}
+{"input": "\ua8d5m", "ok": true, "seconds": 300}
+{"input": "\ua8d6m", "ok": true, "seconds": 360}
+{"input": "\ua8d7m", "ok": true, "seconds": 420}
+{"input": "\ua8d8m", "ok": true, "seconds": 480}
+{"input": "\ua8d9m", "ok": true, "seconds": 540}
+{"input": "\ua900m", "ok": false}
+{"input": "\ua901m", "ok": true, "seconds": 60}
+{"input": "\ua902m", "ok": true, "seconds": 120}
+{"input": "\ua903m", "ok": true, "seconds": 180}
+{"input": "\ua904m", "ok": true, "seconds": 240}
+{"input": "\ua905m", "ok": true, "seconds": 300}
+{"input": "\ua906m", "ok": true, "seconds": 360}
+{"input": "\ua907m", "ok": true, "seconds": 420}
+{"input": "\ua908m", "ok": true, "seconds": 480}
+{"input": "\ua909m", "ok": true, "seconds": 540}
+{"input": "\ua9d0m", "ok": false}
+{"input": "\ua9d1m", "ok": true, "seconds": 60}
+{"input": "\ua9d2m", "ok": true, "seconds": 120}
+{"input": "\ua9d3m", "ok": true, "seconds": 180}
+{"input": "\ua9d4m", "ok": true, "seconds": 240}
+{"input": "\ua9d5m", "ok": true, "seconds": 300}
+{"input": "\ua9d6m", "ok": true, "seconds": 360}
+{"input": "\ua9d7m", "ok": true, "seconds": 420}
+{"input": "\ua9d8m", "ok": true, "seconds": 480}
+{"input": "\ua9d9m", "ok": true, "seconds": 540}
+{"input": "\ua9f0m", "ok": false}
+{"input": "\ua9f1m", "ok": true, "seconds": 60}
+{"input": "\ua9f2m", "ok": true, "seconds": 120}
+{"input": "\ua9f3m", "ok": true, "seconds": 180}
+{"input": "\ua9f4m", "ok": true, "seconds": 240}
+{"input": "\ua9f5m", "ok": true, "seconds": 300}
+{"input": "\ua9f6m", "ok": true, "seconds": 360}
+{"input": "\ua9f7m", "ok": true, "seconds": 420}
+{"input": "\ua9f8m", "ok": true, "seconds": 480}
+{"input": "\ua9f9m", "ok": true, "seconds": 540}
+{"input": "\uaa50m", "ok": false}
+{"input": "\uaa51m", "ok": true, "seconds": 60}
+{"input": "\uaa52m", "ok": true, "seconds": 120}
+{"input": "\uaa53m", "ok": true, "seconds": 180}
+{"input": "\uaa54m", "ok": true, "seconds": 240}
+{"input": "\uaa55m", "ok": true, "seconds": 300}
+{"input": "\uaa56m", "ok": true, "seconds": 360}
+{"input": "\uaa57m", "ok": true, "seconds": 420}
+{"input": "\uaa58m", "ok": true, "seconds": 480}
+{"input": "\uaa59m", "ok": true, "seconds": 540}
+{"input": "\uabf0m", "ok": false}
+{"input": "\uabf1m", "ok": true, "seconds": 60}
+{"input": "\uabf2m", "ok": true, "seconds": 120}
+{"input": "\uabf3m", "ok": true, "seconds": 180}
+{"input": "\uabf4m", "ok": true, "seconds": 240}
+{"input": "\uabf5m", "ok": true, "seconds": 300}
+{"input": "\uabf6m", "ok": true, "seconds": 360}
+{"input": "\uabf7m", "ok": true, "seconds": 420}
+{"input": "\uabf8m", "ok": true, "seconds": 480}
+{"input": "\uabf9m", "ok": true, "seconds": 540}
+{"input": "\uff10m", "ok": false}
+{"input": "\uff11m", "ok": true, "seconds": 60}
+{"input": "\uff12m", "ok": true, "seconds": 120}
+{"input": "\uff13m", "ok": true, "seconds": 180}
+{"input": "\uff14m", "ok": true, "seconds": 240}
+{"input": "\uff15m", "ok": true, "seconds": 300}
+{"input": "\uff16m", "ok": true, "seconds": 360}
+{"input": "\uff17m", "ok": true, "seconds": 420}
+{"input": "\uff18m", "ok": true, "seconds": 480}
+{"input": "\uff19m", "ok": true, "seconds": 540}
+{"input": "\ud801\udca0m", "ok": false}
+{"input": "\ud801\udca1m", "ok": true, "seconds": 60}
+{"input": "\ud801\udca2m", "ok": true, "seconds": 120}
+{"input": "\ud801\udca3m", "ok": true, "seconds": 180}
+{"input": "\ud801\udca4m", "ok": true, "seconds": 240}
+{"input": "\ud801\udca5m", "ok": true, "seconds": 300}
+{"input": "\ud801\udca6m", "ok": true, "seconds": 360}
+{"input": "\ud801\udca7m", "ok": true, "seconds": 420}
+{"input": "\ud801\udca8m", "ok": true, "seconds": 480}
+{"input": "\ud801\udca9m", "ok": true, "seconds": 540}
+{"input": "\ud803\udd30m", "ok": false}
+{"input": "\ud803\udd31m", "ok": true, "seconds": 60}
+{"input": "\ud803\udd32m", "ok": true, "seconds": 120}
+{"input": "\ud803\udd33m", "ok": true, "seconds": 180}
+{"input": "\ud803\udd34m", "ok": true, "seconds": 240}
+{"input": "\ud803\udd35m", "ok": true, "seconds": 300}
+{"input": "\ud803\udd36m", "ok": true, "seconds": 360}
+{"input": "\ud803\udd37m", "ok": true, "seconds": 420}
+{"input": "\ud803\udd38m", "ok": true, "seconds": 480}
+{"input": "\ud803\udd39m", "ok": true, "seconds": 540}
+{"input": "\ud803\udd40m", "ok": false}
+{"input": "\ud803\udd41m", "ok": true, "seconds": 60}
+{"input": "\ud803\udd42m", "ok": true, "seconds": 120}
+{"input": "\ud803\udd43m", "ok": true, "seconds": 180}
+{"input": "\ud803\udd44m", "ok": true, "seconds": 240}
+{"input": "\ud803\udd45m", "ok": true, "seconds": 300}
+{"input": "\ud803\udd46m", "ok": true, "seconds": 360}
+{"input": "\ud803\udd47m", "ok": true, "seconds": 420}
+{"input": "\ud803\udd48m", "ok": true, "seconds": 480}
+{"input": "\ud803\udd49m", "ok": true, "seconds": 540}
+{"input": "\ud804\udc66m", "ok": false}
+{"input": "\ud804\udc67m", "ok": true, "seconds": 60}
+{"input": "\ud804\udc68m", "ok": true, "seconds": 120}
+{"input": "\ud804\udc69m", "ok": true, "seconds": 180}
+{"input": "\ud804\udc6am", "ok": true, "seconds": 240}
+{"input": "\ud804\udc6bm", "ok": true, "seconds": 300}
+{"input": "\ud804\udc6cm", "ok": true, "seconds": 360}
+{"input": "\ud804\udc6dm", "ok": true, "seconds": 420}
+{"input": "\ud804\udc6em", "ok": true, "seconds": 480}
+{"input": "\ud804\udc6fm", "ok": true, "seconds": 540}
+{"input": "\ud804\udcf0m", "ok": false}
+{"input": "\ud804\udcf1m", "ok": true, "seconds": 60}
+{"input": "\ud804\udcf2m", "ok": true, "seconds": 120}
+{"input": "\ud804\udcf3m", "ok": true, "seconds": 180}
+{"input": "\ud804\udcf4m", "ok": true, "seconds": 240}
+{"input": "\ud804\udcf5m", "ok": true, "seconds": 300}
+{"input": "\ud804\udcf6m", "ok": true, "seconds": 360}
+{"input": "\ud804\udcf7m", "ok": true, "seconds": 420}
+{"input": "\ud804\udcf8m", "ok": true, "seconds": 480}
+{"input": "\ud804\udcf9m", "ok": true, "seconds": 540}
+{"input": "\ud804\udd36m", "ok": false}
+{"input": "\ud804\udd37m", "ok": true, "seconds": 60}
+{"input": "\ud804\udd38m", "ok": true, "seconds": 120}
+{"input": "\ud804\udd39m", "ok": true, "seconds": 180}
+{"input": "\ud804\udd3am", "ok": true, "seconds": 240}
+{"input": "\ud804\udd3bm", "ok": true, "seconds": 300}
+{"input": "\ud804\udd3cm", "ok": true, "seconds": 360}
+{"input": "\ud804\udd3dm", "ok": true, "seconds": 420}
+{"input": "\ud804\udd3em", "ok": true, "seconds": 480}
+{"input": "\ud804\udd3fm", "ok": true, "seconds": 540}
+{"input": "\ud804\uddd0m", "ok": false}
+{"input": "\ud804\uddd1m", "ok": true, "seconds": 60}
+{"input": "\ud804\uddd2m", "ok": true, "seconds": 120}
+{"input": "\ud804\uddd3m", "ok": true, "seconds": 180}
+{"input": "\ud804\uddd4m", "ok": true, "seconds": 240}
+{"input": "\ud804\uddd5m", "ok": true, "seconds": 300}
+{"input": "\ud804\uddd6m", "ok": true, "seconds": 360}
+{"input": "\ud804\uddd7m", "ok": true, "seconds": 420}
+{"input": "\ud804\uddd8m", "ok": true, "seconds": 480}
+{"input": "\ud804\uddd9m", "ok": true, "seconds": 540}
+{"input": "\ud804\udef0m", "ok": false}
+{"input": "\ud804\udef1m", "ok": true, "seconds": 60}
+{"input": "\ud804\udef2m", "ok": true, "seconds": 120}
+{"input": "\ud804\udef3m", "ok": true, "seconds": 180}
+{"input": "\ud804\udef4m", "ok": true, "seconds": 240}
+{"input": "\ud804\udef5m", "ok": true, "seconds": 300}
+{"input": "\ud804\udef6m", "ok": true, "seconds": 360}
+{"input": "\ud804\udef7m", "ok": true, "seconds": 420}
+{"input": "\ud804\udef8m", "ok": true, "seconds": 480}
+{"input": "\ud804\udef9m", "ok": true, "seconds": 540}
+{"input": "\ud805\udc50m", "ok": false}
+{"input": "\ud805\udc51m", "ok": true, "seconds": 60}
+{"input": "\ud805\udc52m", "ok": true, "seconds": 120}
+{"input": "\ud805\udc53m", "ok": true, "seconds": 180}
+{"input": "\ud805\udc54m", "ok": true, "seconds": 240}
+{"input": "\ud805\udc55m", "ok": true, "seconds": 300}
+{"input": "\ud805\udc56m", "ok": true, "seconds": 360}
+{"input": "\ud805\udc57m", "ok": true, "seconds": 420}
+{"input": "\ud805\udc58m", "ok": true, "seconds": 480}
+{"input": "\ud805\udc59m", "ok": true, "seconds": 540}
+{"input": "\ud805\udcd0m", "ok": false}
+{"input": "\ud805\udcd1m", "ok": true, "seconds": 60}
+{"input": "\ud805\udcd2m", "ok": true, "seconds": 120}
+{"input": "\ud805\udcd3m", "ok": true, "seconds": 180}
+{"input": "\ud805\udcd4m", "ok": true, "seconds": 240}
+{"input": "\ud805\udcd5m", "ok": true, "seconds": 300}
+{"input": "\ud805\udcd6m", "ok": true, "seconds": 360}
+{"input": "\ud805\udcd7m", "ok": true, "seconds": 420}
+{"input": "\ud805\udcd8m", "ok": true, "seconds": 480}
+{"input": "\ud805\udcd9m", "ok": true, "seconds": 540}
+{"input": "\ud805\ude50m", "ok": false}
+{"input": "\ud805\ude51m", "ok": true, "seconds": 60}
+{"input": "\ud805\ude52m", "ok": true, "seconds": 120}
+{"input": "\ud805\ude53m", "ok": true, "seconds": 180}
+{"input": "\ud805\ude54m", "ok": true, "seconds": 240}
+{"input": "\ud805\ude55m", "ok": true, "seconds": 300}
+{"input": "\ud805\ude56m", "ok": true, "seconds": 360}
+{"input": "\ud805\ude57m", "ok": true, "seconds": 420}
+{"input": "\ud805\ude58m", "ok": true, "seconds": 480}
+{"input": "\ud805\ude59m", "ok": true, "seconds": 540}
+{"input": "\ud805\udec0m", "ok": false}
+{"input": "\ud805\udec1m", "ok": true, "seconds": 60}
+{"input": "\ud805\udec2m", "ok": true, "seconds": 120}
+{"input": "\ud805\udec3m", "ok": true, "seconds": 180}
+{"input": "\ud805\udec4m", "ok": true, "seconds": 240}
+{"input": "\ud805\udec5m", "ok": true, "seconds": 300}
+{"input": "\ud805\udec6m", "ok": true, "seconds": 360}
+{"input": "\ud805\udec7m", "ok": true, "seconds": 420}
+{"input": "\ud805\udec8m", "ok": true, "seconds": 480}
+{"input": "\ud805\udec9m", "ok": true, "seconds": 540}
+{"input": "\ud805\uded0m", "ok": false}
+{"input": "\ud805\uded1m", "ok": true, "seconds": 60}
+{"input": "\ud805\uded2m", "ok": true, "seconds": 120}
+{"input": "\ud805\uded3m", "ok": true, "seconds": 180}
+{"input": "\ud805\uded4m", "ok": true, "seconds": 240}
+{"input": "\ud805\uded5m", "ok": true, "seconds": 300}
+{"input": "\ud805\uded6m", "ok": true, "seconds": 360}
+{"input": "\ud805\uded7m", "ok": true, "seconds": 420}
+{"input": "\ud805\uded8m", "ok": true, "seconds": 480}
+{"input": "\ud805\uded9m", "ok": true, "seconds": 540}
+{"input": "\ud805\udedam", "ok": false}
+{"input": "\ud805\udedbm", "ok": true, "seconds": 60}
+{"input": "\ud805\udedcm", "ok": true, "seconds": 120}
+{"input": "\ud805\udeddm", "ok": true, "seconds": 180}
+{"input": "\ud805\udedem", "ok": true, "seconds": 240}
+{"input": "\ud805\udedfm", "ok": true, "seconds": 300}
+{"input": "\ud805\udee0m", "ok": true, "seconds": 360}
+{"input": "\ud805\udee1m", "ok": true, "seconds": 420}
+{"input": "\ud805\udee2m", "ok": true, "seconds": 480}
+{"input": "\ud805\udee3m", "ok": true, "seconds": 540}
+{"input": "\ud805\udf30m", "ok": false}
+{"input": "\ud805\udf31m", "ok": true, "seconds": 60}
+{"input": "\ud805\udf32m", "ok": true, "seconds": 120}
+{"input": "\ud805\udf33m", "ok": true, "seconds": 180}
+{"input": "\ud805\udf34m", "ok": true, "seconds": 240}
+{"input": "\ud805\udf35m", "ok": true, "seconds": 300}
+{"input": "\ud805\udf36m", "ok": true, "seconds": 360}
+{"input": "\ud805\udf37m", "ok": true, "seconds": 420}
+{"input": "\ud805\udf38m", "ok": true, "seconds": 480}
+{"input": "\ud805\udf39m", "ok": true, "seconds": 540}
+{"input": "\ud806\udce0m", "ok": false}
+{"input": "\ud806\udce1m", "ok": true, "seconds": 60}
+{"input": "\ud806\udce2m", "ok": true, "seconds": 120}
+{"input": "\ud806\udce3m", "ok": true, "seconds": 180}
+{"input": "\ud806\udce4m", "ok": true, "seconds": 240}
+{"input": "\ud806\udce5m", "ok": true, "seconds": 300}
+{"input": "\ud806\udce6m", "ok": true, "seconds": 360}
+{"input": "\ud806\udce7m", "ok": true, "seconds": 420}
+{"input": "\ud806\udce8m", "ok": true, "seconds": 480}
+{"input": "\ud806\udce9m", "ok": true, "seconds": 540}
+{"input": "\ud806\udd50m", "ok": false}
+{"input": "\ud806\udd51m", "ok": true, "seconds": 60}
+{"input": "\ud806\udd52m", "ok": true, "seconds": 120}
+{"input": "\ud806\udd53m", "ok": true, "seconds": 180}
+{"input": "\ud806\udd54m", "ok": true, "seconds": 240}
+{"input": "\ud806\udd55m", "ok": true, "seconds": 300}
+{"input": "\ud806\udd56m", "ok": true, "seconds": 360}
+{"input": "\ud806\udd57m", "ok": true, "seconds": 420}
+{"input": "\ud806\udd58m", "ok": true, "seconds": 480}
+{"input": "\ud806\udd59m", "ok": true, "seconds": 540}
+{"input": "\ud806\udff0m", "ok": false}
+{"input": "\ud806\udff1m", "ok": true, "seconds": 60}
+{"input": "\ud806\udff2m", "ok": true, "seconds": 120}
+{"input": "\ud806\udff3m", "ok": true, "seconds": 180}
+{"input": "\ud806\udff4m", "ok": true, "seconds": 240}
+{"input": "\ud806\udff5m", "ok": true, "seconds": 300}
+{"input": "\ud806\udff6m", "ok": true, "seconds": 360}
+{"input": "\ud806\udff7m", "ok": true, "seconds": 420}
+{"input": "\ud806\udff8m", "ok": true, "seconds": 480}
+{"input": "\ud806\udff9m", "ok": true, "seconds": 540}
+{"input": "\ud807\udc50m", "ok": false}
+{"input": "\ud807\udc51m", "ok": true, "seconds": 60}
+{"input": "\ud807\udc52m", "ok": true, "seconds": 120}
+{"input": "\ud807\udc53m", "ok": true, "seconds": 180}
+{"input": "\ud807\udc54m", "ok": true, "seconds": 240}
+{"input": "\ud807\udc55m", "ok": true, "seconds": 300}
+{"input": "\ud807\udc56m", "ok": true, "seconds": 360}
+{"input": "\ud807\udc57m", "ok": true, "seconds": 420}
+{"input": "\ud807\udc58m", "ok": true, "seconds": 480}
+{"input": "\ud807\udc59m", "ok": true, "seconds": 540}
+{"input": "\ud807\udd50m", "ok": false}
+{"input": "\ud807\udd51m", "ok": true, "seconds": 60}
+{"input": "\ud807\udd52m", "ok": true, "seconds": 120}
+{"input": "\ud807\udd53m", "ok": true, "seconds": 180}
+{"input": "\ud807\udd54m", "ok": true, "seconds": 240}
+{"input": "\ud807\udd55m", "ok": true, "seconds": 300}
+{"input": "\ud807\udd56m", "ok": true, "seconds": 360}
+{"input": "\ud807\udd57m", "ok": true, "seconds": 420}
+{"input": "\ud807\udd58m", "ok": true, "seconds": 480}
+{"input": "\ud807\udd59m", "ok": true, "seconds": 540}
+{"input": "\ud807\udda0m", "ok": false}
+{"input": "\ud807\udda1m", "ok": true, "seconds": 60}
+{"input": "\ud807\udda2m", "ok": true, "seconds": 120}
+{"input": "\ud807\udda3m", "ok": true, "seconds": 180}
+{"input": "\ud807\udda4m", "ok": true, "seconds": 240}
+{"input": "\ud807\udda5m", "ok": true, "seconds": 300}
+{"input": "\ud807\udda6m", "ok": true, "seconds": 360}
+{"input": "\ud807\udda7m", "ok": true, "seconds": 420}
+{"input": "\ud807\udda8m", "ok": true, "seconds": 480}
+{"input": "\ud807\udda9m", "ok": true, "seconds": 540}
+{"input": "\ud807\udf50m", "ok": false}
+{"input": "\ud807\udf51m", "ok": true, "seconds": 60}
+{"input": "\ud807\udf52m", "ok": true, "seconds": 120}
+{"input": "\ud807\udf53m", "ok": true, "seconds": 180}
+{"input": "\ud807\udf54m", "ok": true, "seconds": 240}
+{"input": "\ud807\udf55m", "ok": true, "seconds": 300}
+{"input": "\ud807\udf56m", "ok": true, "seconds": 360}
+{"input": "\ud807\udf57m", "ok": true, "seconds": 420}
+{"input": "\ud807\udf58m", "ok": true, "seconds": 480}
+{"input": "\ud807\udf59m", "ok": true, "seconds": 540}
+{"input": "\ud818\udd30m", "ok": false}
+{"input": "\ud818\udd31m", "ok": true, "seconds": 60}
+{"input": "\ud818\udd32m", "ok": true, "seconds": 120}
+{"input": "\ud818\udd33m", "ok": true, "seconds": 180}
+{"input": "\ud818\udd34m", "ok": true, "seconds": 240}
+{"input": "\ud818\udd35m", "ok": true, "seconds": 300}
+{"input": "\ud818\udd36m", "ok": true, "seconds": 360}
+{"input": "\ud818\udd37m", "ok": true, "seconds": 420}
+{"input": "\ud818\udd38m", "ok": true, "seconds": 480}
+{"input": "\ud818\udd39m", "ok": true, "seconds": 540}
+{"input": "\ud81a\ude60m", "ok": false}
+{"input": "\ud81a\ude61m", "ok": true, "seconds": 60}
+{"input": "\ud81a\ude62m", "ok": true, "seconds": 120}
+{"input": "\ud81a\ude63m", "ok": true, "seconds": 180}
+{"input": "\ud81a\ude64m", "ok": true, "seconds": 240}
+{"input": "\ud81a\ude65m", "ok": true, "seconds": 300}
+{"input": "\ud81a\ude66m", "ok": true, "seconds": 360}
+{"input": "\ud81a\ude67m", "ok": true, "seconds": 420}
+{"input": "\ud81a\ude68m", "ok": true, "seconds": 480}
+{"input": "\ud81a\ude69m", "ok": true, "seconds": 540}
+{"input": "\ud81a\udec0m", "ok": false}
+{"input": "\ud81a\udec1m", "ok": true, "seconds": 60}
+{"input": "\ud81a\udec2m", "ok": true, "seconds": 120}
+{"input": "\ud81a\udec3m", "ok": true, "seconds": 180}
+{"input": "\ud81a\udec4m", "ok": true, "seconds": 240}
+{"input": "\ud81a\udec5m", "ok": true, "seconds": 300}
+{"input": "\ud81a\udec6m", "ok": true, "seconds": 360}
+{"input": "\ud81a\udec7m", "ok": true, "seconds": 420}
+{"input": "\ud81a\udec8m", "ok": true, "seconds": 480}
+{"input": "\ud81a\udec9m", "ok": true, "seconds": 540}
+{"input": "\ud81a\udf50m", "ok": false}
+{"input": "\ud81a\udf51m", "ok": true, "seconds": 60}
+{"input": "\ud81a\udf52m", "ok": true, "seconds": 120}
+{"input": "\ud81a\udf53m", "ok": true, "seconds": 180}
+{"input": "\ud81a\udf54m", "ok": true, "seconds": 240}
+{"input": "\ud81a\udf55m", "ok": true, "seconds": 300}
+{"input": "\ud81a\udf56m", "ok": true, "seconds": 360}
+{"input": "\ud81a\udf57m", "ok": true, "seconds": 420}
+{"input": "\ud81a\udf58m", "ok": true, "seconds": 480}
+{"input": "\ud81a\udf59m", "ok": true, "seconds": 540}
+{"input": "\ud81b\udd70m", "ok": false}
+{"input": "\ud81b\udd71m", "ok": true, "seconds": 60}
+{"input": "\ud81b\udd72m", "ok": true, "seconds": 120}
+{"input": "\ud81b\udd73m", "ok": true, "seconds": 180}
+{"input": "\ud81b\udd74m", "ok": true, "seconds": 240}
+{"input": "\ud81b\udd75m", "ok": true, "seconds": 300}
+{"input": "\ud81b\udd76m", "ok": true, "seconds": 360}
+{"input": "\ud81b\udd77m", "ok": true, "seconds": 420}
+{"input": "\ud81b\udd78m", "ok": true, "seconds": 480}
+{"input": "\ud81b\udd79m", "ok": true, "seconds": 540}
+{"input": "\ud833\udcf0m", "ok": false}
+{"input": "\ud833\udcf1m", "ok": true, "seconds": 60}
+{"input": "\ud833\udcf2m", "ok": true, "seconds": 120}
+{"input": "\ud833\udcf3m", "ok": true, "seconds": 180}
+{"input": "\ud833\udcf4m", "ok": true, "seconds": 240}
+{"input": "\ud833\udcf5m", "ok": true, "seconds": 300}
+{"input": "\ud833\udcf6m", "ok": true, "seconds": 360}
+{"input": "\ud833\udcf7m", "ok": true, "seconds": 420}
+{"input": "\ud833\udcf8m", "ok": true, "seconds": 480}
+{"input": "\ud833\udcf9m", "ok": true, "seconds": 540}
+{"input": "\ud835\udfcem", "ok": false}
+{"input": "\ud835\udfcfm", "ok": true, "seconds": 60}
+{"input": "\ud835\udfd0m", "ok": true, "seconds": 120}
+{"input": "\ud835\udfd1m", "ok": true, "seconds": 180}
+{"input": "\ud835\udfd2m", "ok": true, "seconds": 240}
+{"input": "\ud835\udfd3m", "ok": true, "seconds": 300}
+{"input": "\ud835\udfd4m", "ok": true, "seconds": 360}
+{"input": "\ud835\udfd5m", "ok": true, "seconds": 420}
+{"input": "\ud835\udfd6m", "ok": true, "seconds": 480}
+{"input": "\ud835\udfd7m", "ok": true, "seconds": 540}
+{"input": "\ud835\udfd8m", "ok": false}
+{"input": "\ud835\udfd9m", "ok": true, "seconds": 60}
+{"input": "\ud835\udfdam", "ok": true, "seconds": 120}
+{"input": "\ud835\udfdbm", "ok": true, "seconds": 180}
+{"input": "\ud835\udfdcm", "ok": true, "seconds": 240}
+{"input": "\ud835\udfddm", "ok": true, "seconds": 300}
+{"input": "\ud835\udfdem", "ok": true, "seconds": 360}
+{"input": "\ud835\udfdfm", "ok": true, "seconds": 420}
+{"input": "\ud835\udfe0m", "ok": true, "seconds": 480}
+{"input": "\ud835\udfe1m", "ok": true, "seconds": 540}
+{"input": "\ud835\udfe2m", "ok": false}
+{"input": "\ud835\udfe3m", "ok": true, "seconds": 60}
+{"input": "\ud835\udfe4m", "ok": true, "seconds": 120}
+{"input": "\ud835\udfe5m", "ok": true, "seconds": 180}
+{"input": "\ud835\udfe6m", "ok": true, "seconds": 240}
+{"input": "\ud835\udfe7m", "ok": true, "seconds": 300}
+{"input": "\ud835\udfe8m", "ok": true, "seconds": 360}
+{"input": "\ud835\udfe9m", "ok": true, "seconds": 420}
+{"input": "\ud835\udfeam", "ok": true, "seconds": 480}
+{"input": "\ud835\udfebm", "ok": true, "seconds": 540}
+{"input": "\ud835\udfecm", "ok": false}
+{"input": "\ud835\udfedm", "ok": true, "seconds": 60}
+{"input": "\ud835\udfeem", "ok": true, "seconds": 120}
+{"input": "\ud835\udfefm", "ok": true, "seconds": 180}
+{"input": "\ud835\udff0m", "ok": true, "seconds": 240}
+{"input": "\ud835\udff1m", "ok": true, "seconds": 300}
+{"input": "\ud835\udff2m", "ok": true, "seconds": 360}
+{"input": "\ud835\udff3m", "ok": true, "seconds": 420}
+{"input": "\ud835\udff4m", "ok": true, "seconds": 480}
+{"input": "\ud835\udff5m", "ok": true, "seconds": 540}
+{"input": "\ud835\udff6m", "ok": false}
+{"input": "\ud835\udff7m", "ok": true, "seconds": 60}
+{"input": "\ud835\udff8m", "ok": true, "seconds": 120}
+{"input": "\ud835\udff9m", "ok": true, "seconds": 180}
+{"input": "\ud835\udffam", "ok": true, "seconds": 240}
+{"input": "\ud835\udffbm", "ok": true, "seconds": 300}
+{"input": "\ud835\udffcm", "ok": true, "seconds": 360}
+{"input": "\ud835\udffdm", "ok": true, "seconds": 420}
+{"input": "\ud835\udffem", "ok": true, "seconds": 480}
+{"input": "\ud835\udfffm", "ok": true, "seconds": 540}
+{"input": "\ud838\udd40m", "ok": false}
+{"input": "\ud838\udd41m", "ok": true, "seconds": 60}
+{"input": "\ud838\udd42m", "ok": true, "seconds": 120}
+{"input": "\ud838\udd43m", "ok": true, "seconds": 180}
+{"input": "\ud838\udd44m", "ok": true, "seconds": 240}
+{"input": "\ud838\udd45m", "ok": true, "seconds": 300}
+{"input": "\ud838\udd46m", "ok": true, "seconds": 360}
+{"input": "\ud838\udd47m", "ok": true, "seconds": 420}
+{"input": "\ud838\udd48m", "ok": true, "seconds": 480}
+{"input": "\ud838\udd49m", "ok": true, "seconds": 540}
+{"input": "\ud838\udef0m", "ok": false}
+{"input": "\ud838\udef1m", "ok": true, "seconds": 60}
+{"input": "\ud838\udef2m", "ok": true, "seconds": 120}
+{"input": "\ud838\udef3m", "ok": true, "seconds": 180}
+{"input": "\ud838\udef4m", "ok": true, "seconds": 240}
+{"input": "\ud838\udef5m", "ok": true, "seconds": 300}
+{"input": "\ud838\udef6m", "ok": true, "seconds": 360}
+{"input": "\ud838\udef7m", "ok": true, "seconds": 420}
+{"input": "\ud838\udef8m", "ok": true, "seconds": 480}
+{"input": "\ud838\udef9m", "ok": true, "seconds": 540}
+{"input": "\ud839\udcf0m", "ok": false}
+{"input": "\ud839\udcf1m", "ok": true, "seconds": 60}
+{"input": "\ud839\udcf2m", "ok": true, "seconds": 120}
+{"input": "\ud839\udcf3m", "ok": true, "seconds": 180}
+{"input": "\ud839\udcf4m", "ok": true, "seconds": 240}
+{"input": "\ud839\udcf5m", "ok": true, "seconds": 300}
+{"input": "\ud839\udcf6m", "ok": true, "seconds": 360}
+{"input": "\ud839\udcf7m", "ok": true, "seconds": 420}
+{"input": "\ud839\udcf8m", "ok": true, "seconds": 480}
+{"input": "\ud839\udcf9m", "ok": true, "seconds": 540}
+{"input": "\ud839\uddf1m", "ok": false}
+{"input": "\ud839\uddf2m", "ok": true, "seconds": 60}
+{"input": "\ud839\uddf3m", "ok": true, "seconds": 120}
+{"input": "\ud839\uddf4m", "ok": true, "seconds": 180}
+{"input": "\ud839\uddf5m", "ok": true, "seconds": 240}
+{"input": "\ud839\uddf6m", "ok": true, "seconds": 300}
+{"input": "\ud839\uddf7m", "ok": true, "seconds": 360}
+{"input": "\ud839\uddf8m", "ok": true, "seconds": 420}
+{"input": "\ud839\uddf9m", "ok": true, "seconds": 480}
+{"input": "\ud839\uddfam", "ok": true, "seconds": 540}
+{"input": "\ud83a\udd50m", "ok": false}
+{"input": "\ud83a\udd51m", "ok": true, "seconds": 60}
+{"input": "\ud83a\udd52m", "ok": true, "seconds": 120}
+{"input": "\ud83a\udd53m", "ok": true, "seconds": 180}
+{"input": "\ud83a\udd54m", "ok": true, "seconds": 240}
+{"input": "\ud83a\udd55m", "ok": true, "seconds": 300}
+{"input": "\ud83a\udd56m", "ok": true, "seconds": 360}
+{"input": "\ud83a\udd57m", "ok": true, "seconds": 420}
+{"input": "\ud83a\udd58m", "ok": true, "seconds": 480}
+{"input": "\ud83a\udd59m", "ok": true, "seconds": 540}
+{"input": "\ud83e\udff0m", "ok": false}
+{"input": "\ud83e\udff1m", "ok": true, "seconds": 60}
+{"input": "\ud83e\udff2m", "ok": true, "seconds": 120}
+{"input": "\ud83e\udff3m", "ok": true, "seconds": 180}
+{"input": "\ud83e\udff4m", "ok": true, "seconds": 240}
+{"input": "\ud83e\udff5m", "ok": true, "seconds": 300}
+{"input": "\ud83e\udff6m", "ok": true, "seconds": 360}
+{"input": "\ud83e\udff7m", "ok": true, "seconds": 420}
+{"input": "\ud83e\udff8m", "ok": true, "seconds": 480}
+{"input": "\ud83e\udff9m", "ok": true, "seconds": 540}
+{"input": "1\u1bb5H", "ok": true, "seconds": 54000}
+{"input": "1\u0aedD", "ok": true, "seconds": 1468800}
+{"input": "1\u0f27w", "ok": true, "seconds": 10281600}
+{"input": "1\uabf3W", "ok": true, "seconds": 7862400}
+{"input": "1\ud807\udd54M", "ok": true, "seconds": 840}
+{"input": "1\ud804\uddd7D", "ok": true, "seconds": 1468800}
+{"input": "1\ud804\udc6cM", "ok": true, "seconds": 960}
+{"input": "1\ud804\udef5M", "ok": true, "seconds": 900}
+{"input": "1\u1a86D", "ok": true, "seconds": 1382400}
+{"input": "1\u1b53m", "ok": true, "seconds": 780}
+{"input": "1\u1098d", "ok": true, "seconds": 1555200}
+{"input": "1\ud807\udd56h", "ok": true, "seconds": 57600}
+{"input": "1\ud805\udec0D", "ok": true, "seconds": 864000}
+{"input": "1\u09e7d", "ok": true, "seconds": 950400}
+{"input": "1\u06f6H", "ok": true, "seconds": 57600}
+{"input": "1\uff19d", "ok": true, "seconds": 1641600}
+{"input": "1\u0e59D", "ok": true, "seconds": 1641600}
+{"input": "1\u07c0W", "ok": true, "seconds": 6048000}
+{"input": "1\ud807\udf50D", "ok": true, "seconds": 864000}
+{"input": "1\uff12D", "ok": true, "seconds": 1036800}
+{"input": "1\ud805\udee3h", "ok": true, "seconds": 68400}
+{"input": "1\ud806\udff5W", "ok": true, "seconds": 9072000}
+{"input": "1\ud805\udec9d", "ok": true, "seconds": 1641600}
+{"input": "1\ud833\udcf3m", "ok": true, "seconds": 780}
+{"input": "1\u1091w", "ok": true, "seconds": 6652800}
+{"input": "1\uff11H", "ok": true, "seconds": 39600}
+{"input": "1\u0be9W", "ok": true, "seconds": 7862400}
+{"input": "1\u0a67H", "ok": true, "seconds": 39600}
+{"input": "1\ua620M", "ok": true, "seconds": 600}
+{"input": "1\ud805\udcd0W", "ok": true, "seconds": 6048000}
+{"input": "1\u0f21D", "ok": true, "seconds": 950400}
+{"input": "1\u0d6cw", "ok": true, "seconds": 9676800}
+{"input": "1\u0bedw", "ok": true, "seconds": 10281600}
+{"input": "1\u1c41d", "ok": true, "seconds": 950400}
+{"input": "1\ud807\udda4m", "ok": true, "seconds": 840}
+{"input": "1\u0e52h", "ok": true, "seconds": 43200}
+{"input": "1\ud835\udfd7m", "ok": true, "seconds": 1140}
+{"input": "1\u0c6aw", "ok": true, "seconds": 8467200}
+{"input": "1\ud835\udfebD", "ok": true, "seconds": 1641600}
+{"input": "1\ud806\udce2M", "ok": true, "seconds": 720}

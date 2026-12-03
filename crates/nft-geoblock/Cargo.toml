@@ -1,0 +1,33 @@
+[package]
+name = "nft-geoblock"
+description = "The nft-geoblock command line tool"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+name = "nft_geoblock"
+path = "src/lib.rs"
+
+[[bin]]
+name = "nft-geoblock"
+path = "src/main.rs"
+
+[dependencies]
+geoblock-core.workspace = true
+geoblock-state.workspace = true
+geoblock-dataset.workspace = true
+geoblock-kernel.workspace = true
+geoblock-ops.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+lexopt = "0.3"
+rustix = { version = "1.1", default-features = false, features = ["std", "fs"] }
+
+[dev-dependencies]
+proptest.workspace = true

@@ -1,0 +1,5 @@
+{"cc":"OTHER","dport":40001,"dst":"198.51.100.1","flags":["ACK","PSH","FIN"],"iface":"eth0","len":52,"proto":"TCP","sport":443,"src":"203.0.113.9","ts":"2026-12-03T00:42:05+09:00","ttl":117,"verdict":"DROP"}
+{"cc":"UNKNOWN","dport":123,"dst":"198.51.100.1","iface":"eth0","len":76,"proto":"UDP","sport":123,"src":"198.18.0.7","ts":"2026-12-03T00:42:06+09:00","ttl":55,"verdict":"DROP"}
+{"cc":"OTHER","dst":"198.51.100.1","iface":"eth0","len":88,"proto":"ICMP","src":"203.0.113.5","ts":"2026-12-03T00:42:08+09:00","ttl":60,"verdict":"DROP"}
+{"cc":"UNKNOWN","dport":53,"dst":"2001:0db8:0000:0000:0000:0000:0000:0001","iface":"eth0","len":72,"proto":"UDP","sport":5000,"src":"2001:0db8:0000:0000:0000:0000:0000:0099","ts":"2026-12-03T00:42:10+09:00","ttl":64,"verdict":"DROP"}
+{"cc":"KR","dport":22,"dst":"198.51.100.1","flags":["RST"],"iface":"et\"h\\0","len":40,"proto":"TCP","sport":1,"src":"192.0.2.8","ts":"2026-12-03T00:42:11+09:00","ttl":9,"verdict":"DROP"}

@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# Contract: driver of the geoblock-ops namespace suite.
+#   Inputs: root; cargo +1.100.1; python3.
+#   Steps: record a read-only digest of the host's kernel state (`nft -s -t list ruleset`
+#     without the `# count M` comment of sized dynamic sets, which follows live traffic,
+#     `iptables -S INPUT`, `ip6tables -S INPUT`, `ipset list -n`); build the `netns` test binary
+#     of geoblock-ops; run each scenario in its own fresh namespace through
+#     tests/netns/run-in-netns.sh; record the digest again.
+#   Outputs: one line per scenario, then one JSON summary line
+#     {"suite":"geoblock-ops-netns","ok":bool,"scenarios":[{"name","ok","seconds"}],"host_before","host_after"};
+#     exit 1 on any failure or when the host digest changed.
+#   Must not: run a kernel-changing command in the host namespace (this script only reads).
+set -euo pipefail
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+cd "${root}"
+[[ $(id -u) == 0 ]] || { echo '{"ok":false,"error":{"code":"not_root"}}'; exit 6; }
+
+host_state() {
+    {
+        nft -s -t list ruleset 2>/dev/null | sed -E 's/[[:space:]]+# count [0-9]+$//'
+        iptables -S INPUT
+        ip6tables -S INPUT
+        ipset list -n
+    } | sha256sum | cut -d' ' -f1
+}
+
+before=$(host_state)
+bin=$(cargo +1.100.1 test -p geoblock-ops --test netns --no-run --message-format=json 2>/dev/null |
+    python3 -c 'import json,sys
+for line in sys.stdin:
+    m = json.loads(line)
+    if m.get("reason") == "compiler-artifact" and m.get("target", {}).get("name") == "netns" and m.get("executable"):
+        print(m["executable"])')
+[[ -x ${bin} ]] || { echo '{"ok":false,"error":{"code":"build_failed"}}'; exit 1; }
+work=$(mktemp -d /tmp/geoblock-ops-netns.XXXXXX)
+
+failed=0
+results=()
+for name in \
+    reconcile::tiers_drills_and_failures \
+    reconcile::interleaved_commits \
+    boot::rescue_when_absent_and_untouched_when_present; do
+    started=$(date +%s)
+    log="${work}/${name//::/-}.log"
+    if tests/netns/run-in-netns.sh tests/netns/ops/scenario.sh "${bin}" "${name}" \
+        "${work}/${name//::/-}" >"${log}" 2>&1; then
+        ok=true
+        echo "ok   ${name}"
+    else
+        ok=false
+        failed=1
+        echo "FAIL ${name} (log: ${log})"
+    fi
+    results+=("{\"name\":\"${name}\",\"ok\":${ok},\"seconds\":$(( $(date +%s) - started ))}")
+done
+after=$(host_state)
+[[ ${before} == "${after}" ]] || failed=1
+ok=$([[ ${failed} == 0 ]] && echo true || echo false)
+joined=$(IFS=,; echo "${results[*]}")
+printf '{"suite":"geoblock-ops-netns","ok":%s,"scenarios":[%s],"host_before":"%s","host_after":"%s"}\n' \
+    "${ok}" "${joined}" "${before}" "${after}"
+exit "${failed}"

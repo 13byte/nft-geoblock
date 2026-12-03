@@ -1,0 +1,207 @@
+[
+ {
+  "migrated": "2030-01-01T00:00:00Z",
+  "open": "ok",
+  "stored": "2030-01-01T00:00:00Z"
+ },
+ {
+  "migrated": "2030-01-01T00:00:00Z",
+  "open": "needs_migration",
+  "stored": "2030-01-01T02:30:00+02:30"
+ },
+ {
+  "migrated": "2030-01-01T00:00:00Z",
+  "open": "needs_migration",
+  "stored": "2030-01-01T00:30:00+00:30"
+ },
+ {
+  "migrated": "2030-01-01T00:00:00Z",
+  "open": "needs_migration",
+  "stored": "2030-01-01T00:00:00+00:00"
+ },
+ {
+  "migrated": "2030-01-01T00:00:00Z",
+  "open": "needs_migration",
+  "stored": "2030-01-01T00:00:00-00:00"
+ },
+ {
+  "migrated": "2000-01-01T00:00:00Z",
+  "open": "needs_migration",
+  "stored": "2000-01-01T01:00:00+01:00"
+ },
+ {
+  "migrated": "2030-07-01T00:00:00Z",
+  "open": "needs_migration",
+  "stored": "2030-06-30T23:00:00-01:00"
+ },
+ {
+  "migrated": "2029-12-31T00:01:00Z",
+  "open": "needs_migration",
+  "stored": "2030-01-01T00:00:00+23:59"
+ },
+ {
+  "migrated": "2030-01-01T23:59:00Z",
+  "open": "needs_migration",
+  "stored": "2030-01-01T00:00:00-23:59"
+ },
+ {
+  "migrated": null,
+  "open": "invalid_expiry",
+  "stored": "2030-01-01T00:00:00+24:00"
+ },
+ {
+  "migrated": "2029-12-31T17:21:00Z",
+  "open": "needs_migration",
+  "stored": "2030-01-01T00:00:00+05:99"
+ },
+ {
+  "migrated": "2030-01-02T00:00:00Z",
+  "open": "needs_migration",
+  "stored": "2030-01-01T24:00:00Z"
+ },
+ {
+  "migrated": "2030-01-01T23:00:00Z",
+  "open": "needs_migration",
+  "stored": "2030-01-01T24:00:00+01:00"
+ },
+ {
+  "migrated": null,
+  "open": "invalid_expiry",
+  "stored": "2030-01-01T24:00:01Z"
+ },
+ {
+  "migrated": null,
+  "open": "invalid_expiry",
+  "stored": "2030-01-01T23:59:60Z"
+ },
+ {
+  "migrated": null,
+  "open": "invalid_expiry",
+  "stored": "2030-02-29T00:00:00Z"
+ },
+ {
+  "migrated": "2028-02-29T00:00:00Z",
+  "open": "ok",
+  "stored": "2028-02-29T00:00:00Z"
+ },
+ {
+  "migrated": null,
+  "open": "invalid_expiry",
+  "stored": "2030-13-01T00:00:00Z"
+ },
+ {
+  "migrated": null,
+  "open": "invalid_expiry",
+  "stored": "2030-00-01T00:00:00Z"
+ },
+ {
+  "migrated": null,
+  "open": "invalid_expiry",
+  "stored": "0000-01-01T00:00:00Z"
+ },
+ {
+  "migrated": "0001-01-01T00:00:00Z",
+  "open": "ok",
+  "stored": "0001-01-01T00:00:00Z"
+ },
+ {
+  "migrated": null,
+  "open": "invalid_expiry",
+  "stored": "0001-01-01T00:30:00+01:00"
+ },
+ {
+  "migrated": "0001-01-01T00:00:00Z",
+  "open": "needs_migration",
+  "stored": "0001-01-01T01:00:00+01:00"
+ },
+ {
+  "migrated": "9999-12-31T23:59:59Z",
+  "open": "ok",
+  "stored": "9999-12-31T23:59:59Z"
+ },
+ {
+  "migrated": null,
+  "open": "invalid_expiry",
+  "stored": "9999-12-31T23:30:00-01:00"
+ },
+ {
+  "migrated": "9999-12-31T23:30:00Z",
+  "open": "needs_migration",
+  "stored": "9999-12-31T22:30:00-01:00"
+ },
+ {
+  "migrated": "9999-01-01T00:00:00Z",
+  "open": "needs_migration",
+  "stored": "9999-01-01T01:00:00+01:00"
+ },
+ {
+  "migrated": null,
+  "open": "invalid_expiry",
+  "stored": "2030-01-01T00:00:00"
+ },
+ {
+  "migrated": null,
+  "open": "invalid_expiry",
+  "stored": "2030-01-01 00:00:00Z"
+ },
+ {
+  "migrated": null,
+  "open": "invalid_expiry",
+  "stored": "2030-01-01t00:00:00Z"
+ },
+ {
+  "migrated": null,
+  "open": "invalid_expiry",
+  "stored": "2030-01-01T00:00:00z"
+ },
+ {
+  "migrated": null,
+  "open": "invalid_expiry",
+  "stored": "2030-01-01T00:00:00.5Z"
+ },
+ {
+  "migrated": null,
+  "open": "invalid_expiry",
+  "stored": "2030-01-01T00:00:00+0100"
+ },
+ {
+  "migrated": null,
+  "open": "invalid_expiry",
+  "stored": "2030-1-01T00:00:00Z"
+ },
+ {
+  "migrated": null,
+  "open": "invalid_expiry",
+  "stored": " 2030-01-01T00:00:00Z"
+ },
+ {
+  "migrated": null,
+  "open": "invalid_expiry",
+  "stored": "2030-01-01T00:00:00Z\n"
+ },
+ {
+  "migrated": null,
+  "open": "invalid_expiry",
+  "stored": "\uff12\uff10\uff13\uff10-01-01T00:00:00Z"
+ },
+ {
+  "migrated": null,
+  "open": "invalid_expiry",
+  "stored": "2030-01-01T00:00:00+\u0660\u0661:00"
+ },
+ {
+  "migrated": null,
+  "open": "invalid_expiry",
+  "stored": "tomorrow"
+ },
+ {
+  "migrated": null,
+  "open": "invalid_expiry",
+  "stored": ""
+ },
+ {
+  "migrated": null,
+  "open": "invalid_expiry",
+  "stored": "1"
+ }
+]

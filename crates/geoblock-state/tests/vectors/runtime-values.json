@@ -1,0 +1,142 @@
+[
+ {
+  "key": "k00",
+  "stored": "null",
+  "value": "null"
+ },
+ {
+  "key": "k01",
+  "stored": "true",
+  "value": "true"
+ },
+ {
+  "key": "k02",
+  "stored": "false",
+  "value": "false"
+ },
+ {
+  "key": "k03",
+  "stored": "0",
+  "value": "0"
+ },
+ {
+  "key": "k04",
+  "stored": "-1",
+  "value": "-1"
+ },
+ {
+  "key": "k05",
+  "stored": "9223372036854775807",
+  "value": "9223372036854775807"
+ },
+ {
+  "key": "k06",
+  "stored": "-9223372036854775808",
+  "value": "-9223372036854775808"
+ },
+ {
+  "key": "k07",
+  "stored": "\"healthy\"",
+  "value": "\"healthy\""
+ },
+ {
+  "key": "k08",
+  "stored": "\"\"",
+  "value": "\"\""
+ },
+ {
+  "key": "k09",
+  "stored": "\"\ud55c\uad6d\uc5b4 caf\u00e9 \ud83d\ude00\"",
+  "value": "\"\\ud55c\\uad6d\\uc5b4 caf\\u00e9 \\ud83d\\ude00\""
+ },
+ {
+  "key": "k10",
+  "stored": "\"quote\\\" backslash\\\\ slash/ tab\\t nl\\n cr\\r bs\\b ff\\f nul\\u0000 us\\u001f del\u007f ls\u2028\"",
+  "value": "\"quote\\\" backslash\\\\ slash/ tab\\t nl\\n cr\\r bs\\b ff\\f nul\\u0000 us\\u001f del\\u007f ls\\u2028\""
+ },
+ {
+  "key": "k11",
+  "stored": "1764633600.123456",
+  "value": "1764633600.123456"
+ },
+ {
+  "key": "k12",
+  "stored": "1e+16",
+  "value": "1e+16"
+ },
+ {
+  "key": "k13",
+  "stored": "1.5e+16",
+  "value": "1.5e+16"
+ },
+ {
+  "key": "k14",
+  "stored": "9999999999999998.0",
+  "value": "9999999999999998.0"
+ },
+ {
+  "key": "k15",
+  "stored": "1e-05",
+  "value": "1e-05"
+ },
+ {
+  "key": "k16",
+  "stored": "0.0001",
+  "value": "0.0001"
+ },
+ {
+  "key": "k17",
+  "stored": "0.1",
+  "value": "0.1"
+ },
+ {
+  "key": "k18",
+  "stored": "600.0",
+  "value": "600.0"
+ },
+ {
+  "key": "k19",
+  "stored": "-0.0",
+  "value": "-0.0"
+ },
+ {
+  "key": "k20",
+  "stored": "1.7976931348623157e+308",
+  "value": "1.7976931348623157e+308"
+ },
+ {
+  "key": "k21",
+  "stored": "5e-324",
+  "value": "5e-324"
+ },
+ {
+  "key": "k22",
+  "stored": "2.5",
+  "value": "2.5"
+ },
+ {
+  "key": "k23",
+  "stored": "[]",
+  "value": "[]"
+ },
+ {
+  "key": "k24",
+  "stored": "{}",
+  "value": "{}"
+ },
+ {
+  "key": "k25",
+  "stored": "[\"GFW4_test\", \"GFW6_test\"]",
+  "value": "[\"GFW4_test\", \"GFW6_test\"]"
+ },
+ {
+  "key": "k26",
+  "stored": "{\"10\": 0, \"9\": 1, \"a\": [1, 2.5, null], \"b\": 1, \"\u00e9\": {\"Z\": false, \"z\": true}}",
+  "value": "{\"b\": 1, \"a\": [1, 2.5, null], \"\\u00e9\": {\"z\": true, \"Z\": false}, \"10\": 0, \"9\": 1}"
+ },
+ {
+  "key": "k27",
+  "stored": "{\"dataset_sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"last_check\": \"etag|1\", \"validators\": {\"etag\": \"W/\\\"x\\\"\", \"last_modified\": null}}",
+  "value": "{\"dataset_sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"last_check\": \"etag|1\", \"validators\": {\"etag\": \"W/\\\"x\\\"\", \"last_modified\": null}}"
+ }
+]

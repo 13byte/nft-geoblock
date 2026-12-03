@@ -1,0 +1,434 @@
+[
+ {
+  "input": "port 22\n",
+  "ports": [
+   22
+  ]
+ },
+ {
+  "input": "port 2222\n",
+  "ports": [
+   2222
+  ]
+ },
+ {
+  "input": "port 1\n",
+  "ports": [
+   1
+  ]
+ },
+ {
+  "input": "port 65535\n",
+  "ports": [
+   65535
+  ]
+ },
+ {
+  "error": "effective sshd port is invalid",
+  "input": "port 0\n"
+ },
+ {
+  "error": "effective sshd port is invalid",
+  "input": "port 65536\n"
+ },
+ {
+  "error": "effective sshd port is invalid",
+  "input": "port -22\n"
+ },
+ {
+  "input": "port +22\n",
+  "ports": [
+   22
+  ]
+ },
+ {
+  "input": "port 022\n",
+  "ports": [
+   22
+  ]
+ },
+ {
+  "input": "port 0_22\n",
+  "ports": [
+   22
+  ]
+ },
+ {
+  "error": "effective sshd port is invalid",
+  "input": "port 2__2\n"
+ },
+ {
+  "error": "effective sshd port is invalid",
+  "input": "port _22\n"
+ },
+ {
+  "error": "effective sshd port is invalid",
+  "input": "port 22_\n"
+ },
+ {
+  "error": "effective sshd port is invalid",
+  "input": "port 0x16\n"
+ },
+ {
+  "error": "effective sshd port is invalid",
+  "input": "port 22a\n"
+ },
+ {
+  "error": "effective sshd port output is malformed",
+  "input": "port \n"
+ },
+ {
+  "error": "effective sshd port is invalid",
+  "input": "port 1e3\n"
+ },
+ {
+  "error": "effective sshd port is invalid",
+  "input": "port 99999999999999999999999\n"
+ },
+ {
+  "input": "listenaddress 0.0.0.0:22\n",
+  "ports": [
+   22
+  ]
+ },
+ {
+  "input": "listenaddress [0.0.0.0]:22\n",
+  "ports": [
+   22
+  ]
+ },
+ {
+  "input": "listenaddress 127.0.0.1:22\n",
+  "ports": [
+   22
+  ]
+ },
+ {
+  "input": "listenaddress [127.0.0.1]:22\n",
+  "ports": [
+   22
+  ]
+ },
+ {
+  "input": "listenaddress 192.0.2.1:22\n",
+  "ports": [
+   22
+  ]
+ },
+ {
+  "input": "listenaddress [192.0.2.1]:22\n",
+  "ports": [
+   22
+  ]
+ },
+ {
+  "error": "effective sshd listenaddress is invalid",
+  "input": "listenaddress 256.0.0.1:22\n"
+ },
+ {
+  "error": "effective sshd listenaddress is invalid",
+  "input": "listenaddress [256.0.0.1]:22\n"
+ },
+ {
+  "error": "effective sshd listenaddress is invalid",
+  "input": "listenaddress 01.2.3.4:22\n"
+ },
+ {
+  "error": "effective sshd listenaddress is invalid",
+  "input": "listenaddress [01.2.3.4]:22\n"
+ },
+ {
+  "error": "effective sshd listenaddress is invalid",
+  "input": "listenaddress 1.2.3:22\n"
+ },
+ {
+  "error": "effective sshd listenaddress is invalid",
+  "input": "listenaddress [1.2.3]:22\n"
+ },
+ {
+  "error": "effective sshd listenaddress is malformed",
+  "input": "listenaddress :::22\n"
+ },
+ {
+  "input": "listenaddress [::]:22\n",
+  "ports": [
+   22
+  ]
+ },
+ {
+  "error": "effective sshd listenaddress is malformed",
+  "input": "listenaddress ::1:22\n"
+ },
+ {
+  "input": "listenaddress [::1]:22\n",
+  "ports": [
+   22
+  ]
+ },
+ {
+  "error": "effective sshd listenaddress is malformed",
+  "input": "listenaddress 2001:db8::1:22\n"
+ },
+ {
+  "input": "listenaddress [2001:db8::1]:22\n",
+  "ports": [
+   22
+  ]
+ },
+ {
+  "error": "effective sshd listenaddress is malformed",
+  "input": "listenaddress fe80::1%eth0:22\n"
+ },
+ {
+  "input": "listenaddress [fe80::1%eth0]:22\n",
+  "ports": [
+   22
+  ]
+ },
+ {
+  "error": "effective sshd listenaddress is malformed",
+  "input": "listenaddress fe80::1%:22\n"
+ },
+ {
+  "error": "effective sshd listenaddress is invalid",
+  "input": "listenaddress [fe80::1%]:22\n"
+ },
+ {
+  "error": "effective sshd listenaddress is malformed",
+  "input": "listenaddress fe80::1%a%b:22\n"
+ },
+ {
+  "error": "effective sshd listenaddress is invalid",
+  "input": "listenaddress [fe80::1%a%b]:22\n"
+ },
+ {
+  "error": "effective sshd listenaddress is invalid",
+  "input": "listenaddress 1.2.3.4%eth0:22\n"
+ },
+ {
+  "error": "effective sshd listenaddress is invalid",
+  "input": "listenaddress [1.2.3.4%eth0]:22\n"
+ },
+ {
+  "error": "effective sshd listenaddress is malformed",
+  "input": "listenaddress ::ffff:1.2.3.4:22\n"
+ },
+ {
+  "input": "listenaddress [::ffff:1.2.3.4]:22\n",
+  "ports": [
+   22
+  ]
+ },
+ {
+  "error": "effective sshd listenaddress is malformed",
+  "input": "listenaddress 1:2:3:4:5:6:7:::22\n"
+ },
+ {
+  "input": "listenaddress [1:2:3:4:5:6:7::]:22\n",
+  "ports": [
+   22
+  ]
+ },
+ {
+  "error": "effective sshd listenaddress is malformed",
+  "input": "listenaddress 1:2:3:4:5:6:7:8:9:22\n"
+ },
+ {
+  "error": "effective sshd listenaddress is invalid",
+  "input": "listenaddress [1:2:3:4:5:6:7:8:9]:22\n"
+ },
+ {
+  "error": "effective sshd listenaddress is malformed",
+  "input": "listenaddress gggg::1:22\n"
+ },
+ {
+  "error": "effective sshd listenaddress is invalid",
+  "input": "listenaddress [gggg::1]:22\n"
+ },
+ {
+  "error": "effective sshd listenaddress is invalid",
+  "input": "listenaddress localhost:22\n"
+ },
+ {
+  "error": "effective sshd listenaddress is invalid",
+  "input": "listenaddress [localhost]:22\n"
+ },
+ {
+  "error": "effective sshd listenaddress is malformed",
+  "input": "listenaddress :22\n"
+ },
+ {
+  "error": "effective sshd listenaddress is malformed",
+  "input": "listenaddress []:22\n"
+ },
+ {
+  "error": "effective sshd listenaddress is malformed",
+  "input": "listenaddress 12345::1:22\n"
+ },
+ {
+  "error": "effective sshd listenaddress is invalid",
+  "input": "listenaddress [12345::1]:22\n"
+ },
+ {
+  "error": "effective sshd configuration has no TCP port",
+  "input": ""
+ },
+ {
+  "error": "effective sshd configuration has no TCP port",
+  "input": "\n\n"
+ },
+ {
+  "input": "port 22\nport 22\nport 2222\n",
+  "ports": [
+   22,
+   2222
+  ]
+ },
+ {
+  "input": "Port 22\n",
+  "ports": [
+   22
+  ]
+ },
+ {
+  "input": "PORT 22\n",
+  "ports": [
+   22
+  ]
+ },
+ {
+  "error": "effective sshd port output is malformed",
+  "input": "port\n"
+ },
+ {
+  "error": "effective sshd port output is malformed",
+  "input": "port 22 23\n"
+ },
+ {
+  "error": "effective sshd listenaddress output is malformed",
+  "input": "listenaddress\n"
+ },
+ {
+  "error": "effective sshd listenaddress output is malformed",
+  "input": "listenaddress 0.0.0.0:22 rdomain x\n"
+ },
+ {
+  "error": "effective sshd listenaddress is malformed",
+  "input": "listenaddress [::]22\n"
+ },
+ {
+  "error": "effective sshd listenaddress is malformed",
+  "input": "listenaddress []:22\n"
+ },
+ {
+  "error": "effective sshd listenaddress is malformed",
+  "input": "listenaddress [::]:\n"
+ },
+ {
+  "error": "effective sshd listenaddress is malformed",
+  "input": "listenaddress 0.0.0.0:\n"
+ },
+ {
+  "error": "effective sshd listenaddress is malformed",
+  "input": "listenaddress :22\n"
+ },
+ {
+  "error": "effective sshd listenaddress is invalid",
+  "input": "listenaddress ]:22\n"
+ },
+ {
+  "error": "effective sshd port is invalid",
+  "input": "listenaddress [::]:22]\n"
+ },
+ {
+  "error": "effective sshd port is invalid",
+  "input": "listenaddress [::]:2:2\n"
+ },
+ {
+  "error": "effective sshd listenaddress is malformed",
+  "input": "listenaddress 1.2.3.4:22:\n"
+ },
+ {
+  "input": "permitrootlogin no\nport 2222\nlistenaddress [::]:2222\nlistenaddress 0.0.0.0:2222\n",
+  "ports": [
+   2222
+  ]
+ },
+ {
+  "input": "port 22\r\nport 23\r\n",
+  "ports": [
+   22,
+   23
+  ]
+ },
+ {
+  "input": "port 22\rport 23\n",
+  "ports": [
+   22,
+   23
+  ]
+ },
+ {
+  "error": "effective sshd port output is malformed",
+  "input": "port\u000b22\n"
+ },
+ {
+  "error": "effective sshd port output is malformed",
+  "input": "port\f22\n"
+ },
+ {
+  "error": "effective sshd port output is malformed",
+  "input": "port\u001c22\n"
+ },
+ {
+  "input": "port\u001f22\n",
+  "ports": [
+   22
+  ]
+ },
+ {
+  "error": "effective sshd port output is malformed",
+  "input": "port\u008522\n"
+ },
+ {
+  "input": "port\u200322\n",
+  "ports": [
+   22
+  ]
+ },
+ {
+  "input": "  port   22  \n",
+  "ports": [
+   22
+  ]
+ },
+ {
+  "input": "\tport\t22\n",
+  "ports": [
+   22
+  ]
+ },
+ {
+  "error": "effective sshd configuration has no TCP port",
+  "input": "usedns no\n"
+ },
+ {
+  "error": "effective sshd port is invalid",
+  "input": "listenaddress 0.0.0.0:22\nport 0\n"
+ },
+ {
+  "error": "effective sshd listenaddress is invalid",
+  "input": "port 22\nlistenaddress bogus:22\n"
+ },
+ {
+  "error": "effective sshd configuration has no TCP port",
+  "input": "x port 22\n"
+ },
+ {
+  "input": "port 22\u2028port 23",
+  "ports": [
+   22,
+   23
+  ]
+ }
+]

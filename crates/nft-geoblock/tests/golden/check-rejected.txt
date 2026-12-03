@@ -1,0 +1,4 @@
+duration_ms: 40
+ok: false
+script_bytes: 47000000
+stderr: /dev/stdin:3:1-4: Error: syntax error
