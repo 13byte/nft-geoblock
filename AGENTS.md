@@ -86,7 +86,8 @@ Everything that changes a kernel runs inside `unshare --net --mount` through
 - `ops`: apply tiers, drift drills, rescue, state compatibility (a second reader of the
   database, `tests/netns/ops/state_reader.py`).
 - `availability`: a prober connects from a protected-country source during every kind of change.
-- `cli`: the boot path and CLI scenarios of the `nft-geoblock` binary in a namespace.
+- `cli`: the boot path and CLI scenarios of the `nft-geoblock` binary in a namespace, the
+  README's first run with `block-all --except` as the first policy command among them.
 
 No suite is ever skipped: each one passes or fails, and none needs anything outside this
 repository. Dataset bundles for the suites come from `tests/netns/fixtures/dataset_format.py`,
@@ -230,7 +231,7 @@ does.
 | Tier decision (pure), apply, reconcile, boot, update, doctor | `crates/geoblock-ops/src/` |
 | Arguments, envelope, exit codes, commands, log reading and following, schema | `crates/nft-geoblock/src/` |
 | Namespace suites | `tests/netns/` |
-| Units and log pipeline configuration | `config/` (syslog-ng snippet tested by `tests/syslog-ng/run.sh`; unit sandbox and limits by `tests/systemd/run.sh`, timeouts by `geoblock_ops::unit_limits`) |
+| Units and log pipeline configuration | `config/` (syslog-ng snippet tested by `tests/syslog-ng/run.sh`; unit sandbox and limits by `tests/systemd/run.sh`, timeouts by `geoblock_ops::unit_limits`; the README's install and first run on a fresh host by `tests/install/run.sh`) |
 
 Dependency direction: `geoblock-core` <- `geoblock-state` <- `geoblock-dataset`; `geoblock-core` <- `geoblock-kernel`;
 all four <- `geoblock-ops` <- `nft-geoblock`. `geoblock-core` does no I/O; `geoblock-kernel` never opens the database;
@@ -256,6 +257,13 @@ all four <- `geoblock-ops` <- `nft-geoblock`. `geoblock-core` does no I/O; `geob
   throw-away network namespace with a private state directory, so it is safe on a host that
   runs the tool; it is not part of `scripts/check.sh` (root and systemd). A longer timeout in
   the code needs a longer `TimeoutStartSec` (`cargo test -p geoblock-ops unit_limits`).
+- A change to the README's install or first-run steps, to a unit's `[Unit]` or `[Install]`
+  section, to the syslog-ng snippet or the logrotate file: run `tests/install/run.sh` as root.
+  It follows the README on a fresh Debian container booted with systemd (its own network
+  namespace, not privileged, `/proc/sys` read-only), downloads the real dataset, enables the
+  units, sends kernel-format lines through the log pipeline, rotates, and restarts the
+  container to see the boot unit apply the table. It is not part of `scripts/check.sh`
+  (root, Docker and a network).
 - A change to JSON output: additive fields only within `geoblock.v1`; re-bless
   `crates/nft-geoblock/tests/golden/`.
 - The compatibility vectors (`crates/*/tests/vectors`) are never regenerated: see "Namespace
