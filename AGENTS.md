@@ -165,7 +165,9 @@ else `/etc/localtime`, read by `jiff`; `+00:00` when it cannot be determined), `
 
 `nft-geoblock logs` prints, per selected stream in the order drop, access, ops, update, the
 newest `--lines` records (continuing into `<file>.1`), then with `--follow` new ones (rotation by
-rename and copy-truncate are followed). Without `--json` each record is one human line, the stored
+rename and copy-truncate are followed; a file rotated away is still read until it has been quiet
+for 10 s, because its writer appends to it until it reopens; following ends, exit 0, as soon as
+the reader of stdout is gone, also while the logs are quiet). Without `--json` each record is one human line, the stored
 wall-clock time unconverted:
 
 ```
