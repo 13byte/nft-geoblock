@@ -1,0 +1,1 @@
+{"schema":"geoblock.v1","command":"admin recover-publication","ok":true,"data":{"journal":"rolled_forward","catalog_rewritten":true}}

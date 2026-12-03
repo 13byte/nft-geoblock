@@ -1,0 +1,1 @@
+{"schema":"geoblock.v1","command":"counters","ok":true,"data":{"chains":[{"chain":"c4_CN","rules":[{"packets":12,"bytes":720,"log_prefix":"GEOBLOCK-DROP-CN: ","verdict":null,"comment":null},{"packets":40,"bytes":2400,"log_prefix":null,"verdict":"drop","comment":null}]}]}}

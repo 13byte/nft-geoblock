@@ -1,0 +1,251 @@
+{"code": "AD", "name": "Andorra(\uc548\ub3c4\ub77c)"}
+{"code": "AE", "name": "UAE(\uc544\ub78d\uc5d0\ubbf8\ub9ac\ud2b8)"}
+{"code": "AF", "name": "Afghanistan(\uc544\ud504\uac00\ub2c8\uc2a4\ud0c4)"}
+{"code": "AG", "name": "Antigua and Barbuda(\uc564\ud2f0\uac00\ubc14\ubd80\ub2e4)"}
+{"code": "AI", "name": "Anguilla(\uc575\uadc8\ub77c)"}
+{"code": "AL", "name": "Albania(\uc54c\ubc14\ub2c8\uc544)"}
+{"code": "AM", "name": "Armenia(\uc544\ub974\uba54\ub2c8\uc544)"}
+{"code": "AO", "name": "Angola(\uc559\uace8\ub77c)"}
+{"code": "AQ", "name": "Antarctica(\ub0a8\uadf9)"}
+{"code": "AR", "name": "Argentina(\uc544\ub974\ud5e8\ud2f0\ub098)"}
+{"code": "AS", "name": "American Samoa(\uc544\uba54\ub9ac\uce78\uc0ac\ubaa8\uc544)"}
+{"code": "AT", "name": "Austria(\uc624\uc2a4\ud2b8\ub9ac\uc544)"}
+{"code": "AU", "name": "Australia(\ud638\uc8fc)"}
+{"code": "AW", "name": "Aruba(\uc544\ub8e8\ubc14)"}
+{"code": "AX", "name": "Aland Islands(\uc62c\ub780\ub4dc\uc81c\ub3c4)"}
+{"code": "AZ", "name": "Azerbaijan(\uc544\uc81c\ub974\ubc14\uc774\uc794)"}
+{"code": "BA", "name": "Bosnia(\ubcf4\uc2a4\ub2c8\uc544)"}
+{"code": "BB", "name": "Barbados(\ubc14\ubca0\uc774\ub3c4\uc2a4)"}
+{"code": "BD", "name": "Bangladesh(\ubc29\uae00\ub77c\ub370\uc2dc)"}
+{"code": "BE", "name": "Belgium(\ubca8\uae30\uc5d0)"}
+{"code": "BF", "name": "Burkina Faso(\ubd80\ub974\ud0a4\ub098\ud30c\uc18c)"}
+{"code": "BG", "name": "Bulgaria(\ubd88\uac00\ub9ac\uc544)"}
+{"code": "BH", "name": "Bahrain(\ubc14\ub808\uc778)"}
+{"code": "BI", "name": "Burundi(\ubd80\ub8ec\ub514)"}
+{"code": "BJ", "name": "Benin(\ubca0\ub0c9)"}
+{"code": "BL", "name": "Saint Barthelemy(\uc0dd\ubc14\ub974\ud154\ub808\ubbf8)"}
+{"code": "BM", "name": "Bermuda(\ubc84\ubba4\ub2e4)"}
+{"code": "BN", "name": "Brunei(\ube0c\ub8e8\ub098\uc774)"}
+{"code": "BO", "name": "Bolivia(\ubcfc\ub9ac\ube44\uc544)"}
+{"code": "BQ", "name": "Bonaire(\ubcf4\ub124\ub974)"}
+{"code": "BR", "name": "Brazil(\ube0c\ub77c\uc9c8)"}
+{"code": "BS", "name": "Bahamas(\ubc14\ud558\ub9c8)"}
+{"code": "BT", "name": "Bhutan(\ubd80\ud0c4)"}
+{"code": "BV", "name": "Bouvet Island(\ubd80\ubca0\uc12c)"}
+{"code": "BW", "name": "Botswana(\ubcf4\uce20\uc640\ub098)"}
+{"code": "BY", "name": "Belarus(\ubca8\ub77c\ub8e8\uc2a4)"}
+{"code": "BZ", "name": "Belize(\ubca8\ub9ac\uc988)"}
+{"code": "CA", "name": "Canada(\uce90\ub098\ub2e4)"}
+{"code": "CC", "name": "Cocos Islands(\ucf54\ucf54\uc2a4\uc81c\ub3c4)"}
+{"code": "CD", "name": "DR Congo(\ucf69\uace0\ubbfc\uc8fc\uacf5\ud654\uad6d)"}
+{"code": "CF", "name": "Central Africa(\uc911\uc559\uc544\ud504\ub9ac\uce74)"}
+{"code": "CG", "name": "Congo(\ucf69\uace0)"}
+{"code": "CH", "name": "Switzerland(\uc2a4\uc704\uc2a4)"}
+{"code": "CI", "name": "Cote d'Ivoire(\ucf54\ud2b8\ub514\ubd80\uc544\ub974)"}
+{"code": "CK", "name": "Cook Islands(\ucfe1\uc81c\ub3c4)"}
+{"code": "CL", "name": "Chile(\uce60\ub808)"}
+{"code": "CM", "name": "Cameroon(\uce74\uba54\ub8ec)"}
+{"code": "CN", "name": "China(\uc911\uad6d)"}
+{"code": "CO", "name": "Colombia(\ucf5c\ub86c\ube44\uc544)"}
+{"code": "CR", "name": "Costa Rica(\ucf54\uc2a4\ud0c0\ub9ac\uce74)"}
+{"code": "CU", "name": "Cuba(\ucfe0\ubc14)"}
+{"code": "CV", "name": "Cabo Verde(\uce74\ubcf4\ubca0\ub974\ub370)"}
+{"code": "CW", "name": "Curacao(\ud034\ub77c\uc18c)"}
+{"code": "CX", "name": "Christmas Island(\ud06c\ub9ac\uc2a4\ub9c8\uc2a4\uc12c)"}
+{"code": "CY", "name": "Cyprus(\ud0a4\ud504\ub85c\uc2a4)"}
+{"code": "CZ", "name": "Czech(\uccb4\ucf54)"}
+{"code": "DE", "name": "Germany(\ub3c5\uc77c)"}
+{"code": "DJ", "name": "Djibouti(\uc9c0\ubd80\ud2f0)"}
+{"code": "DK", "name": "Denmark(\ub374\ub9c8\ud06c)"}
+{"code": "DM", "name": "Dominica(\ub3c4\ubbf8\ub2c8\uce74\uc5f0\ubc29)"}
+{"code": "DO", "name": "Dominican Republic(\ub3c4\ubbf8\ub2c8\uce74\uacf5\ud654\uad6d)"}
+{"code": "DZ", "name": "Algeria(\uc54c\uc81c\ub9ac)"}
+{"code": "EC", "name": "Ecuador(\uc5d0\ucf70\ub3c4\ub974)"}
+{"code": "EE", "name": "Estonia(\uc5d0\uc2a4\ud1a0\ub2c8\uc544)"}
+{"code": "EG", "name": "Egypt(\uc774\uc9d1\ud2b8)"}
+{"code": "EH", "name": "Western Sahara(\uc11c\uc0ac\ud558\ub77c)"}
+{"code": "ER", "name": "Eritrea(\uc5d0\ub9ac\ud2b8\ub808\uc544)"}
+{"code": "ES", "name": "Spain(\uc2a4\ud398\uc778)"}
+{"code": "ET", "name": "Ethiopia(\uc5d0\ud2f0\uc624\ud53c\uc544)"}
+{"code": "FI", "name": "Finland(\ud540\ub780\ub4dc)"}
+{"code": "FJ", "name": "Fiji(\ud53c\uc9c0)"}
+{"code": "FK", "name": "Falkland Islands(\ud3ec\ud074\ub79c\ub4dc)"}
+{"code": "FM", "name": "Micronesia(\ubbf8\ud06c\ub85c\ub124\uc2dc\uc544)"}
+{"code": "FO", "name": "Faroe Islands(\ud398\ub85c\uc81c\ub3c4)"}
+{"code": "FR", "name": "France(\ud504\ub791\uc2a4)"}
+{"code": "GA", "name": "Gabon(\uac00\ubd09)"}
+{"code": "GB", "name": "United Kingdom(\uc601\uad6d)"}
+{"code": "GD", "name": "Grenada(\uadf8\ub808\ub098\ub2e4)"}
+{"code": "GE", "name": "Georgia(\uc870\uc9c0\uc544)"}
+{"code": "GF", "name": "French Guiana(\ud504\ub791\uc2a4\ub839\uae30\uc544\ub098)"}
+{"code": "GG", "name": "Guernsey(\uac74\uc9c0)"}
+{"code": "GH", "name": "Ghana(\uac00\ub098)"}
+{"code": "GI", "name": "Gibraltar(\uc9c0\ube0c\ub864\ud130)"}
+{"code": "GL", "name": "Greenland(\uadf8\ub9b0\ub780\ub4dc)"}
+{"code": "GM", "name": "Gambia(\uac10\ube44\uc544)"}
+{"code": "GN", "name": "Guinea(\uae30\ub2c8)"}
+{"code": "GP", "name": "Guadeloupe(\uacfc\ub4e4\ub8e8\ud504)"}
+{"code": "GQ", "name": "Equatorial Guinea(\uc801\ub3c4\uae30\ub2c8)"}
+{"code": "GR", "name": "Greece(\uadf8\ub9ac\uc2a4)"}
+{"code": "GS", "name": "South Georgia(\uc0ac\uc6b0\uc2a4\uc870\uc9c0\uc544)"}
+{"code": "GT", "name": "Guatemala(\uacfc\ud14c\ub9d0\ub77c)"}
+{"code": "GU", "name": "Guam(\uad0c)"}
+{"code": "GW", "name": "Guinea-Bissau(\uae30\ub2c8\ube44\uc0ac\uc6b0)"}
+{"code": "GY", "name": "Guyana(\uac00\uc774\uc544\ub098)"}
+{"code": "HK", "name": "Hong Kong(\ud64d\ucf69)"}
+{"code": "HM", "name": "Heard Island(\ud5c8\ub4dc\ub9e5\ub3c4\ub110\ub4dc)"}
+{"code": "HN", "name": "Honduras(\uc628\ub450\ub77c\uc2a4)"}
+{"code": "HR", "name": "Croatia(\ud06c\ub85c\uc544\ud2f0\uc544)"}
+{"code": "HT", "name": "Haiti(\uc544\uc774\ud2f0)"}
+{"code": "HU", "name": "Hungary(\ud5dd\uac00\ub9ac)"}
+{"code": "ID", "name": "Indonesia(\uc778\ub3c4\ub124\uc2dc\uc544)"}
+{"code": "IE", "name": "Ireland(\uc544\uc77c\ub79c\ub4dc)"}
+{"code": "IL", "name": "Israel(\uc774\uc2a4\ub77c\uc5d8)"}
+{"code": "IM", "name": "Isle of Man(\ub9e8\uc12c)"}
+{"code": "IN", "name": "India(\uc778\ub3c4)"}
+{"code": "IO", "name": "BIOT(\uc601\uad6d\ub839\uc778\ub3c4\uc591)"}
+{"code": "IQ", "name": "Iraq(\uc774\ub77c\ud06c)"}
+{"code": "IR", "name": "Iran(\uc774\ub780)"}
+{"code": "IS", "name": "Iceland(\uc544\uc774\uc2ac\ub780\ub4dc)"}
+{"code": "IT", "name": "Italy(\uc774\ud0c8\ub9ac\uc544)"}
+{"code": "JE", "name": "Jersey(\uc800\uc9c0)"}
+{"code": "JM", "name": "Jamaica(\uc790\uba54\uc774\uce74)"}
+{"code": "JO", "name": "Jordan(\uc694\ub974\ub2e8)"}
+{"code": "JP", "name": "Japan(\uc77c\ubcf8)"}
+{"code": "KE", "name": "Kenya(\ucf00\ub0d0)"}
+{"code": "KG", "name": "Kyrgyzstan(\ud0a4\ub974\uae30\uc2a4\uc2a4\ud0c4)"}
+{"code": "KH", "name": "Cambodia(\uce84\ubcf4\ub514\uc544)"}
+{"code": "KI", "name": "Kiribati(\ud0a4\ub9ac\ubc14\uc2dc)"}
+{"code": "KM", "name": "Comoros(\ucf54\ubaa8\ub85c)"}
+{"code": "KN", "name": "Saint Kitts(\uc138\uc778\ud2b8\ud0a4\uce20)"}
+{"code": "KP", "name": "North Korea(\ubd81\ud55c)"}
+{"code": "KR", "name": "South Korea(\ub300\ud55c\ubbfc\uad6d)"}
+{"code": "KW", "name": "Kuwait(\ucfe0\uc6e8\uc774\ud2b8)"}
+{"code": "KY", "name": "Cayman Islands(\ucf00\uc774\ub9e8\uc81c\ub3c4)"}
+{"code": "KZ", "name": "Kazakhstan(\uce74\uc790\ud750\uc2a4\ud0c4)"}
+{"code": "LA", "name": "Laos(\ub77c\uc624\uc2a4)"}
+{"code": "LB", "name": "Lebanon(\ub808\ubc14\ub17c)"}
+{"code": "LC", "name": "Saint Lucia(\uc138\uc778\ud2b8\ub8e8\uc2dc\uc544)"}
+{"code": "LI", "name": "Liechtenstein(\ub9ac\ud788\ud150\uc288\ud0c0\uc778)"}
+{"code": "LK", "name": "Sri Lanka(\uc2a4\ub9ac\ub791\uce74)"}
+{"code": "LR", "name": "Liberia(\ub77c\uc774\ubca0\ub9ac\uc544)"}
+{"code": "LS", "name": "Lesotho(\ub808\uc18c\ud1a0)"}
+{"code": "LT", "name": "Lithuania(\ub9ac\ud22c\uc544\ub2c8\uc544)"}
+{"code": "LU", "name": "Luxembourg(\ub8e9\uc148\ubd80\ub974\ud06c)"}
+{"code": "LV", "name": "Latvia(\ub77c\ud2b8\ube44\uc544)"}
+{"code": "LY", "name": "Libya(\ub9ac\ube44\uc544)"}
+{"code": "MA", "name": "Morocco(\ubaa8\ub85c\ucf54)"}
+{"code": "MC", "name": "Monaco(\ubaa8\ub098\ucf54)"}
+{"code": "MD", "name": "Moldova(\ubab0\ub3c4\ubc14)"}
+{"code": "ME", "name": "Montenegro(\ubaac\ud14c\ub124\uadf8\ub85c)"}
+{"code": "MF", "name": "Saint Martin(\uc0dd\ub9c8\ub974\ud0f1)"}
+{"code": "MG", "name": "Madagascar(\ub9c8\ub2e4\uac00\uc2a4\uce74\ub974)"}
+{"code": "MH", "name": "Marshall Islands(\ub9c8\uc15c\uc81c\ub3c4)"}
+{"code": "MK", "name": "North Macedonia(\ubd81\ub9c8\ucf00\ub3c4\ub2c8\uc544)"}
+{"code": "ML", "name": "Mali(\ub9d0\ub9ac)"}
+{"code": "MM", "name": "Myanmar(\ubbf8\uc580\ub9c8)"}
+{"code": "MN", "name": "Mongolia(\ubabd\uace8)"}
+{"code": "MO", "name": "Macao(\ub9c8\uce74\uc624)"}
+{"code": "MP", "name": "Northern Mariana(\ubd81\ub9c8\ub9ac\uc544\ub098)"}
+{"code": "MQ", "name": "Martinique(\ub9c8\ub974\ud2f0\ub2c8\ud06c)"}
+{"code": "MR", "name": "Mauritania(\ubaa8\ub9ac\ud0c0\ub2c8)"}
+{"code": "MS", "name": "Montserrat(\ubaac\ud2b8\uc138\ub7ab)"}
+{"code": "MT", "name": "Malta(\ubab0\ud0c0)"}
+{"code": "MU", "name": "Mauritius(\ubaa8\ub9ac\uc154\uc2a4)"}
+{"code": "MV", "name": "Maldives(\ubab0\ub514\ube0c)"}
+{"code": "MW", "name": "Malawi(\ub9d0\ub77c\uc704)"}
+{"code": "MX", "name": "Mexico(\uba55\uc2dc\ucf54)"}
+{"code": "MY", "name": "Malaysia(\ub9d0\ub808\uc774\uc2dc\uc544)"}
+{"code": "MZ", "name": "Mozambique(\ubaa8\uc7a0\ube44\ud06c)"}
+{"code": "NA", "name": "Namibia(\ub098\ubbf8\ube44\uc544)"}
+{"code": "NC", "name": "New Caledonia(\ub274\uce7c\ub808\ub3c4\ub2c8\uc544)"}
+{"code": "NE", "name": "Niger(\ub2c8\uc81c\ub974)"}
+{"code": "NF", "name": "Norfolk Island(\ub178\ud37d\uc12c)"}
+{"code": "NG", "name": "Nigeria(\ub098\uc774\uc9c0\ub9ac\uc544)"}
+{"code": "NI", "name": "Nicaragua(\ub2c8\uce74\ub77c\uacfc)"}
+{"code": "NL", "name": "Netherlands(\ub124\ub35c\ub780\ub4dc)"}
+{"code": "NO", "name": "Norway(\ub178\ub974\uc6e8\uc774)"}
+{"code": "NP", "name": "Nepal(\ub124\ud314)"}
+{"code": "NR", "name": "Nauru(\ub098\uc6b0\ub8e8)"}
+{"code": "NU", "name": "Niue(\ub2c8\uc6b0\uc5d0)"}
+{"code": "NZ", "name": "New Zealand(\ub274\uc9c8\ub79c\ub4dc)"}
+{"code": "OM", "name": "Oman(\uc624\ub9cc)"}
+{"code": "PA", "name": "Panama(\ud30c\ub098\ub9c8)"}
+{"code": "PE", "name": "Peru(\ud398\ub8e8)"}
+{"code": "PF", "name": "French Polynesia(\ud504\ub791\uc2a4\ub839\ud3f4\ub9ac\ub124\uc2dc\uc544)"}
+{"code": "PG", "name": "Papua New Guinea(\ud30c\ud478\uc544\ub274\uae30\ub2c8)"}
+{"code": "PH", "name": "Philippines(\ud544\ub9ac\ud540)"}
+{"code": "PK", "name": "Pakistan(\ud30c\ud0a4\uc2a4\ud0c4)"}
+{"code": "PL", "name": "Poland(\ud3f4\ub780\ub4dc)"}
+{"code": "PM", "name": "Saint Pierre(\uc0dd\ud53c\uc5d0\ub974\ubbf8\ud074\ub871)"}
+{"code": "PN", "name": "Pitcairn(\ud54f\ucf00\uc5b8\uc81c\ub3c4)"}
+{"code": "PR", "name": "Puerto Rico(\ud478\uc5d0\ub974\ud1a0\ub9ac\ucf54)"}
+{"code": "PS", "name": "Palestine(\ud314\ub808\uc2a4\ud0c0\uc778)"}
+{"code": "PT", "name": "Portugal(\ud3ec\ub974\ud22c\uac08)"}
+{"code": "PW", "name": "Palau(\ud314\ub77c\uc6b0)"}
+{"code": "PY", "name": "Paraguay(\ud30c\ub77c\uacfc\uc774)"}
+{"code": "QA", "name": "Qatar(\uce74\ud0c0\ub974)"}
+{"code": "RE", "name": "Reunion(\ub808\uc704\ub2c8\uc639)"}
+{"code": "RO", "name": "Romania(\ub8e8\ub9c8\ub2c8\uc544)"}
+{"code": "RS", "name": "Serbia(\uc138\ub974\ube44\uc544)"}
+{"code": "RU", "name": "Russia(\ub7ec\uc2dc\uc544)"}
+{"code": "RW", "name": "Rwanda(\ub974\uc644\ub2e4)"}
+{"code": "SA", "name": "Saudi Arabia(\uc0ac\uc6b0\ub514)"}
+{"code": "SB", "name": "Solomon Islands(\uc194\ub85c\ubaac\uc81c\ub3c4)"}
+{"code": "SC", "name": "Seychelles(\uc138\uc774\uc178)"}
+{"code": "SD", "name": "Sudan(\uc218\ub2e8)"}
+{"code": "SE", "name": "Sweden(\uc2a4\uc6e8\ub374)"}
+{"code": "SG", "name": "Singapore(\uc2f1\uac00\ud3ec\ub974)"}
+{"code": "SH", "name": "Saint Helena(\uc138\uc778\ud2b8\ud5ec\ub808\ub098)"}
+{"code": "SI", "name": "Slovenia(\uc2ac\ub85c\ubca0\ub2c8\uc544)"}
+{"code": "SJ", "name": "Svalbard(\uc2a4\ubc1c\ubc14\ub974)"}
+{"code": "SK", "name": "Slovakia(\uc2ac\ub85c\ubc14\ud0a4\uc544)"}
+{"code": "SL", "name": "Sierra Leone(\uc2dc\uc5d0\ub77c\ub9ac\uc628)"}
+{"code": "SM", "name": "San Marino(\uc0b0\ub9c8\ub9ac\ub178)"}
+{"code": "SN", "name": "Senegal(\uc138\ub124\uac08)"}
+{"code": "SO", "name": "Somalia(\uc18c\ub9d0\ub9ac\uc544)"}
+{"code": "SR", "name": "Suriname(\uc218\ub9ac\ub0a8)"}
+{"code": "SS", "name": "South Sudan(\ub0a8\uc218\ub2e8)"}
+{"code": "ST", "name": "Sao Tome(\uc0c1\ud22c\uba54\ud504\ub9b0\uc2dc\ud398)"}
+{"code": "SV", "name": "El Salvador(\uc5d8\uc0b4\ubc14\ub3c4\ub974)"}
+{"code": "SX", "name": "Sint Maarten(\uc2e0\ud2b8\ub9c8\ub974\ud134)"}
+{"code": "SY", "name": "Syria(\uc2dc\ub9ac\uc544)"}
+{"code": "SZ", "name": "Eswatini(\uc5d0\uc2a4\uc640\ud2f0\ub2c8)"}
+{"code": "TC", "name": "Turks and Caicos(\ud130\ud06c\uc2a4\ucf00\uc774\ucee4\uc2a4)"}
+{"code": "TD", "name": "Chad(\ucc28\ub4dc)"}
+{"code": "TF", "name": "French Southern(\ud504\ub791\uc2a4\ub0a8\ubc29)"}
+{"code": "TG", "name": "Togo(\ud1a0\uace0)"}
+{"code": "TH", "name": "Thailand(\ud0dc\uad6d)"}
+{"code": "TJ", "name": "Tajikistan(\ud0c0\uc9c0\ud0a4\uc2a4\ud0c4)"}
+{"code": "TK", "name": "Tokelau(\ud1a0\ucf08\ub77c\uc6b0)"}
+{"code": "TL", "name": "Timor-Leste(\ub3d9\ud2f0\ubaa8\ub974)"}
+{"code": "TM", "name": "Turkmenistan(\ud22c\ub974\ud06c\uba54\ub2c8\uc2a4\ud0c4)"}
+{"code": "TN", "name": "Tunisia(\ud280\ub2c8\uc9c0)"}
+{"code": "TO", "name": "Tonga(\ud1b5\uac00)"}
+{"code": "TR", "name": "Turkey(\ud280\ub974\ud0a4\uc608)"}
+{"code": "TT", "name": "Trinidad and Tobago(\ud2b8\ub9ac\ub2c8\ub2e4\ub4dc)"}
+{"code": "TV", "name": "Tuvalu(\ud22c\ubc1c\ub8e8)"}
+{"code": "TW", "name": "Taiwan(\ub300\ub9cc)"}
+{"code": "TZ", "name": "Tanzania(\ud0c4\uc790\ub2c8\uc544)"}
+{"code": "UA", "name": "Ukraine(\uc6b0\ud06c\ub77c\uc774\ub098)"}
+{"code": "UG", "name": "Uganda(\uc6b0\uac04\ub2e4)"}
+{"code": "UM", "name": "US Minor Islands(\ubbf8\uad6d\ub839\uad70\uc18c\uc81c\ub3c4)"}
+{"code": "US", "name": "United States(\ubbf8\uad6d)"}
+{"code": "UY", "name": "Uruguay(\uc6b0\ub8e8\uacfc\uc774)"}
+{"code": "UZ", "name": "Uzbekistan(\uc6b0\uc988\ubca0\ud0a4\uc2a4\ud0c4)"}
+{"code": "VA", "name": "Vatican(\ubc14\ud2f0\uce78)"}
+{"code": "VC", "name": "Saint Vincent(\uc138\uc778\ud2b8\ube48\uc13c\ud2b8)"}
+{"code": "VE", "name": "Venezuela(\ubca0\ub124\uc218\uc5d8\ub77c)"}
+{"code": "VG", "name": "British Virgin Islands(\uc601\uad6d\ub839\ubc84\uc9c4)"}
+{"code": "VI", "name": "US Virgin Islands(\ubbf8\uad6d\ub839\ubc84\uc9c4)"}
+{"code": "VN", "name": "Vietnam(\ubca0\ud2b8\ub0a8)"}
+{"code": "VU", "name": "Vanuatu(\ubc14\ub204\uc544\ud22c)"}
+{"code": "WF", "name": "Wallis and Futuna(\uc648\ub9ac\uc2a4\ud478\ud22c\ub098)"}
+{"code": "WS", "name": "Samoa(\uc0ac\ubaa8\uc544)"}
+{"code": "XK", "name": "Kosovo(\ucf54\uc18c\ubcf4)"}
+{"code": "YE", "name": "Yemen(\uc608\uba58)"}
+{"code": "YT", "name": "Mayotte(\ub9c8\uc694\ud2b8)"}
+{"code": "ZA", "name": "South Africa(\ub0a8\uc544\uacf5)"}
+{"code": "ZM", "name": "Zambia(\uc7a0\ube44\uc544)"}
+{"code": "ZW", "name": "Zimbabwe(\uc9d0\ubc14\ube0c\uc6e8)"}
+{"code": "ZZ", "name": "Unknown(\uad6d\uc801\ubd88\uba85)"}

@@ -1,0 +1,225 @@
+//! Contract: derive machine-readable problems from the doctor sections (pure).
+//! Inputs: a `DoctorReport` with its sections filled. Outputs: problems in section order.
+//! Invariants: severities are `error` (the firewall or its state is broken: database, dataset,
+//! policy, kernel not healthy, deep mismatch, a pending policy whose last apply failed and
+//! recorded `last_error`), `warning` (degraded or needs attention, e.g. a pending policy with
+//! no recorded failure) or `info`;
+//! a dataset is stale after 45 days; the owned input hook must sit at `filter - 5`; any
+//! `ip filter`/`ip6 filter` INPUT rule runs after this tool accepted a packet and can still
+//! drop it (`foreign_input_rule`); every missing log file is `log_file_missing` except the
+//! update log, which appears with the first `update`.
+//! Must not: probe anything.
+
+use geoblock_kernel::verify::KernelState;
+
+use crate::report::{Problem, Severity};
+
+use super::DoctorReport;
+
+/// Age after which the dataset is reported stale.
+pub const DATASET_STALE_SECONDS: u64 = 45 * 86_400;
+/// Units that must be active on a deployed host.
+const MUST_BE_ACTIVE: [&str; 3] = [
+    "nft-geoblock.service",
+    "nft-geoblock-reconcile.timer",
+    "nft-geoblock-update.timer",
+];
+/// Priority of the owned input chain (`filter - 5`).
+const OWNED_PRIORITY: i64 = -5;
+
+fn section_error(out: &mut Vec<Problem>, name: &str, error: Option<&String>) {
+    if let Some(error) = error {
+        out.push(Problem::new(
+            &format!("{name}_unavailable"),
+            Severity::Warning,
+            format!("{name}: {error}"),
+        ));
+    }
+}
+
+/// Every problem the sections show (see the module contract).
+pub(crate) fn derive(report: &DoctorReport) -> Vec<Problem> {
+    let mut out = Vec::new();
+    if let Some(error) = &report.database.error {
+        out.push(Problem::new(
+            "database_unavailable",
+            Severity::Error,
+            error.clone(),
+        ));
+    }
+    if let Some(result) = report.database.integrity.as_ref().filter(|r| *r != "ok") {
+        out.push(Problem::new(
+            "database_integrity",
+            Severity::Error,
+            format!("integrity_check: {result}"),
+        ));
+    }
+    let dataset = &report.dataset;
+    if let Some(error) = &dataset.error {
+        out.push(Problem::new(
+            "dataset_unavailable",
+            Severity::Error,
+            error.clone(),
+        ));
+    }
+    if let Some(age) = dataset
+        .age_seconds
+        .filter(|age| *age > DATASET_STALE_SECONDS)
+    {
+        let days = age / 86_400;
+        out.push(Problem::new(
+            "dataset_stale",
+            Severity::Warning,
+            format!("the dataset is {days} days old"),
+        ));
+    }
+    if dataset.journal_pending {
+        out.push(Problem::new(
+            "publication_pending",
+            Severity::Warning,
+            "a dataset publication journal is pending recovery",
+        ));
+    }
+    if dataset.catalog_bound == Some(false) {
+        out.push(Problem::new(
+            "catalog_unbound",
+            Severity::Warning,
+            "the store catalog is not bound to the active dataset",
+        ));
+    }
+    if let Some(error) = &report.policy.error {
+        out.push(Problem::new(
+            "policy_unavailable",
+            Severity::Error,
+            error.clone(),
+        ));
+    }
+    let kernel = &report.kernel;
+    let kernel_code = match kernel.state {
+        KernelState::Healthy => None,
+        KernelState::Drift => Some("kernel_drift"),
+        KernelState::Unattached => Some("kernel_unattached"),
+        KernelState::Rescue => Some("kernel_rescue"),
+        KernelState::Unknown => Some("kernel_unknown"),
+    };
+    if let Some(code) = kernel_code {
+        out.push(Problem::new(code, Severity::Error, kernel.detail.clone()));
+    }
+    if kernel.policy_matches_desired == Some(false) {
+        let problem = match &kernel.last_error {
+            Some(error) => Problem::new(
+                "kernel_policy_pending",
+                Severity::Error,
+                format!(
+                    "the verified table enforces an older policy or dataset and the last apply \
+                     failed: {error}"
+                ),
+            ),
+            None => Problem::new(
+                "kernel_policy_pending",
+                Severity::Warning,
+                "the verified table enforces an older policy or dataset; a reconcile is pending",
+            ),
+        };
+        out.push(problem);
+    }
+    if let Some(deep) = &kernel.deep {
+        if deep.matches == Some(false) {
+            out.push(Problem::new(
+                "kernel_deep_mismatch",
+                Severity::Error,
+                format!("map elements differ: {}", deep.mismatched.join(", ")),
+            ));
+        }
+        if let Some(error) = &deep.error {
+            out.push(Problem::new(
+                "kernel_deep_unavailable",
+                Severity::Warning,
+                error.clone(),
+            ));
+        }
+    }
+    let hooks = &report.hooks;
+    section_error(&mut out, "hooks", hooks.error.as_ref());
+    if let Some(priority) = hooks.owned_priority.filter(|p| *p != OWNED_PRIORITY) {
+        out.push(Problem::new(
+            "hook_priority_unexpected",
+            Severity::Warning,
+            format!("the owned input chain has priority {priority}, expected filter - 5"),
+        ));
+    }
+    let rules = &hooks.filter_input_rules;
+    for (family, rules) in [(4, &rules.v4), (6, &rules.v6)] {
+        let Some(rules) = rules else { continue };
+        out.push(Problem::new(
+            "foreign_input_rule",
+            Severity::Warning,
+            format!(
+                "IPv{family} filter INPUT holds {} rule(s), evaluated after this tool's chain: {}",
+                rules.len(),
+                rules.join(" | ")
+            ),
+        ));
+    }
+    section_error(
+        &mut out,
+        "foreign_tables",
+        report.foreign_tables.error.as_ref(),
+    );
+    section_error(&mut out, "lock", report.lock.error.as_ref());
+    if report.lock.held {
+        let pid = report
+            .lock
+            .owner
+            .as_ref()
+            .map_or_else(|| "unknown".to_owned(), |o| o.pid.to_string());
+        out.push(Problem::new(
+            "lock_held",
+            Severity::Warning,
+            format!("the writer lock is held (pid {pid})"),
+        ));
+    }
+    for unit in &report.units.units {
+        if MUST_BE_ACTIVE.contains(&unit.name.as_str()) && unit.active_state != "active" {
+            out.push(Problem::new(
+                "unit_inactive",
+                Severity::Warning,
+                format!("{} is {}", unit.name, unit.active_state),
+            ));
+        }
+    }
+    if let Some(error) = &report.ssh.error {
+        out.push(Problem::new(
+            "ssh_ports_unknown",
+            Severity::Warning,
+            error.clone(),
+        ));
+    }
+    let pipeline = &report.log_pipeline;
+    for file in pipeline
+        .files
+        .iter()
+        .filter(|f| !f.exists && f.name != super::local::UPDATE_LOG)
+    {
+        out.push(Problem::new(
+            "log_file_missing",
+            Severity::Warning,
+            format!("{} is missing: {}", file.name, file.path),
+        ));
+    }
+    if !pipeline.syslog_ng_config.exists {
+        out.push(Problem::new(
+            "log_config_missing",
+            Severity::Warning,
+            format!(
+                "syslog-ng configuration is missing: {}",
+                pipeline.syslog_ng_config.path
+            ),
+        ));
+    }
+    section_error(&mut out, "operations", report.operations.error.as_ref());
+    out
+}
+
+#[cfg(test)]
+mod tests;

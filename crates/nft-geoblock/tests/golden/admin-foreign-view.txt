@@ -1,0 +1,9 @@
+digest: ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+full_digest: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+tables.0.family: ip
+tables.0.name: filter
+tables.0.sha256: eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+tables.0.strict_sha256: dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
+tables.0.text: table ip filter {
+}
+

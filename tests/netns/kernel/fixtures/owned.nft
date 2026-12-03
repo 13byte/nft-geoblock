@@ -1,0 +1,103 @@
+add table inet geoblock
+delete table inet geoblock
+table inet geoblock {
+  set acc4 { type ipv4_addr . inet_service; flags dynamic,timeout; timeout 1m; size 65536; }
+  set acc6 { type ipv6_addr . inet_service; flags dynamic,timeout; timeout 1m; size 65536; }
+  map always4 {
+    type ipv4_addr : verdict
+    flags interval
+    elements = { 203.0.113.0/24 : goto c4_KR }
+  }
+  map always6 {
+    type ipv6_addr : verdict
+    flags interval
+    elements = { 2001:db8:1::/48 : goto c6_KR }
+  }
+  map src4 {
+    type ipv4_addr : verdict
+    flags interval
+    elements = {
+      0.0.0.0/8 : goto c4_ZZ,
+      10.0.0.0/8 : goto c4_STATIC,
+      198.18.0.0/16 : goto c4_US,
+      198.19.0.0/16 : goto c4_JP,
+      198.51.100.0/25 : goto c4_US,
+      198.51.100.128/25 : goto c4_US,
+      203.0.113.0/24 : goto c4_KR,
+      240.0.0.0-255.255.255.255 : goto c4_ZZ
+    }
+  }
+  map src6 {
+    type ipv6_addr : verdict
+    flags interval
+    elements = {
+      ::/16 : goto c6_ZZ,
+      2001:db8:1::/48 : goto c6_KR,
+      2001:db8:2::/48 : goto c6_US,
+      2001:db8:3::/48 : goto c6_JP,
+      2001:db8:4::/48 : goto c6_US,
+      2001:db8:5::/48 : goto c6_US,
+      fc00::/7 : goto c6_STATIC,
+      ffff::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff : goto c6_ZZ
+    }
+  }
+  chain c4_KR {
+    ip daddr != 224.0.0.0/4 ct state new update @acc4 { ip saddr . th sport limit rate 1/minute burst 1 packets } counter log prefix "GEOBLOCK-ACCEPT-KR: " level info
+    counter accept
+  }
+  chain c6_KR {
+    ip6 daddr != ff00::/8 ct state new update @acc6 { ip6 saddr . th sport limit rate 1/minute burst 1 packets } counter log prefix "GEOBLOCK-ACCEPT-KR: " level info
+    counter accept
+  }
+  chain c4_STATIC {
+    ip daddr != 224.0.0.0/4 ct state new update @acc4 { ip saddr . th sport limit rate 1/minute burst 1 packets } counter log prefix "GEOBLOCK-ACCEPT-STATIC: " level info
+    counter accept
+  }
+  chain c6_STATIC {
+    ip6 daddr != ff00::/8 ct state new update @acc6 { ip6 saddr . th sport limit rate 1/minute burst 1 packets } counter log prefix "GEOBLOCK-ACCEPT-STATIC: " level info
+    counter accept
+  }
+  chain c4_US {
+    limit rate 30/minute burst 10 packets counter log prefix "GEOBLOCK-DROP-US: "
+    counter drop
+  }
+  chain c6_US {
+    limit rate 30/minute burst 10 packets counter log prefix "GEOBLOCK-DROP-US: "
+    counter drop
+  }
+  chain c4_JP {
+    limit rate 30/minute burst 10 packets counter log prefix "GEOBLOCK-DROP-JP: "
+    counter drop
+  }
+  chain c6_JP {
+    limit rate 30/minute burst 10 packets counter log prefix "GEOBLOCK-DROP-JP: "
+    counter drop
+  }
+  chain c4_ZZ {
+    limit rate 30/minute burst 10 packets counter log prefix "GEOBLOCK-DROP-ZZ: "
+    counter drop
+  }
+  chain c6_ZZ {
+    limit rate 30/minute burst 10 packets counter log prefix "GEOBLOCK-DROP-ZZ: "
+    counter drop
+  }
+  chain dflt4 {
+    ip daddr != 224.0.0.0/4 ct state new update @acc4 { ip saddr . th sport limit rate 1/minute burst 1 packets } counter log prefix "GEOBLOCK-ACCEPT-OTHER: " level info
+    counter accept comment "nft-geoblock:policy=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb family=4"
+  }
+  chain dflt6 {
+    ip6 daddr != ff00::/8 ct state new update @acc6 { ip6 saddr . th sport limit rate 1/minute burst 1 packets } counter log prefix "GEOBLOCK-ACCEPT-OTHER: " level info
+    counter accept comment "nft-geoblock:policy=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb family=6"
+  }
+  chain input {
+    type filter hook input priority filter - 5; policy accept;
+    ct state established,related accept comment "nft-geoblock:dataset=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa layout=1"
+    ip saddr vmap @always4
+    ip6 saddr vmap @always6
+    iifname "lo" accept
+    ip saddr vmap @src4
+    ip6 saddr vmap @src6
+    meta nfproto ipv4 goto dflt4
+    goto dflt6
+  }
+}

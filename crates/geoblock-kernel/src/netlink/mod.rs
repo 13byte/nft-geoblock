@@ -1,0 +1,388 @@
+//! Contract: read-only nfnetlink client: generation id, set element counts, verdict-map dumps.
+//! Inputs: table and set/map names (family inet); the kernel over a `NETLINK_NETFILTER` socket.
+//! Outputs: the ruleset generation id; a set's `NFTA_SET_COUNT`; a map's closed intervals with
+//! their target (bare chain name for `goto`, `jump <chain>`, `accept`, `drop`, ...), sorted by
+//! first address, plus whether the kernel flagged the dump `NLM_F_DUMP_INTR`.
+//! A dump whose reply cannot be decoded (overrun, unexpected message, truncated attributes) is
+//! `OutputParse`; one whose elements decode but are not a valid interval map (a catch-all
+//! element, a non-verdict value, a key of the wrong width, inconsistent intervals) is
+//! `MapInvalid`, carrying the interrupted flag of the complete dump.
+//! Invariants: only GET requests are sent. An interrupted dump is NOT restarted here: the kernel
+//! keeps dumping and the caller decides (a digest equal to the expected one cannot come from a
+//! torn dump). `ENOBUFS` restarts the dump with a larger receive buffer (bounded); a truncated
+//! datagram is an error, never silently cut; ENOENT is `SetMissing`. Every receive waits at most
+//! `RECV_TIMEOUT` (`SO_RCVTIMEO`), so a kernel that stops answering is a `Netlink` error, not a
+//! hang while the caller holds the writer lock.
+//! Decoding and interval reconstruction live in the pure `wire` and `intervals` modules.
+//! Must not: send a request that changes kernel state; use `unsafe`.
+
+mod intervals;
+mod wire;
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use geoblock_core::net::{Range4, Range6};
+use geoblock_core::script::OWNED_TABLE_NAME;
+use netlink_sys::{Socket, SocketAddr, protocols::NETLINK_NETFILTER};
+
+use crate::error::KernelError;
+use intervals::{Interval, reconstruct};
+use wire::DumpState;
+
+/// Dump restarts after `ENOBUFS`, each with a doubled socket buffer.
+const BUFFER_ATTEMPTS: usize = 4;
+/// Receive buffer for one datagram; the kernel caps dump skbs at 32 KiB.
+const RECV_BUFFER: usize = 64 << 10;
+/// Initial socket receive buffer (`SO_RCVBUF`).
+const SOCKET_BUFFER: usize = 1 << 20;
+/// Longest wait for one datagram; the kernel answers a GET or the next dump part at once.
+pub const RECV_TIMEOUT: Duration = Duration::from_secs(10);
+const MSG_TRUNC: i32 = 0x20;
+const ENOBUFS: i32 = 105;
+const EINTR: i32 = 4;
+const EAGAIN: i32 = 11;
+const SEQ: u32 = 1;
+
+/// One IPv4 verdict-map dump.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MapDump4 {
+    pub intervals: Vec<(Range4, String)>,
+    /// The kernel set `NLM_F_DUMP_INTR`: the ruleset changed while dumping.
+    pub interrupted: bool,
+}
+
+/// One IPv6 verdict-map dump.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MapDump6 {
+    pub intervals: Vec<(Range6, String)>,
+    pub interrupted: bool,
+}
+
+fn open(buffer: usize, timeout: Duration) -> Result<Socket, KernelError> {
+    let mut socket =
+        Socket::new(NETLINK_NETFILTER).map_err(|error| KernelError::netlink("socket", &error))?;
+    socket
+        .bind_auto()
+        .map_err(|error| KernelError::netlink("bind", &error))?;
+    socket
+        .set_rx_buf_sz(buffer)
+        .map_err(|error| KernelError::netlink("SO_RCVBUF", &error))?;
+    socket2::SockRef::from(&socket)
+        .set_read_timeout(Some(timeout))
+        .map_err(|error| KernelError::netlink("SO_RCVTIMEO", &error))?;
+    Ok(socket)
+}
+
+fn send(socket: &Socket, request: &[u8]) -> Result<(), KernelError> {
+    let kernel = SocketAddr::new(0, 0);
+    let sent = socket
+        .send_to(request, &kernel, 0)
+        .map_err(|error| KernelError::netlink("send", &error))?;
+    if sent != request.len() {
+        return Err(KernelError::Netlink {
+            errno: 0,
+            context: "short send".into(),
+        });
+    }
+    Ok(())
+}
+
+/// Receives one datagram into `buffer` (cleared first). `ENOBUFS` is returned as `Ok(false)`.
+fn receive(socket: &Socket, buffer: &mut Vec<u8>) -> Result<bool, KernelError> {
+    loop {
+        buffer.clear();
+        match socket.recv(buffer, MSG_TRUNC) {
+            Ok(length) if length > buffer.capacity() => {
+                return Err(KernelError::Netlink {
+                    errno: 0,
+                    context: format!("datagram of {length} bytes truncated"),
+                });
+            }
+            Ok(_) => return Ok(true),
+            Err(error) if error.raw_os_error() == Some(EINTR) => {}
+            Err(error) if error.raw_os_error() == Some(ENOBUFS) => return Ok(false),
+            Err(error) if error.raw_os_error() == Some(EAGAIN) => {
+                return Err(KernelError::netlink("recv (no reply in time)", &error));
+            }
+            Err(error) => return Err(KernelError::netlink("recv", &error)),
+        }
+    }
+}
+
+/// Receives datagrams until `decode` returns a value.
+fn answer<T>(
+    socket: &Socket,
+    context: &str,
+    decode: impl Fn(&[u8]) -> Result<Option<T>, KernelError>,
+) -> Result<T, KernelError> {
+    let mut buffer = Vec::with_capacity(RECV_BUFFER);
+    loop {
+        if !receive(socket, &mut buffer)? {
+            return Err(KernelError::Netlink {
+                errno: ENOBUFS,
+                context: context.to_owned(),
+            });
+        }
+        if let Some(value) = decode(&buffer)? {
+            return Ok(value);
+        }
+    }
+}
+
+/// Current nftables ruleset generation id (`NFT_MSG_GETGEN`).
+///
+/// # Errors
+/// `Netlink` on socket failure or a kernel error reply; `OutputParse` on a malformed reply.
+pub fn genid() -> Result<u32, KernelError> {
+    let socket = open(SOCKET_BUFFER, RECV_TIMEOUT)?;
+    let request = wire::request(
+        wire::NFT_MSG_GETGEN,
+        wire::NLM_F_REQUEST,
+        SEQ,
+        wire::NFPROTO_UNSPEC,
+        &[],
+    )?;
+    send(&socket, &request)?;
+    answer(&socket, "getgen", |datagram| {
+        Ok(match wire::genid_reply(datagram, SEQ)? {
+            Some(Ok(id)) => Some(Ok(id)),
+            Some(Err(errno)) => Some(Err(KernelError::Netlink {
+                errno,
+                context: "getgen".into(),
+            })),
+            None => None,
+        })
+    })?
+}
+
+fn set_count_on(
+    socket: &Socket,
+    seq: u32,
+    table: &str,
+    set: &str,
+) -> Result<Option<u32>, KernelError> {
+    let table_name = wire::cstr(table);
+    let set_name = wire::cstr(set);
+    let request = wire::request(
+        wire::NFT_MSG_GETSET,
+        wire::NLM_F_REQUEST,
+        seq,
+        wire::NFPROTO_INET,
+        &[
+            (wire::NFTA_SET_TABLE, &table_name),
+            (wire::NFTA_SET_NAME, &set_name),
+        ],
+    )?;
+    send(socket, &request)?;
+    let reply = answer(socket, "getset", |datagram| {
+        wire::set_count_reply(datagram, seq)
+    })?;
+    match reply {
+        Ok(count) => Ok(count),
+        Err(wire::ENOENT) => Err(KernelError::SetMissing {
+            table: table.to_owned(),
+            set: set.to_owned(),
+        }),
+        Err(errno) => Err(KernelError::Netlink {
+            errno,
+            context: format!("getset {table} {set}"),
+        }),
+    }
+}
+
+/// Element count the kernel reports for set `inet <table> <set>` (`NFTA_SET_COUNT`); `None`
+/// when the kernel does not report one. For interval maps (rbtree) kernel 7.3 reports the
+/// number of kernel elements (starts plus interval ends) divided by two, rounded down.
+///
+/// # Errors
+/// `SetMissing`, `Netlink`, `OutputParse`.
+pub fn set_count(table: &str, set: &str) -> Result<Option<u32>, KernelError> {
+    let socket = open(SOCKET_BUFFER, RECV_TIMEOUT)?;
+    set_count_on(&socket, SEQ, table, set)
+}
+
+/// `set_count` for several sets of the owned table over one socket, keyed by name.
+///
+/// # Errors
+/// As `set_count`, for the first failing set (a missing set is `SetMissing`).
+pub fn owned_set_counts(names: &[&str]) -> Result<BTreeMap<String, Option<u32>>, KernelError> {
+    let socket = open(SOCKET_BUFFER, RECV_TIMEOUT)?;
+    let mut counts = BTreeMap::new();
+    for (index, set) in names.iter().enumerate() {
+        let seq = u32::try_from(index).map_or(u32::MAX, |index| index.saturating_add(SEQ));
+        counts.insert(
+            (*set).to_owned(),
+            set_count_on(&socket, seq, OWNED_TABLE_NAME, set)?,
+        );
+    }
+    Ok(counts)
+}
+
+enum Attempt {
+    Complete {
+        elements: Vec<wire::RawElement>,
+        invalid: Option<String>,
+        interrupted: bool,
+    },
+    Overrun,
+}
+
+fn dump_once(
+    table: &str,
+    set: &str,
+    width: usize,
+    buffer_size: usize,
+) -> Result<Attempt, KernelError> {
+    let socket = open(buffer_size, RECV_TIMEOUT)?;
+    let table_name = wire::cstr(table);
+    let set_name = wire::cstr(set);
+    let request = wire::request(
+        wire::NFT_MSG_GETSETELEM,
+        wire::NLM_F_REQUEST | wire::NLM_F_DUMP,
+        SEQ,
+        wire::NFPROTO_INET,
+        &[
+            (wire::NFTA_SET_ELEM_LIST_TABLE, &table_name),
+            (wire::NFTA_SET_ELEM_LIST_SET, &set_name),
+        ],
+    )?;
+    send(&socket, &request)?;
+    let mut state = DumpState::new(width, SEQ);
+    let mut buffer = Vec::with_capacity(RECV_BUFFER);
+    while !state.done {
+        if !receive(&socket, &mut buffer)? {
+            return Ok(Attempt::Overrun);
+        }
+        match state.feed(&buffer)? {
+            Ok(()) => {}
+            Err(wire::ENOENT) => {
+                return Err(KernelError::SetMissing {
+                    table: table.to_owned(),
+                    set: set.to_owned(),
+                });
+            }
+            Err(errno) => {
+                return Err(KernelError::Netlink {
+                    errno,
+                    context: format!("dump of {table} {set}"),
+                });
+            }
+        }
+    }
+    Ok(Attempt::Complete {
+        elements: state.elements,
+        invalid: state.invalid,
+        interrupted: state.interrupted,
+    })
+}
+
+fn invalid_map(set: &str, detail: String, interrupted: bool) -> KernelError {
+    KernelError::MapInvalid {
+        set: set.to_owned(),
+        detail,
+        interrupted,
+    }
+}
+
+fn dump_intervals(
+    table: &str,
+    set: &str,
+    width: usize,
+    max: u128,
+) -> Result<(Vec<Interval>, bool), KernelError> {
+    let mut buffer_size = SOCKET_BUFFER;
+    for _ in 0..BUFFER_ATTEMPTS {
+        match dump_once(table, set, width, buffer_size)? {
+            Attempt::Complete {
+                elements,
+                invalid,
+                interrupted,
+            } => {
+                let intervals = match invalid {
+                    Some(detail) => Err(detail),
+                    None => reconstruct(&elements, max),
+                };
+                return intervals
+                    .map(|intervals| (intervals, interrupted))
+                    .map_err(|detail| invalid_map(set, detail, interrupted));
+            }
+            Attempt::Overrun => buffer_size = buffer_size.saturating_mul(2),
+        }
+    }
+    Err(KernelError::Netlink {
+        errno: ENOBUFS,
+        context: format!(
+            "dump of {table} {set} overran the receive buffer {BUFFER_ATTEMPTS} times"
+        ),
+    })
+}
+
+/// Intervals of an `ipv4_addr : verdict` interval map in table `inet <table>`.
+///
+/// # Errors
+/// `SetMissing`, `Netlink`, `OutputParse` (a reply that cannot be decoded), `MapInvalid` (the
+/// elements decode but are not a valid interval map, e.g. a catch-all element).
+pub fn dump_verdict_map4(table: &str, map: &str) -> Result<MapDump4, KernelError> {
+    let (intervals, interrupted) = dump_intervals(table, map, 4, u128::from(u32::MAX))?;
+    let intervals = intervals
+        .into_iter()
+        .map(
+            |interval| match (u32::try_from(interval.first), u32::try_from(interval.last)) {
+                (Ok(first), Ok(last)) => Range4::new(first, last)
+                    .map(|range| (range, interval.target))
+                    .ok_or_else(|| invalid_map(map, "empty range".to_owned(), interrupted)),
+                _ => Err(invalid_map(
+                    map,
+                    "IPv4 key out of range".to_owned(),
+                    interrupted,
+                )),
+            },
+        )
+        .collect::<Result<_, _>>()?;
+    Ok(MapDump4 {
+        intervals,
+        interrupted,
+    })
+}
+
+/// Intervals of an `ipv6_addr : verdict` interval map in table `inet <table>`.
+///
+/// # Errors
+/// As `dump_verdict_map4`.
+pub fn dump_verdict_map6(table: &str, map: &str) -> Result<MapDump6, KernelError> {
+    let (intervals, interrupted) = dump_intervals(table, map, 16, u128::MAX)?;
+    let intervals = intervals
+        .into_iter()
+        .map(|interval| {
+            Range6::new(interval.first, interval.last)
+                .map(|range| (range, interval.target))
+                .ok_or_else(|| invalid_map(map, "empty range".to_owned(), interrupted))
+        })
+        .collect::<Result<_, _>>()?;
+    Ok(MapDump6 {
+        intervals,
+        interrupted,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_receive_without_reply_times_out() {
+        let socket = open(SOCKET_BUFFER, Duration::from_millis(200)).unwrap();
+        let started = std::time::Instant::now();
+        let mut buffer = Vec::with_capacity(RECV_BUFFER);
+        let error = receive(&socket, &mut buffer).unwrap_err();
+        assert_eq!(
+            error,
+            KernelError::Netlink {
+                errno: EAGAIN,
+                context: "recv (no reply in time)".into()
+            }
+        );
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+}

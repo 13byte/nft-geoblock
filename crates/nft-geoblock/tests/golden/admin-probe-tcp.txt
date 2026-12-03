@@ -1,0 +1,5 @@
+banner: SSH-2.0-OpenSSH_9.9
+connected: true
+elapsed_ms: 3
+error: -
+matched: true

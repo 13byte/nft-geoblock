@@ -1,0 +1,4 @@
+CODE  ACTION  KIND       EXPIRES               IPV4  IPV6  NAME
+KR    allow   permanent  -                     1     1     Korea (Republic of)
+US    allow   override   2026-09-21T16:13:20Z  12    0     United States
+CN    block   default    -                     300   40    China

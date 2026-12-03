@@ -1,0 +1,12 @@
+[Unit]
+Description=nft-geoblock reconciliation timer
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=1min
+AccuracySec=10s
+RandomizedDelaySec=30s
+Unit=nft-geoblock-reconcile.service
+
+[Install]
+WantedBy=timers.target

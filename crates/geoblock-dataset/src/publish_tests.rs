@@ -1,0 +1,547 @@
+//! Contract: crash-safety tests of publication and recovery (ports of the oracle `test_main.py`
+//! publication/journal tests plus a failure and a crash injected at every protocol step).
+//! Inputs: fixtures under `/tmp`. Outputs: assertions on pointer, journal, catalog and bundle
+//! directories. Invariants: each test owns its fixture; failpoints are thread-local.
+//! Must not: touch the live state directory.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use serde_json::Value;
+
+use crate::bundle::{META_FILE, RANGES_FILE, load_active_bundle, load_active_catalog};
+use crate::encode::EncodedDataset;
+use crate::error::{Code, DatasetError};
+use crate::publish::{PublishOutcome, is_staging_name, prune, publish};
+use crate::recover::{JournalRecovery, recover_publication};
+use crate::step::{Mode, Step, inject};
+use crate::testutil::{Fixture, dataset_a, dataset_b, dataset_c, encoded, now, source};
+use geoblock_core::country::KR;
+use geoblock_core::dataset::CatalogCounts;
+use geoblock_state::runtime::DATASET_FRESHNESS;
+
+fn run(
+    fx: &mut Fixture,
+    dataset: &EncodedDataset,
+    tag: &str,
+) -> Result<PublishOutcome, DatasetError> {
+    publish(
+        &fx.settings,
+        &mut fx.store,
+        &fx.lock,
+        dataset,
+        &source(tag),
+        now(),
+    )
+}
+
+fn publish_ok(fx: &mut Fixture, dataset: &EncodedDataset, tag: &str) -> PublishOutcome {
+    run(fx, dataset, tag).expect("publish")
+}
+
+/// Run with failpoints armed; a `Mode::Crash` unwinds and returns `None`.
+fn run_armed(
+    fx: &mut Fixture,
+    dataset: &EncodedDataset,
+    points: &[(Step, Mode)],
+) -> Option<Result<PublishOutcome, DatasetError>> {
+    inject(points);
+    let result = catch_unwind(AssertUnwindSafe(|| run(fx, dataset, "injected")));
+    inject(&[]);
+    result.ok()
+}
+
+fn run_injected(
+    fx: &mut Fixture,
+    dataset: &EncodedDataset,
+    step: Step,
+    mode: Mode,
+) -> Option<Result<PublishOutcome, DatasetError>> {
+    run_armed(fx, dataset, &[(step, mode)])
+}
+
+#[derive(Debug, PartialEq)]
+struct Snapshot {
+    link: Option<String>,
+    ranges: Option<Vec<u8>>,
+    meta: Option<Vec<u8>>,
+    catalog: CatalogCounts,
+    identity: Option<String>,
+    journal: bool,
+    datasets: Vec<String>,
+}
+
+fn snapshot(fx: &Fixture) -> Snapshot {
+    let pointer = &fx.settings.dataset_current;
+    let mut datasets: Vec<String> = fs::read_dir(&fx.settings.datasets_dir)
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter_map(|entry| entry.file_name().into_string().ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    datasets.sort();
+    Snapshot {
+        link: fs::read_link(pointer)
+            .ok()
+            .map(|t| t.to_string_lossy().into_owned()),
+        ranges: fs::read(pointer.join(RANGES_FILE)).ok(),
+        meta: fs::read(pointer.join(META_FILE)).ok(),
+        catalog: fx.store.list_countries().expect("catalog"),
+        identity: fx.store.catalog_identity().expect("identity"),
+        journal: fs::symlink_metadata(&fx.settings.publication_journal).is_ok(),
+        datasets,
+    }
+}
+
+fn link_to(dataset: &EncodedDataset) -> String {
+    format!("datasets/{}", dataset.sha256.as_str())
+}
+
+#[test]
+fn publish_writes_oracle_files_relative_pointer_and_catalog() {
+    let mut fx = Fixture::new("publish");
+    let dataset = dataset_b();
+    let outcome = publish_ok(&mut fx, &dataset, "first");
+    assert_eq!(outcome.dataset_sha256, dataset.sha256);
+    assert!(outcome.bundle_created && outcome.prior.is_none() && outcome.warnings.is_empty());
+    let state = snapshot(&fx);
+    assert_eq!(state.link.as_deref(), Some(link_to(&dataset).as_str()));
+    assert_eq!(state.ranges.as_deref(), Some(dataset.json.as_slice()));
+    assert!(!state.journal);
+    assert_eq!(state.datasets, vec![dataset.sha256.as_str().to_owned()]);
+    let catalog = dataset.ranges.catalog();
+    assert_eq!(state.catalog, catalog);
+    assert_eq!(state.identity.as_deref(), Some(catalog.sha256.as_str()));
+    let bundle_dir = fx.settings.datasets_dir.join(dataset.sha256.as_str());
+    let mode =
+        |path: &std::path::Path| fs::metadata(path).expect("meta").permissions().mode() & 0o777;
+    assert_eq!(mode(&bundle_dir), 0o700);
+    assert_eq!(mode(&bundle_dir.join(RANGES_FILE)), 0o600);
+    assert_eq!(mode(&bundle_dir.join(META_FILE)), 0o600);
+    let (counts, meta) = load_active_catalog(&fx.settings).expect("catalog");
+    assert_eq!(counts, catalog);
+    assert_eq!(meta.last_check, "first|1");
+    assert_eq!(meta.published_at, now());
+    let freshness = fx
+        .store
+        .runtime_get::<Value>(DATASET_FRESHNESS)
+        .expect("get")
+        .expect("set");
+    assert_eq!(
+        freshness,
+        serde_json::json!({"dataset_sha256": dataset.sha256.as_str(), "last_check": "first|1",
+                           "validators": {"etag": "\"first\""}})
+    );
+    assert_eq!(
+        load_active_bundle(&fx.settings).expect("valid").ranges,
+        dataset.ranges
+    );
+}
+
+#[test]
+fn preconditions_fail_before_anything_changes() {
+    let mut fx = Fixture::new("preconditions");
+    let ipv4_only = encoded(&[("KR", &["203.0.113.0/24"], &[])]);
+    let error = run(&mut fx, &ipv4_only, "x").expect_err("incomplete");
+    assert!(
+        matches!(&error, DatasetError::DatasetIncomplete(codes) if codes == &[KR]),
+        "{error:?}"
+    );
+    let no_kr = encoded(&[("US", &["198.51.100.0/24"], &["2001:db8:2::/48"])]);
+    assert_eq!(
+        run(&mut fx, &no_kr, "x").expect_err("no KR").code(),
+        Code::DatasetIncomplete
+    );
+    assert!(!fx.settings.datasets_dir.exists());
+
+    fx.settings.kr_min_ipv4_threshold = 2;
+    let error = run(&mut fx, &dataset_a(), "x").expect_err("threshold");
+    assert_eq!(error.code(), Code::KrSanityThreshold);
+    fx.settings.kr_min_ipv4_threshold = -5;
+    publish_ok(&mut fx, &dataset_a(), "negative threshold never fails");
+
+    let mut fx = Fixture::new("ceiling");
+    let overlapping = encoded(&[(
+        "KR",
+        &["203.0.113.0/24", "203.0.113.0/25"],
+        &["2001:db8:1::/48"],
+    )]);
+    fx.settings.kr_max_ipv4_addresses = 255;
+    let error = run(&mut fx, &overlapping, "x").expect_err("ceiling");
+    assert!(
+        matches!(error, DatasetError::KrAddressCeiling { observed: 256, .. }),
+        "{error:?}"
+    );
+    assert!(!fx.settings.datasets_dir.exists());
+    fx.settings.kr_max_ipv4_addresses = 256;
+    publish_ok(&mut fx, &overlapping, "overlaps count once");
+
+    let mut fx = Fixture::new("not-a-pointer");
+    fs::write(&fx.settings.dataset_current, "not a pointer").expect("write");
+    let error = run(&mut fx, &dataset_a(), "x").expect_err("pointer");
+    assert!(error.to_string().contains("not a symlink"), "{error}");
+    assert!(!fx.settings.datasets_dir.exists());
+}
+
+#[test]
+fn reaps_only_owned_staging_directories() {
+    let mut fx = Fixture::new("reap");
+    let datasets = fx.settings.datasets_dir.clone();
+    fs::create_dir_all(&datasets).expect("mkdir");
+    let stale = datasets.join(".bundle-ab_9xyz0");
+    let near = datasets.join(".bundle-short");
+    let operator = datasets.join("operator-data");
+    let link = datasets.join(".bundle-abcdefgh");
+    for path in [&stale, &near, &operator] {
+        fs::create_dir(path).expect("mkdir");
+        fs::write(path.join("keep"), "data").expect("write");
+    }
+    symlink(&operator, &link).expect("symlink");
+    publish_ok(&mut fx, &dataset_a(), "x");
+    assert!(!stale.exists());
+    assert!(near.join("keep").exists() && operator.join("keep").exists());
+    assert!(
+        fs::symlink_metadata(&link)
+            .expect("link")
+            .file_type()
+            .is_symlink()
+    );
+    assert!(is_staging_name(".bundle-abc_1234") && !is_staging_name(".bundle-ABCDEFGH"));
+}
+
+#[test]
+fn identical_dataset_keeps_bundle_bytes_and_records_new_freshness() {
+    let mut fx = Fixture::new("identical");
+    let dataset = dataset_a();
+    publish_ok(&mut fx, &dataset, "old");
+    let before = snapshot(&fx);
+    let outcome = publish_ok(&mut fx, &dataset, "new");
+    assert!(!outcome.bundle_created && !outcome.revision_bumped);
+    assert_eq!(outcome.prior.as_ref(), Some(&dataset.sha256));
+    assert_eq!(snapshot(&fx), before);
+    let freshness = fx
+        .store
+        .runtime_get::<Value>(DATASET_FRESHNESS)
+        .expect("get")
+        .expect("set");
+    assert_eq!(freshness["validators"]["etag"], Value::from("\"new\""));
+    assert_eq!(freshness["last_check"], Value::from("new|1"));
+}
+
+#[test]
+fn prune_keeps_active_and_prior_only() {
+    let mut fx = Fixture::new("prune");
+    let (a, b, c) = (dataset_a(), dataset_b(), dataset_c());
+    publish_ok(&mut fx, &a, "a");
+    let foreign = fx.settings.datasets_dir.join("operator-data");
+    fs::create_dir(&foreign).expect("mkdir");
+    publish_ok(&mut fx, &b, "b");
+    assert_eq!(snapshot(&fx).datasets.len(), 3);
+    let outcome = publish_ok(&mut fx, &c, "c");
+    assert_eq!(outcome.prior.as_ref(), Some(&b.sha256));
+    let mut expected = vec![
+        b.sha256.as_str().to_owned(),
+        c.sha256.as_str().to_owned(),
+        "operator-data".to_owned(),
+    ];
+    expected.sort();
+    assert_eq!(snapshot(&fx).datasets, expected);
+    assert!(
+        prune(
+            &fx.settings.datasets_dir,
+            &fx.settings.datasets_dir.join(c.sha256.as_str()),
+            None
+        )
+        .is_empty()
+    );
+    assert_eq!(snapshot(&fx).datasets.len(), 2);
+
+    publish_ok(&mut fx, &b, "b again");
+    let failures = prune(
+        &fx.settings.datasets_dir,
+        &fx.settings.datasets_dir.join("0".repeat(64)),
+        None,
+    );
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert_eq!(failures[0].code(), Code::Io);
+    assert_eq!(
+        snapshot(&fx).datasets.len(),
+        3,
+        "an unresolvable active path deletes nothing"
+    );
+}
+
+/// Every failure in the commit window rolls back to the exact prior state.
+#[test]
+fn failure_at_every_step_rolls_back_to_the_prior_state() {
+    for step in [
+        Step::StageWritten,
+        Step::Staged,
+        Step::JournalWritten,
+        Step::PointerSwitched,
+        Step::CatalogReplace,
+        Step::CatalogReplaced,
+    ] {
+        let mut fx = Fixture::new("rollback");
+        publish_ok(&mut fx, &dataset_a(), "prior");
+        let before = snapshot(&fx);
+        let error = run_injected(&mut fx, &dataset_b(), step, Mode::Fail)
+            .expect("no crash")
+            .expect_err("injected");
+        assert!(
+            matches!(
+                error,
+                DatasetError::PublicationFailed {
+                    rolled_back: true,
+                    ..
+                }
+            ),
+            "{step:?}: {error}"
+        );
+        assert_eq!(snapshot(&fx), before, "{step:?}");
+    }
+}
+
+#[test]
+fn failure_on_first_publication_leaves_no_pointer_and_no_bundle() {
+    for step in [
+        Step::JournalWritten,
+        Step::PointerSwitched,
+        Step::CatalogReplace,
+    ] {
+        let mut fx = Fixture::new("first-rollback");
+        let before = snapshot(&fx);
+        let error = run_injected(&mut fx, &dataset_a(), step, Mode::Fail)
+            .expect("no crash")
+            .expect_err("injected");
+        assert_eq!(error.code(), Code::PublicationFailed);
+        let after = snapshot(&fx);
+        assert_eq!(after.link, None);
+        assert!(after.datasets.is_empty(), "{step:?}: {:?}", after.datasets);
+        assert_eq!((after.catalog, after.journal), (before.catalog, false));
+    }
+}
+
+#[test]
+fn post_commit_failures_are_warnings() {
+    let mut fx = Fixture::new("warnings");
+    let dataset = dataset_a();
+    let outcome = run_injected(&mut fx, &dataset, Step::Freshness, Mode::Fail)
+        .expect("no crash")
+        .expect("committed");
+    assert!(outcome.warnings[0].contains("remote freshness evidence was not recorded"));
+    assert_eq!(
+        fx.store
+            .runtime_get::<Value>(DATASET_FRESHNESS)
+            .expect("get"),
+        None
+    );
+    assert_eq!(
+        snapshot(&fx).link.as_deref(),
+        Some(link_to(&dataset).as_str())
+    );
+    let outcome = run_injected(&mut fx, &dataset_b(), Step::Prune, Mode::Fail)
+        .expect("no crash")
+        .expect("committed");
+    assert!(outcome.warnings[0].contains("pruning failed after publication"));
+}
+
+/// The commit fails and so does one rollback step: the journal and the new bundle stay, and
+/// recovery completes in the direction the pointer shows (oracle
+/// `test_incomplete_catalog_rollback_retains_target_for_journal_recovery`,
+/// `test_publish_dataset_retains_prior_bundle_when_pointer_restore_fails`).
+#[test]
+fn incomplete_rollback_retains_journal_and_target_for_recovery() {
+    let (a, b) = (dataset_a(), dataset_b());
+    for (step, expected) in [
+        (Step::RollbackCatalog, "catalog restoration raised"),
+        (Step::RollbackPointer, "pointer restoration raised"),
+    ] {
+        let mut fx = Fixture::new("incomplete");
+        publish_ok(&mut fx, &a, "prior");
+        let before = snapshot(&fx);
+        let error = run_armed(
+            &mut fx,
+            &b,
+            &[(Step::CatalogReplace, Mode::Fail), (step, Mode::Fail)],
+        )
+        .expect("no crash")
+        .expect_err("fails");
+        assert!(
+            matches!(
+                error,
+                DatasetError::PublicationFailed {
+                    rolled_back: false,
+                    ..
+                }
+            ),
+            "{error}"
+        );
+        assert!(error.to_string().contains(expected), "{error}");
+        let mid = snapshot(&fx);
+        assert!(mid.journal);
+        assert!(mid.datasets.contains(&b.sha256.as_str().to_owned()));
+        assert!(mid.datasets.contains(&a.sha256.as_str().to_owned()));
+        fx.reopen();
+        let recovered =
+            recover_publication(&fx.settings, &mut fx.store, &fx.lock).expect("recover");
+        let after = snapshot(&fx);
+        assert!(!after.journal);
+        if step == Step::RollbackCatalog {
+            // Pointer was restored to the prior bundle: roll back, target removed.
+            assert_eq!(recovered.journal, JournalRecovery::RolledBack);
+            assert_eq!(after, before);
+        } else {
+            // Pointer stayed on the target: roll forward, prior bundle kept.
+            assert_eq!(recovered.journal, JournalRecovery::RolledForward);
+            assert_eq!(after.link.as_deref(), Some(link_to(&b).as_str()));
+            assert_eq!(after.catalog, b.ranges.catalog());
+            assert!(after.datasets.contains(&a.sha256.as_str().to_owned()));
+        }
+    }
+}
+
+/// A crash (no rollback) at every step leaves a state that recovery completes or undoes.
+#[test]
+fn crash_at_every_step_is_recovered() {
+    let cases = [
+        (Step::StageWritten, JournalRecovery::None, false),
+        (Step::Staged, JournalRecovery::None, false),
+        (Step::JournalWritten, JournalRecovery::RolledBack, false),
+        (Step::PointerSwitched, JournalRecovery::RolledForward, true),
+        (Step::CatalogReplace, JournalRecovery::RolledForward, true),
+        (Step::CatalogReplaced, JournalRecovery::RolledForward, true),
+        (Step::JournalCleared, JournalRecovery::None, true),
+    ];
+    let (a, b) = (dataset_a(), dataset_b());
+    for (step, expected, forward) in cases {
+        let mut fx = Fixture::new("crash");
+        publish_ok(&mut fx, &a, "prior");
+        let before = snapshot(&fx);
+        assert!(
+            run_injected(&mut fx, &b, step, Mode::Crash).is_none(),
+            "{step:?} did not crash"
+        );
+        fx.reopen();
+        let recovered =
+            recover_publication(&fx.settings, &mut fx.store, &fx.lock).expect("recover");
+        assert_eq!(recovered.journal, expected, "{step:?}");
+        let after = snapshot(&fx);
+        assert!(!after.journal);
+        if forward {
+            assert_eq!(
+                after.link.as_deref(),
+                Some(link_to(&b).as_str()),
+                "{step:?}"
+            );
+            assert_eq!(after.catalog, b.ranges.catalog(), "{step:?}");
+            assert_eq!(
+                after.identity.as_deref(),
+                Some(b.ranges.catalog().sha256.as_str())
+            );
+        } else {
+            assert_eq!(
+                (&after.link, &after.catalog, &after.identity),
+                (&before.link, &before.catalog, &before.identity),
+                "{step:?}"
+            );
+            assert_eq!(after.ranges, before.ranges);
+        }
+        // The next publication reaps staging leftovers and prunes orphans.
+        publish_ok(&mut fx, &dataset_c(), "next");
+        let names = snapshot(&fx).datasets;
+        assert!(
+            names.iter().all(|name| !name.starts_with(".bundle-")),
+            "{step:?}: {names:?}"
+        );
+        assert_eq!(names.len(), 2, "{step:?}: {names:?}");
+    }
+}
+
+#[test]
+fn crash_on_first_publication_recovers_to_no_dataset() {
+    let mut fx = Fixture::new("crash-first");
+    assert!(run_injected(&mut fx, &dataset_a(), Step::JournalWritten, Mode::Crash).is_none());
+    fx.reopen();
+    let journal: Value =
+        serde_json::from_slice(&fs::read(&fx.settings.publication_journal).expect("journal"))
+            .expect("json");
+    assert_eq!(journal["prior_link"], Value::Null);
+    assert_eq!(journal["prior_catalog"], serde_json::json!([]));
+    assert_eq!(journal["target_created"], Value::Bool(true));
+    let recovered = recover_publication(&fx.settings, &mut fx.store, &fx.lock).expect("recover");
+    assert_eq!(recovered.journal, JournalRecovery::RolledBack);
+    let after = snapshot(&fx);
+    assert_eq!((after.link, after.journal), (None, false));
+    assert!(after.datasets.is_empty(), "{:?}", after.datasets);
+}
+
+#[test]
+fn absolute_pointer_is_journaled_as_a_relative_link() {
+    let mut fx = Fixture::new("absolute");
+    let a = dataset_a();
+    publish_ok(&mut fx, &a, "prior");
+    let pointer = fx.settings.dataset_current.clone();
+    fs::remove_file(&pointer).expect("unlink");
+    symlink(fx.settings.datasets_dir.join(a.sha256.as_str()), &pointer).expect("absolute link");
+    assert!(run_injected(&mut fx, &dataset_b(), Step::JournalWritten, Mode::Crash).is_none());
+    let journal: Value =
+        serde_json::from_slice(&fs::read(&fx.settings.publication_journal).expect("journal"))
+            .expect("json");
+    assert_eq!(journal["prior_link"], Value::from(link_to(&a)));
+    fx.reopen();
+    // The pointer is still absolute, so it equals neither link: recovery refuses.
+    let error = recover_publication(&fx.settings, &mut fx.store, &fx.lock).expect_err("unexpected");
+    assert!(
+        error.to_string().contains("pointer state is unexpected"),
+        "{error}"
+    );
+}
+
+#[test]
+fn recovery_refuses_malformed_journals_and_unexpected_pointers() {
+    let mut fx = Fixture::new("malformed");
+    fs::write(&fx.settings.publication_journal, "{}").expect("write");
+    let error = recover_publication(&fx.settings, &mut fx.store, &fx.lock).expect_err("malformed");
+    assert_eq!(error.code(), Code::JournalInvalid);
+    assert!(fx.settings.publication_journal.exists());
+    fs::remove_file(&fx.settings.publication_journal).expect("rm");
+
+    // Journal for A (no prior) while the pointer names B.
+    let (a, b) = (dataset_a(), dataset_b());
+    assert!(run_injected(&mut fx, &a, Step::JournalWritten, Mode::Crash).is_none());
+    let journal = fs::read(&fx.settings.publication_journal).expect("journal");
+    fx.reopen();
+    recover_publication(&fx.settings, &mut fx.store, &fx.lock).expect("recover");
+    publish_ok(&mut fx, &a, "a");
+    publish_ok(&mut fx, &b, "b");
+    fs::write(&fx.settings.publication_journal, journal).expect("restore journal");
+    let error = recover_publication(&fx.settings, &mut fx.store, &fx.lock).expect_err("pointer");
+    assert!(
+        error.to_string().contains("pointer state is unexpected"),
+        "{error}"
+    );
+    assert!(fx.settings.publication_journal.exists());
+}
+
+#[test]
+fn recovery_repairs_a_stale_store_catalog() {
+    let mut fx = Fixture::new("repair");
+    let b = dataset_b();
+    publish_ok(&mut fx, &b, "b");
+    fx.store
+        .replace_countries(&CatalogCounts::from_counts(BTreeMap::new()))
+        .expect("clear");
+    let outcome = recover_publication(&fx.settings, &mut fx.store, &fx.lock).expect("recover");
+    assert!(outcome.catalog_rewritten && outcome.journal == JournalRecovery::None);
+    assert_eq!(
+        fx.store.list_countries().expect("catalog"),
+        b.ranges.catalog()
+    );
+    let again = recover_publication(&fx.settings, &mut fx.store, &fx.lock).expect("recover");
+    assert!(!again.catalog_rewritten);
+}

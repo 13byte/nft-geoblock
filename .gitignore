@@ -1,0 +1,23 @@
+# Build output
+/target/
+
+# Editor and OS noise
+.DS_Store
+*.swp
+*.swo
+
+# Local agent state
+.omc/
+.gjc/
+
+# Never source: state, datasets, captures
+*.db
+*.db-wal
+*.db-shm
+*.mmdb
+*.mmdb.gz
+/artifacts/
+
+# Python bytecode from test helpers
+__pycache__/
+*.pyc

@@ -1,0 +1,3 @@
+dropped_legacy: false
+legacy_tables: ledger
+protected_added: KR

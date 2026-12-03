@@ -1,0 +1,147 @@
+//! Contract: doctor sections about the host around the firewall: version, paths, writer lock,
+//! units, sshd ports, log pipeline and recent operations.
+//! Inputs: `Ctx` (settings, programs). Outputs: section values.
+//! Invariants: read-only probes; each failure lands in the section's `error`.
+//! Must not: change files, units or the kernel.
+
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
+
+use geoblock_core::script::LAYOUT_VERSION;
+use geoblock_core::time::UtcSecond;
+use geoblock_kernel::{sshd, systemd};
+use geoblock_state::{lock_status, oplog};
+
+use super::UNITS;
+use super::sections::{
+    FileFacts, LockSection, LogPipelineSection, OperationsSection, PathEntry, PathsSection,
+    SshSection, UnitsSection, VersionSection,
+};
+use crate::ctx::Ctx;
+
+/// Name of the update log's facts: it appears with the first `update`, so its absence is no
+/// problem.
+pub(super) const UPDATE_LOG: &str = "update_log";
+
+pub(super) fn version() -> VersionSection {
+    VersionSection {
+        ok: true,
+        error: None,
+        version: env!("CARGO_PKG_VERSION").to_owned(),
+        layout: LAYOUT_VERSION,
+        toolchain: format!("rustc {}", env!("CARGO_PKG_RUST_VERSION")),
+    }
+}
+
+fn exists(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
+}
+
+pub(super) fn paths(ctx: &Ctx) -> PathsSection {
+    let settings = &ctx.settings;
+    let programs = &ctx.programs;
+    let entries: [(&str, &Path); 13] = [
+        ("var_dir", &settings.var_dir),
+        ("db_path", &settings.db_path),
+        ("datasets_dir", &settings.datasets_dir),
+        ("dataset_current", &settings.dataset_current),
+        ("publication_journal", &settings.publication_journal),
+        ("install_transaction", &settings.install_transaction),
+        ("lock_file", &settings.lock_file),
+        ("log_dir", &settings.log_dir),
+        ("ops_log_file", &settings.ops_log_file),
+        ("update_log_file", &settings.update_log_file),
+        ("nft", &programs.nft),
+        ("sshd", &programs.sshd),
+        ("systemctl", &programs.systemctl),
+    ];
+    PathsSection {
+        ok: true,
+        error: None,
+        paths: entries
+            .iter()
+            .map(|(name, path)| PathEntry {
+                name: (*name).to_owned(),
+                path: path.display().to_string(),
+                exists: exists(path),
+            })
+            .collect(),
+    }
+}
+
+pub(super) fn lock(ctx: &Ctx) -> LockSection {
+    match lock_status(&ctx.settings) {
+        Ok(status) => LockSection {
+            ok: true,
+            error: None,
+            held: status.held,
+            owner: status.owner,
+        },
+        Err(error) => LockSection {
+            error: Some(error.to_string()),
+            ..LockSection::default()
+        },
+    }
+}
+
+pub(super) fn units(ctx: &Ctx) -> UnitsSection {
+    UnitsSection {
+        ok: true,
+        error: None,
+        units: systemd::unit_states(&ctx.programs, &UNITS),
+    }
+}
+
+pub(super) fn ssh(ctx: &Ctx) -> SshSection {
+    match sshd::effective_ports(&ctx.programs) {
+        Ok(ports) => SshSection {
+            ok: true,
+            error: None,
+            ports: ports.as_slice().to_vec(),
+        },
+        Err(error) => SshSection {
+            error: Some(error.to_string()),
+            ..SshSection::default()
+        },
+    }
+}
+
+fn file_facts(name: &str, path: &Path) -> FileFacts {
+    let meta = std::fs::metadata(path).ok();
+    FileFacts {
+        name: name.to_owned(),
+        path: path.display().to_string(),
+        exists: meta.is_some(),
+        size: meta.as_ref().map(std::fs::Metadata::len),
+        mtime: meta.and_then(|m| UtcSecond::from_unix(m.mtime()).ok()),
+    }
+}
+
+pub(super) fn log_pipeline(ctx: &Ctx) -> LogPipelineSection {
+    let s = &ctx.settings;
+    LogPipelineSection {
+        ok: true,
+        error: None,
+        files: vec![
+            file_facts("drop_log", &s.drop_log_file),
+            file_facts("access_log", &s.access_log_file),
+            file_facts("ops_log", &s.ops_log_file),
+            file_facts(UPDATE_LOG, &s.update_log_file),
+        ],
+        syslog_ng_config: file_facts("syslog_ng_config", &s.syslog_ng_config),
+    }
+}
+
+pub(super) fn operations(ctx: &Ctx) -> OperationsSection {
+    match oplog::read_tail(&ctx.settings, 20) {
+        Ok(events) => OperationsSection {
+            ok: true,
+            error: None,
+            events,
+        },
+        Err(error) => OperationsSection {
+            error: Some(error.to_string()),
+            ..OperationsSection::default()
+        },
+    }
+}

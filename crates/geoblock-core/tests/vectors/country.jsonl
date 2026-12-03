@@ -1,0 +1,66 @@
+{"input": "KR", "ok": true, "value": "KR"}
+{"input": "kr", "ok": true, "value": "KR"}
+{"input": " kr\n", "ok": true, "value": "KR"}
+{"input": "Us", "ok": true, "value": "US"}
+{"input": "", "ok": false}
+{"input": "K", "ok": false}
+{"input": "KOR", "ok": false}
+{"input": "K1", "ok": false}
+{"input": "K R", "ok": false}
+{"input": "\u200bKR", "ok": false}
+{"input": "\tkr\t", "ok": true, "value": "KR"}
+{"input": "\nkr\n", "ok": true, "value": "KR"}
+{"input": "\u000bkr\u000b", "ok": true, "value": "KR"}
+{"input": "\fkr\f", "ok": true, "value": "KR"}
+{"input": "\rkr\r", "ok": true, "value": "KR"}
+{"input": "\u001ckr\u001c", "ok": true, "value": "KR"}
+{"input": "\u001dkr\u001d", "ok": true, "value": "KR"}
+{"input": "\u001ekr\u001e", "ok": true, "value": "KR"}
+{"input": "\u001fkr\u001f", "ok": true, "value": "KR"}
+{"input": " kr ", "ok": true, "value": "KR"}
+{"input": "\u0085kr\u0085", "ok": true, "value": "KR"}
+{"input": "\u00a0kr\u00a0", "ok": true, "value": "KR"}
+{"input": "\u1680kr\u1680", "ok": true, "value": "KR"}
+{"input": "\u2000kr\u2000", "ok": true, "value": "KR"}
+{"input": "\u2001kr\u2001", "ok": true, "value": "KR"}
+{"input": "\u2002kr\u2002", "ok": true, "value": "KR"}
+{"input": "\u2003kr\u2003", "ok": true, "value": "KR"}
+{"input": "\u2004kr\u2004", "ok": true, "value": "KR"}
+{"input": "\u2005kr\u2005", "ok": true, "value": "KR"}
+{"input": "\u2006kr\u2006", "ok": true, "value": "KR"}
+{"input": "\u2007kr\u2007", "ok": true, "value": "KR"}
+{"input": "\u2008kr\u2008", "ok": true, "value": "KR"}
+{"input": "\u2009kr\u2009", "ok": true, "value": "KR"}
+{"input": "\u200akr\u200a", "ok": true, "value": "KR"}
+{"input": "\u2028kr\u2028", "ok": true, "value": "KR"}
+{"input": "\u2029kr\u2029", "ok": true, "value": "KR"}
+{"input": "\u202fkr\u202f", "ok": true, "value": "KR"}
+{"input": "\u205fkr\u205f", "ok": true, "value": "KR"}
+{"input": "\u3000kr\u3000", "ok": true, "value": "KR"}
+{"input": "\u200b\tkr", "ok": false}
+{"input": "\u200b\nkr", "ok": false}
+{"input": "\u200b\u000bkr", "ok": false}
+{"input": "\u00df", "ok": true, "value": "SS"}
+{"input": "\u0131", "ok": false}
+{"input": "\u017f", "ok": false}
+{"input": "\ufb00", "ok": true, "value": "FF"}
+{"input": "\ufb01", "ok": true, "value": "FI"}
+{"input": "\ufb02", "ok": true, "value": "FL"}
+{"input": "\ufb05", "ok": true, "value": "ST"}
+{"input": "\ufb06", "ok": true, "value": "ST"}
+{"input": "k\u00df", "ok": false}
+{"input": "k\u0131", "ok": true, "value": "KI"}
+{"input": "k\u017f", "ok": true, "value": "KS"}
+{"input": "k\ufb00", "ok": false}
+{"input": "k\ufb01", "ok": false}
+{"input": "k\ufb02", "ok": false}
+{"input": "k\ufb05", "ok": false}
+{"input": "k\ufb06", "ok": false}
+{"input": "\u00dfr", "ok": false}
+{"input": "\u0131r", "ok": true, "value": "IR"}
+{"input": "\u017fr", "ok": true, "value": "SR"}
+{"input": "\ufb00r", "ok": false}
+{"input": "\ufb01r", "ok": false}
+{"input": "\ufb02r", "ok": false}
+{"input": "\ufb05r", "ok": false}
+{"input": "\ufb06r", "ok": false}
