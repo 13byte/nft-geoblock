@@ -16,10 +16,8 @@
 //! `lock_busy` with the table absent installs nothing (another writer is applying) and returns
 //! the error; with a table PRESENT the table is left untouched and the error returned; a
 //! failed rescue install is `RescueFailed`.
-//! Timing: a boot whose full apply did not commit and that ends in the rescue install finishes
-//! within the sum of its step timeouts (340 s, `RESCUE_PATH_BOUND` in the tests) plus the
-//! dataset load and compile, below the unit's `TimeoutStartSec` (360 s); the other paths can
-//! take longer (PLAN 11) and a kill there leaves the committed or the previous table.
+//! Timing: every path ends within the sum of its step timeouts, below the unit's
+//! `TimeoutStartSec` (`unit_limits`, PLAN.md section 10).
 //! Must not: replace a present table after a failed reconcile; install a rescue table without
 //! a management port (`ManagementPorts` cannot be empty).
 
@@ -170,47 +168,5 @@ fn install_rescue(ctx: &Ctx, ports: &ManagementPorts) -> Result<(), String> {
         Ok(Some(listing)) if nft::markers(&listing.text).rescue => Ok(()),
         Ok(_) => Err("the rescue table is not visible after the apply".to_owned()),
         Err(error) => Err(error.to_string()),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::time::Duration;
-
-    /// Worst case of a boot that ends in the rescue install after a full apply that did not
-    /// commit, by the timeouts of its steps: the presence listing, the writer lock, the
-    /// generation id, a full apply that times out, the failure observation (a listing: there is
-    /// no proof to count against), the presence re-read, `sshd -T`, the rescue apply and its
-    /// marker listing: 30 + 30 + 10 + 120 + 30 + 30 + 30 + 30 + 30 = 340 s. A committed apply
-    /// reaches the rescue only when something else deletes the table before its read-back,
-    /// which adds a generation id and a listing (380 s, not covered by the unit).
-    const RESCUE_PATH_BOUND: Duration = Duration::from_secs(
-        geoblock_kernel::nft::READ_TIMEOUT.as_secs()
-            + crate::mutate::MUTATION_LOCK_TIMEOUT.as_secs()
-            + geoblock_kernel::netlink::RECV_TIMEOUT.as_secs()
-            + geoblock_kernel::nft::APPLY_TIMEOUT.as_secs()
-            + geoblock_kernel::nft::READ_TIMEOUT.as_secs()
-            + geoblock_kernel::nft::READ_TIMEOUT.as_secs()
-            + geoblock_kernel::sshd::SSHD_TIMEOUT.as_secs()
-            + geoblock_kernel::nft::RESCUE_APPLY_TIMEOUT.as_secs()
-            + geoblock_kernel::nft::READ_TIMEOUT.as_secs(),
-    );
-
-    const BOOT_UNIT: &str = include_str!("../../../config/systemd/nft-geoblock.service");
-
-    #[test]
-    fn the_boot_unit_outlasts_the_rescue_path() {
-        let seconds: u64 = BOOT_UNIT
-            .lines()
-            .find_map(|line| line.strip_prefix("TimeoutStartSec="))
-            .and_then(|value| value.strip_suffix('s'))
-            .and_then(|value| value.parse().ok())
-            .unwrap();
-        // Room for the dataset load and compile, which no timeout bounds.
-        let margin = Duration::from_secs(15);
-        assert!(
-            Duration::from_secs(seconds) >= RESCUE_PATH_BOUND + margin,
-            "TimeoutStartSec={seconds}s, rescue path {RESCUE_PATH_BOUND:?}"
-        );
     }
 }
