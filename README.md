@@ -30,7 +30,8 @@ mode. The repository is written to be operated and maintained by agents:
 - OpenSSH `sshd` (the SSH ports are read from `sshd -T`).
 - syslog-ng (configuration version 4.2 or later) and logrotate, for the packet logs.
 - Rust 1.100.1 to build (`rust-toolchain.toml`).
-- Memory: applying the full DB-IP dataset peaks near 620 MB inside `nft`.
+- Memory: applying the full DB-IP dataset takes about 1 GB at its peak (the tool and `nft`
+  together, kernel memory included); the units allow 2 GB (`MemoryMax=`).
 
 ## Build
 
@@ -105,7 +106,7 @@ Everything has a default; the units set `GEOBLOCK_VAR_DIR` and `GEOBLOCK_LOG_DIR
 | `GEOBLOCK_RECONCILE_DEEP_INTERVAL` | `86400` | seconds between full element comparisons |
 | `GEOBLOCK_RECONCILE_LOCK_TIMEOUT`, `GEOBLOCK_UPDATE_LOCK_TIMEOUT` | `30`, `300` | seconds to wait for the writer lock |
 | `GEOBLOCK_KR_MIN_IPV4_THRESHOLD`, `GEOBLOCK_KR_MAX_IPV4_ADDRESSES` | `1000`, `268435456` | a new dataset is refused when `KR` has fewer IPv4 ranges or covers more IPv4 addresses than this |
-| `GEOBLOCK_NFT`, `GEOBLOCK_SSHD`, `GEOBLOCK_SYSTEMCTL`, `GEOBLOCK_IP` | `/usr/sbin/nft`, `/usr/sbin/sshd`, `/usr/bin/systemctl`, `/usr/sbin/ip` | program paths |
+| `GEOBLOCK_NFT`, `GEOBLOCK_SSHD`, `GEOBLOCK_SYSTEMCTL` | `/usr/sbin/nft`, `/usr/sbin/sshd`, `/usr/bin/systemctl` | program paths |
 
 Individual paths (`GEOBLOCK_DB_PATH`, `GEOBLOCK_DATASETS_DIR`, `GEOBLOCK_LOCK_DIR`,
 `GEOBLOCK_OPS_LOG_FILE`, `GEOBLOCK_UPDATE_LOG_FILE`, ...) can be set too; the full list is in
