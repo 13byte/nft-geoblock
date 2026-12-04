@@ -26,7 +26,10 @@
 #     network namespace that ends with the unit; BindPaths= that put the private state at
 #     /var/lib/nft-geoblock and /var/log/nft-geoblock and the binary at
 #     /usr/local/nft-geoblock/current/bin inside the unit's mount namespace, so the unit file's
-#     paths are used as written and an installation on this host is neither read nor written.
+#     paths are used as written and an installation on this host is neither read nor written;
+#     GEOBLOCK_CONFIG naming the configuration file of the private state (the built-in
+#     defaults, written as a file), so this host's /etc/nft-geoblock/config.toml is not read
+#     and the configuration file is read under the sandbox.
 #     The command is started through a guard (`sh -c`) that exits 6 unless its network
 #     namespace differs from the host's.
 #   Expectations: boot-restore and reconcile exit 0 with "ok":true (a full apply of the table
@@ -90,6 +93,7 @@ prepare_state() {
     mkdir -p "${state}"
     mkdir -m 0700 "${state}/var"
     mkdir -m 0750 "${state}/log"
+    install -m 0644 config/config.toml "${state}/var/config.toml"
     sha="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["sha256"])' \
         "${bundle}/country-ranges.json")"
     local -a state_env=(env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin GEOBLOCK_VAR_DIR="${state}/var"
@@ -126,7 +130,8 @@ run_unit() {
     done < <(awk '/^\[/ {section = $0} section == "[Service]" && /^[A-Za-z]+=/ {print}' "${file}")
     props+=(-p "BindPaths=${state}/var:/var/lib/nft-geoblock ${state}/log:/var/log/nft-geoblock"
         -p "BindReadOnlyPaths=${work}/bin:/usr/local/nft-geoblock/current/bin"
-        -p ReadWritePaths=/var/log/nft-geoblock)
+        -p ReadWritePaths=/var/log/nft-geoblock
+        -p Environment=GEOBLOCK_CONFIG=/var/lib/nft-geoblock/config.toml)
     local status=0
     if [[ "${mode}" == online ]]; then
         label="${unit} (online)"

@@ -106,6 +106,8 @@ pub struct ReconcileOptions {
     pub deep: bool,
     /// Skip every tier and replace the table.
     pub force_full: bool,
+    /// Apply even when the SSH pre-check finds a live session the table would lock out.
+    pub allow_lockout: bool,
 }
 
 /// How much a `Problem` matters; doctor is unhealthy with any `Error`.

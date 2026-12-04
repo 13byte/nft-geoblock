@@ -1,6 +1,6 @@
 //! Contract: the oracle's `desired_policy_hash`, byte for byte, of an already computed policy
 //! shape.
-//! Inputs: the `PolicyShape` and the DATASET sha256 (the oracle's `DatasetCatalog.sha256` is
+//! Inputs: the `PolicyShape` (its protected countries are `always_allow`) and the DATASET sha256 (the oracle's `DatasetCatalog.sha256` is
 //! the dataset hash, not `CatalogCounts::sha256`, which is the catalog identity).
 //! Outputs: `Sha256Hex` of the canonical JSON of
 //! `{"always_allow", "cloudflare4", "cloudflare6", "dataset", "default" ("ACCEPT"|"DROP"),
@@ -10,7 +10,7 @@
 use serde_json::{Map, Value};
 
 use crate::canon::{Sha256Hex, canonical_json, sha256_hex};
-use crate::country::{CountryCode, PROTECTED_COUNTRIES};
+use crate::country::CountryCode;
 use crate::policy::shape::PolicyShape;
 use crate::statics::{
     CLOUDFLARE_NETWORKS_V4, CLOUDFLARE_NETWORKS_V6, PRIVATE_NETWORKS_V4, PRIVATE_NETWORKS_V6,
@@ -28,7 +28,7 @@ fn codes(items: &[CountryCode]) -> Value {
 #[must_use]
 pub fn shape_hash(shape: &PolicyShape, dataset_sha256: &Sha256Hex) -> Sha256Hex {
     let object = Map::from_iter([
-        ("always_allow".to_owned(), codes(&PROTECTED_COUNTRIES)),
+        ("always_allow".to_owned(), codes(shape.protected.as_slice())),
         ("cloudflare4".to_owned(), texts(CLOUDFLARE_NETWORKS_V4)),
         ("cloudflare6".to_owned(), texts(CLOUDFLARE_NETWORKS_V6)),
         ("dataset".to_owned(), dataset_sha256.as_str().into()),

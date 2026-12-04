@@ -1,0 +1,7 @@
+config file: /etc/nft-geoblock/config.toml
+KEY                                   VALUE                    SOURCE   VARIABLE
+protected_countries                   ["KR","US"]              file     GEOBLOCK_PROTECTED_COUNTRIES
+dataset.sanity.KR.min_ipv4_ranges     1000                     default  GEOBLOCK_KR_MIN_IPV4_THRESHOLD
+dataset.sanity.US.max_ipv4_addresses  null                     default  GEOBLOCK_US_MAX_IPV4_ADDRESSES
+reconcile.lock_timeout                "inf"                    file     GEOBLOCK_RECONCILE_LOCK_TIMEOUT
+paths.var_dir                         "/var/lib/nft-geoblock"  env      GEOBLOCK_VAR_DIR

@@ -1,8 +1,8 @@
 //! Contract: library root of the `nft-geoblock` binary: `run` parses the arguments, executes one
 //! command through `geoblock-ops`, prints its result and returns the documented exit code.
 //! Inputs: the arguments after the program name, the process environment (only `GEOBLOCK_*`
-//! variables are used, only through `Ctx::from_map`, and only by commands that need settings:
-//! see `cmd::execute`).
+//! variables are used, only through `Ctx::load`, which also reads the configuration file they
+//! locate, and only by commands that need settings: see `cmd::execute`).
 //! Outputs: stdout (one envelope line in JSON mode, text otherwise, one line per record for
 //! `logs`), stderr (`error[<code>]: <message>` in text mode; the skipped-line count of `logs`),
 //! the exit code.

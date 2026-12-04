@@ -13,7 +13,7 @@ use std::time::Instant;
 use geoblock_core::canon::sha256_hex;
 use geoblock_core::compile::plan::{compile, compile_policy};
 use geoblock_core::compile::render::{render_full, render_policy};
-use geoblock_core::country::{CountryCode, KR};
+use geoblock_core::country::{CountryCode, KR, ProtectedCountries};
 use geoblock_core::dataset::{CountryRanges, DatasetRanges};
 use geoblock_core::net::{Range4, Range6};
 use geoblock_core::rate::AcceptLogRate;
@@ -63,7 +63,12 @@ fn bench_compile_and_render_1_4m() {
     let dataset = synthetic();
     let rules = BTreeMap::new();
     let started = Instant::now();
-    let plan = compile(&dataset, &rules, AcceptLogRate::DEFAULT);
+    let plan = compile(
+        &dataset,
+        &rules,
+        &ProtectedCountries::default(),
+        AcceptLogRate::DEFAULT,
+    );
     let compiled = started.elapsed();
     assert!(plan.is_ok());
     let Ok(plan) = plan else { return };
@@ -84,6 +89,7 @@ fn bench_compile_and_render_1_4m() {
         &dataset.sha256,
         &dataset.catalog(),
         &rules,
+        &ProtectedCountries::default(),
         AcceptLogRate::DEFAULT,
     )
     .and_then(|p| render_policy(&p));

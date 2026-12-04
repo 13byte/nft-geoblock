@@ -5,7 +5,7 @@
 use std::ffi::OsString;
 
 use geoblock_core::action::{Action, RuleKind, Verdict};
-use geoblock_core::country::{BlockableCountry, CountryCode};
+use geoblock_core::country::CountryCode;
 use geoblock_core::duration::DurationSpec;
 use geoblock_core::error::Code as CoreCode;
 use geoblock_ops::{Code as OpsCode, PolicyRequest, RenderKind};
@@ -38,6 +38,13 @@ fn code(line: &str) -> (Code, bool, &'static str) {
     }
 }
 
+fn policy(request: PolicyRequest) -> Command {
+    Command::Policy {
+        request,
+        allow_lockout: false,
+    }
+}
+
 fn cc(text: &str) -> CountryCode {
     CountryCode::from_canonical(text).unwrap()
 }
@@ -66,7 +73,7 @@ fn every_command_parses_with_its_minimal_arguments() {
         ),
         (
             "allow us",
-            Command::Policy(PolicyRequest::Allow {
+            policy(PolicyRequest::Allow {
                 country: cc("US"),
                 duration: None,
                 reason: String::new(),
@@ -74,7 +81,7 @@ fn every_command_parses_with_its_minimal_arguments() {
         ),
         (
             "allow --duration 2h US --reason travel",
-            Command::Policy(PolicyRequest::Allow {
+            policy(PolicyRequest::Allow {
                 country: cc("US"),
                 duration: Some(DurationSpec { seconds: 7200 }),
                 reason: "travel".into(),
@@ -82,27 +89,27 @@ fn every_command_parses_with_its_minimal_arguments() {
         ),
         (
             "block CN --duration=1w",
-            Command::Policy(PolicyRequest::Block {
-                country: BlockableCountry::new(cc("CN")).unwrap(),
+            policy(PolicyRequest::Block {
+                country: cc("CN"),
                 duration: Some(DurationSpec { seconds: 604_800 }),
                 reason: String::new(),
             }),
         ),
         (
             "remove DE --keep-overrides",
-            Command::Policy(PolicyRequest::Remove {
+            policy(PolicyRequest::Remove {
                 country: cc("DE"),
                 keep_overrides: true,
             }),
         ),
-        ("allow-all", Command::Policy(PolicyRequest::AllowAll)),
+        ("allow-all", policy(PolicyRequest::AllowAll)),
         (
             "block-all",
-            Command::Policy(PolicyRequest::BlockAll { except: vec![] }),
+            policy(PolicyRequest::BlockAll { except: vec![] }),
         ),
         (
             "block-all --except us --except DE",
-            Command::Policy(PolicyRequest::BlockAll {
+            policy(PolicyRequest::BlockAll {
                 except: vec![cc("US"), cc("DE")],
             }),
         ),
@@ -133,13 +140,53 @@ fn every_command_parses_with_its_minimal_arguments() {
             Command::Reconcile {
                 deep: true,
                 force_full: true,
+                allow_lockout: false,
+            },
+        ),
+        (
+            "reconcile --allow-lockout",
+            Command::Reconcile {
+                deep: false,
+                force_full: false,
+                allow_lockout: true,
             },
         ),
         (
             "update --no-apply --url http://192.0.2.1/x.mmdb.gz",
             Command::Update {
                 apply: false,
+                allow_lockout: false,
                 url: Some("http://192.0.2.1/x.mmdb.gz".into()),
+            },
+        ),
+        (
+            "update --allow-lockout",
+            Command::Update {
+                apply: true,
+                allow_lockout: true,
+                url: None,
+            },
+        ),
+        ("config", Command::Config),
+        (
+            "block-all --except us --allow-lockout",
+            Command::Policy {
+                request: PolicyRequest::BlockAll {
+                    except: vec![cc("US")],
+                },
+                allow_lockout: true,
+            },
+        ),
+        (
+            // Whether a country is protected is the configuration's to say, not the parser's.
+            "block KR --allow-lockout",
+            Command::Policy {
+                request: PolicyRequest::Block {
+                    country: cc("KR"),
+                    duration: None,
+                    reason: String::new(),
+                },
+                allow_lockout: true,
             },
         ),
         ("logs", Command::Logs(LogsOptions::default())),
@@ -326,14 +373,6 @@ fn usage_errors_have_stable_codes() {
         ("list --kind other", Code::Usage(UsageCode::InvalidValue)),
         // Validation through the geoblock-core types, before any state is touched.
         (
-            "block KR",
-            Code::Ops(OpsCode::Core(CoreCode::ProtectedCountry)),
-        ),
-        (
-            "block kr --duration 1h",
-            Code::Ops(OpsCode::Core(CoreCode::ProtectedCountry)),
-        ),
-        (
             "allow ZZZ",
             Code::Ops(OpsCode::Core(CoreCode::InvalidCountryCode)),
         ),
@@ -377,9 +416,9 @@ fn failures_know_json_mode_and_the_command() {
         (Code::Usage(UsageCode::MissingArgument), true, "allow")
     );
     assert_eq!(
-        code("block KR"),
+        code("block ZZZ"),
         (
-            Code::Ops(OpsCode::Core(CoreCode::ProtectedCountry)),
+            Code::Ops(OpsCode::Core(CoreCode::InvalidCountryCode)),
             false,
             "block"
         )

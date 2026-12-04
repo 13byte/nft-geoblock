@@ -21,6 +21,7 @@ use geoblock_core::compile::plan::{compile, compile_policy};
 use geoblock_core::compile::render::{
     ManagementPorts, render_delete, render_full, render_policy, render_rescue,
 };
+use geoblock_core::country::ProtectedCountries;
 use geoblock_core::dataset::DatasetRanges;
 use geoblock_core::rate::AcceptLogRate;
 use geoblock_core::script::{NftScript, ScriptKind};
@@ -74,7 +75,12 @@ fn ok(script: Result<NftScript, geoblock_core::error::CoreError>, name: &str) ->
 
 fn full(overlap: bool, accept: bool, name: &str) -> NftScript {
     let rule_map = if accept { accept_rules() } else { drop_rules() };
-    let plan = compile(&fixture(overlap), &rule_map, AcceptLogRate::DEFAULT);
+    let plan = compile(
+        &fixture(overlap),
+        &rule_map,
+        &ProtectedCountries::default(),
+        AcceptLogRate::DEFAULT,
+    );
     let plan = plan.unwrap_or_else(|e| panic!("{name}: {e}"));
     assert_eq!(plan.overlap_free(), !overlap, "{name}");
     ok(render_full(&plan), name)
@@ -86,6 +92,7 @@ fn goldens() -> Vec<(&'static str, NftScript)> {
         &data.sha256,
         &data.catalog(),
         &accept_rules(),
+        &ProtectedCountries::default(),
         AcceptLogRate::DEFAULT,
     );
     let policy = policy.unwrap_or_else(|e| panic!("policy: {e}"));

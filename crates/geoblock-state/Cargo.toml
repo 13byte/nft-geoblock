@@ -17,6 +17,7 @@ serde_json = { workspace = true, features = ["float_roundtrip", "raw_value"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
 jiff = { version = "1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 rustix = { version = "1.1", default-features = false, features = ["std", "fs", "process", "time"] }
+toml = { version = "0.9", default-features = false, features = ["std", "parse", "serde"] }
 
 [dev-dependencies]
 proptest.workspace = true

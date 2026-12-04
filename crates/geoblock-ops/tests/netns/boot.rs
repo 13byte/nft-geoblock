@@ -3,7 +3,9 @@
 //! the rescue table and succeeds degraded; a busy writer lock installs nothing. Table present:
 //! a failure leaves it untouched and returns the error. A working state replaces the rescue
 //! table with the policy. Unknown sshd ports install nothing and fail the boot. A failure after
-//! the full apply committed keeps the committed table.
+//! the full apply committed keeps the committed table. A first apply that would lock out a
+//! live SSH session installs nothing at all (neither the policy nor the rescue table); once a
+//! table was applied, a boot never looks at sessions.
 
 use std::process::{Child, Command};
 
@@ -15,8 +17,11 @@ use geoblock_state::error::Code as StateCode;
 use geoblock_state::runtime::{FIREWALL_DETAIL, FIREWALL_STATUS};
 use geoblock_state::{Store, clock};
 
+use geoblock_kernel::sessions::SshSession;
+use geoblock_kernel::sessions::fixture::write_live;
+
 use crate::reconcile::DATASET_A;
-use crate::support::{Env, at, enabled, listen, reachable, sh};
+use crate::support::{Env, HOST4, at, enabled, listen, reachable, sh};
 
 fn boot(env: &Env) -> Result<BootReport, OpsError> {
     boot_with(env, &env.ctx)
@@ -208,4 +213,65 @@ fn rescue_when_absent_and_untouched_when_present() {
     assert_eq!(foreign_view(ctx, false).unwrap(), foreign);
     eprintln!("ok: rescue paths, busy writer, untouched present table, restore over rescue");
     let _ = std::fs::remove_dir_all(&env.dir);
+}
+
+#[test]
+#[ignore = "kernel-changing: run through tests/netns/ops/run.sh"]
+fn a_first_boot_is_not_forced_past_a_live_session() {
+    if !enabled() {
+        return;
+    }
+    let env = Env::new("boot-guard");
+    let ctx = &env.ctx;
+    listen();
+    let foreign = foreign_view(ctx, false).unwrap();
+    env.publish(&DATASET_A, "a", at(clock::now().unix()));
+    assert!(owned(ctx).is_none());
+
+    // Nothing was ever applied here, and an operator is logged in from a US source: the
+    // default policy (KR only) would shut the next login out.
+    let session = SshSession {
+        client: "198.18.32.5".parse().unwrap(),
+        client_port: 50_000,
+        server: HOST4.parse().unwrap(),
+        server_port: 22,
+    };
+    write_live(&ctx.settings.proc_dir, &[session]).unwrap();
+    let error = boot(&env).unwrap_err();
+    assert_eq!(error.code(), Code::SshLockout, "{error}");
+    assert!(
+        owned(ctx).is_none(),
+        "neither the policy nor the rescue table is installed"
+    );
+    assert!(reachable("198.18.32.10") && reachable("198.19.1.1"));
+    let store = Store::open(&ctx.settings).unwrap();
+    assert_eq!(
+        store.runtime_get(FIREWALL_STATUS).unwrap(),
+        Some(serde_json::json!("unattached"))
+    );
+    drop(store);
+    assert_eq!(foreign_view(ctx, false).unwrap(), foreign);
+
+    // Without the session the same boot applies the policy.
+    std::fs::remove_dir_all(&ctx.settings.proc_dir).unwrap();
+    let report = boot(&env).unwrap();
+    assert_eq!(
+        (report.mode, report.degraded),
+        (ApplyMode::Full, false),
+        "{report:#?}"
+    );
+    assert!(reachable("198.18.16.10") && !reachable("198.18.32.10"));
+
+    // Once a table was applied on this host, a boot restores it whoever is logged in (after
+    // a reboot no table exists, and leaving the host open is not an option).
+    write_live(&ctx.settings.proc_dir, &[session]).unwrap();
+    drop_table();
+    let report = boot(&env).unwrap();
+    assert_eq!(
+        (report.mode, report.degraded),
+        (ApplyMode::Full, false),
+        "{report:#?}"
+    );
+    assert!(!reachable("198.18.32.10"));
+    assert_eq!(foreign_view(ctx, false).unwrap(), foreign);
 }

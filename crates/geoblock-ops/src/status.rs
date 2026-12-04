@@ -85,7 +85,7 @@ pub(crate) fn dataset_status(desired: &Result<Desired, OpsError>, now: UtcSecond
 /// Read-only status (see the module contract).
 pub fn status(ctx: &Ctx, now: UtcSecond) -> Result<StatusReport, OpsError> {
     let store = Store::open_read_only(&ctx.settings)?;
-    let view = policy_view(&store, now)?;
+    let view = policy_view(&store, &ctx.settings.protected, now)?;
     let desired = desired(&ctx.settings, &store, now);
     let proof = record::read_proof(&store);
     let expected = desired.as_ref().ok().map(Desired::expected);

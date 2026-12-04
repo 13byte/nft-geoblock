@@ -1,5 +1,6 @@
-//! Contract: doctor sections about the host around the firewall: version, paths, writer lock,
-//! units, sshd ports, log pipeline and recent operations.
+//! Contract: doctor sections about the host around the firewall: version, configuration,
+//! paths, writer lock, units, sshd ports and live SSH sessions, log pipeline and recent
+//! operations.
 //! Inputs: `Ctx` (settings, programs). Outputs: section values.
 //! Invariants: read-only probes; each failure lands in the section's `error`.
 //! Must not: change files, units or the kernel.
@@ -14,10 +15,12 @@ use geoblock_state::{lock_status, oplog};
 
 use super::UNITS;
 use super::sections::{
-    FileFacts, LockSection, LogPipelineSection, OperationsSection, PathEntry, PathsSection,
-    SshSection, UnitsSection, VersionSection,
+    ConfigSection, FileFacts, LockSection, LogPipelineSection, OperationsSection, PathEntry,
+    PathsSection, SshSection, UnitsSection, VersionSection,
 };
 use crate::ctx::Ctx;
+use crate::desired::Desired;
+use crate::sshguard::SshGuard;
 
 /// Name of the update log's facts: it appears with the first `update`, so its absence is no
 /// problem.
@@ -92,15 +95,35 @@ pub(super) fn units(ctx: &Ctx) -> UnitsSection {
     }
 }
 
-pub(super) fn ssh(ctx: &Ctx) -> SshSection {
+pub(super) fn config(ctx: &Ctx) -> ConfigSection {
+    ConfigSection {
+        ok: true,
+        error: None,
+        file: ctx
+            .origin
+            .file
+            .as_ref()
+            .filter(|_| ctx.origin.file_present)
+            .map(|path| path.display().to_string()),
+        protected_countries: ctx.settings.protected.as_slice().to_vec(),
+    }
+}
+
+pub(super) fn ssh(ctx: &Ctx, desired: Option<&Desired>) -> SshSection {
+    // Best effort: without a policy or a readable dataset there is no verdict to show.
+    let sessions = desired
+        .and_then(|desired| Some(SshGuard::observe(ctx).ok()?.verdicts(&desired.shape)))
+        .unwrap_or_default();
     match sshd::effective_ports(&ctx.programs) {
         Ok(ports) => SshSection {
             ok: true,
             error: None,
             ports: ports.as_slice().to_vec(),
+            sessions,
         },
         Err(error) => SshSection {
             error: Some(error.to_string()),
+            sessions,
             ..SshSection::default()
         },
     }

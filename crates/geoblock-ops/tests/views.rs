@@ -56,6 +56,10 @@ fn state(label: &str, nft: &Path) -> (Dir, Ctx) {
             var.join("logs").display().to_string(),
         ),
         ("GEOBLOCK_KR_MIN_IPV4_THRESHOLD".to_owned(), "1".to_owned()),
+        (
+            "GEOBLOCK_PROC_DIR".to_owned(),
+            var.join("proc").display().to_string(),
+        ),
         ("GEOBLOCK_NFT".to_owned(), nft.display().to_string()),
         ("GEOBLOCK_SSHD".to_owned(), "/bin/false".to_owned()),
     ]);
@@ -96,9 +100,15 @@ fn state(label: &str, nft: &Path) -> (Dir, Ctx) {
         .apply(
             &[
                 Mutation::SetAllow(code("DE")),
-                Mutation::SetBlock(BlockableCountry::new(code("US")).unwrap()),
-                Mutation::SetBlock(BlockableCountry::new(code("JP")).unwrap()),
-                Mutation::SetBlock(BlockableCountry::new(code("FR")).unwrap()),
+                Mutation::SetBlock(
+                    BlockableCountry::new(code("US"), &ctx.settings.protected).unwrap(),
+                ),
+                Mutation::SetBlock(
+                    BlockableCountry::new(code("JP"), &ctx.settings.protected).unwrap(),
+                ),
+                Mutation::SetBlock(
+                    BlockableCountry::new(code("FR"), &ctx.settings.protected).unwrap(),
+                ),
             ],
             now(),
             None,

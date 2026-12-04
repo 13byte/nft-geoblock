@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use geoblock_core::action::Verdict;
 use geoblock_core::canon::Sha256Hex;
 use geoblock_core::compile::plan::MapName;
+use geoblock_core::country::CountryCode;
 use geoblock_core::time::UtcSecond;
 use geoblock_kernel::nft::{InputHook, Markers};
 use geoblock_kernel::systemd::UnitState;
@@ -16,6 +17,8 @@ use geoblock_kernel::verify::KernelState;
 use geoblock_state::LockOwner;
 use geoblock_state::oplog::OpEvent;
 use serde::Serialize;
+
+use crate::sshguard::SessionVerdict;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct VersionSection {
@@ -168,6 +171,19 @@ pub struct SshSection {
     pub ok: bool,
     pub error: Option<String>,
     pub ports: Vec<u16>,
+    /// The sources of the live SSH sessions of this host, each with the verdict the desired
+    /// policy gives a new connection from it (empty when the policy cannot be computed).
+    pub sessions: Vec<SessionVerdict>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct ConfigSection {
+    pub ok: bool,
+    pub error: Option<String>,
+    /// The configuration file that was read; `None` when there is none (built-in defaults
+    /// and the environment only).
+    pub file: Option<String>,
+    pub protected_countries: Vec<CountryCode>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]

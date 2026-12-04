@@ -1,3 +1,7 @@
+config.error: -
+config.file: /etc/nft-geoblock/config.toml
+config.ok: true
+config.protected_countries: KR
 database.countries: 3
 database.error: -
 database.integrity: ok
@@ -94,9 +98,18 @@ policy.overrides_active: 0
 problems.0.code: kernel_drift
 problems.0.message: the owned table differs from the recorded fingerprint
 problems.0.severity: error
+problems.1.code: ssh_session_blocked
+problems.1.message: a live SSH session comes from 203.0.113.5 (US); the policy drops new connections from there
+problems.1.severity: warning
 ssh.error: -
 ssh.ok: true
 ssh.ports: 22
+ssh.sessions.0.address: 192.0.2.57
+ssh.sessions.0.country: KR
+ssh.sessions.0.verdict: accept
+ssh.sessions.1.address: 203.0.113.5
+ssh.sessions.1.country: US
+ssh.sessions.1.verdict: drop
 units.error: -
 units.ok: true
 units.units: -

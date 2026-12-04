@@ -1,5 +1,6 @@
 //! Contract: every state path and knob of the tool, resolved once from `GEOBLOCK_*` variables
-//! (program paths are resolved by `geoblock-kernel` from the same map).
+//! (program paths are resolved by `geoblock-kernel` from the same map). The configuration file
+//! is not read here: `config` lowers it into the same variables, below the environment's.
 //! Inputs: a map of variable names to values (`from_map`, pure).
 //! Outputs: `Settings` with public fields; defaults and derivations follow the oracle's
 //! `settings.py`, `locking.py`, `policy.py` and `main.py` exactly (a derived default follows the
@@ -7,8 +8,14 @@
 //! is this tool's own: every log lives in one directory, `GEOBLOCK_LOG_DIR`; no `GEOIP_*`
 //! variable of the oracle is read.
 //! Invariants: numbers are Rust `f64`/`i64`/`u64` text after trimming whitespace (`inf` and
-//! `nan` included); an unusable lock timeout, threshold or ceiling is `InvalidSetting`, an
-//! unusable deep interval or accept-log rate falls back to its default. Without
+//! `nan` included); an unusable lock timeout, threshold, ceiling or protected-country list is
+//! `InvalidSetting`, an unusable deep interval or accept-log rate falls back to its default.
+//! `GEOBLOCK_PROTECTED_COUNTRIES` is a comma-separated list of country codes (two upper-case
+//! letters each, at least one, none twice; default `KR`). The dataset sanity limits are per
+//! protected country (`GEOBLOCK_<CC>_MIN_IPV4_THRESHOLD`, `GEOBLOCK_<CC>_MAX_IPV4_ADDRESSES`);
+//! only `KR` has built-in limits (the oracle's 1000 ranges, and 2^28 addresses), any other
+//! country has none until they are set; a limit variable of a country that is not protected
+//! is ignored. Without
 //! `GEOBLOCK_LOG_DIR` the log directory is `/var/log/nft-geoblock` only when the state
 //! directory is the default one, else `<state dir>/logs`: pointing only the state directory
 //! elsewhere (a test, a harness) can never write under the host's `/var/log`.
@@ -18,6 +25,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use geoblock_core::country::{CountryCode, KR, ProtectedCountries};
 use geoblock_core::rate::AcceptLogRate;
 
 use crate::error::StateError;
@@ -36,9 +44,52 @@ pub const LOCK_FILE_NAME: &str = "maintenance.lock";
 /// Default of `GEOBLOCK_RECONCILE_DEEP_INTERVAL`, seconds (the oracle used 600; a full element dump
 /// costs about 18 s of kernel time here, see PLAN.md section 2.5).
 pub const DEFAULT_DEEP_INTERVAL_SECONDS: f64 = 86_400.0;
+/// Default of `GEOBLOCK_KR_MIN_IPV4_THRESHOLD` (the oracle's).
+pub const DEFAULT_KR_MIN_IPV4_THRESHOLD: i64 = 1000;
 /// Default of `GEOBLOCK_KR_MAX_IPV4_ADDRESSES`: 2^28 addresses, about 2.4 times what KR held when
 /// this ceiling was introduced.
 pub const DEFAULT_KR_MAX_IPV4_ADDRESSES: u64 = 268_435_456;
+/// Default of `GEOBLOCK_PROC_DIR`.
+pub const DEFAULT_PROC_DIR: &str = "/proc";
+/// The variable holding the protected countries.
+pub const PROTECTED_COUNTRIES_VAR: &str = "GEOBLOCK_PROTECTED_COUNTRIES";
+
+/// Name of the variable holding the least IPv4 ranges `code` must have in a new dataset.
+#[must_use]
+pub fn min_ipv4_threshold_var(code: CountryCode) -> String {
+    format!("GEOBLOCK_{code}_MIN_IPV4_THRESHOLD")
+}
+
+/// Name of the variable holding the most IPv4 addresses `code` may cover in a new dataset.
+#[must_use]
+pub fn max_ipv4_addresses_var(code: CountryCode) -> String {
+    format!("GEOBLOCK_{code}_MAX_IPV4_ADDRESSES")
+}
+
+/// What a new dataset must hold for one protected country; `None` = not checked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SanityLimits {
+    /// Least IPv4 ranges (Python `int`: may be negative, which never fails).
+    pub min_ipv4_ranges: Option<i64>,
+    /// Most IPv4 addresses the country may cover.
+    pub max_ipv4_addresses: Option<u64>,
+}
+
+impl SanityLimits {
+    /// The built-in limits of `code`: the oracle's for `KR`, none for any other country (the
+    /// numbers describe one country's address space and say nothing about another's).
+    #[must_use]
+    pub fn builtin(code: CountryCode) -> Self {
+        if code == KR {
+            Self {
+                min_ipv4_ranges: Some(DEFAULT_KR_MIN_IPV4_THRESHOLD),
+                max_ipv4_addresses: Some(DEFAULT_KR_MAX_IPV4_ADDRESSES),
+            }
+        } else {
+            Self::default()
+        }
+    }
+}
 
 /// Resolved configuration. Built once per process and passed by reference.
 #[derive(Debug, Clone, PartialEq)]
@@ -76,12 +127,14 @@ pub struct Settings {
     pub reconcile_lock_timeout: Option<Duration>,
     /// `None` waits forever (Python `float("inf")`).
     pub update_lock_timeout: Option<Duration>,
-    /// Python `int`: may be negative.
-    pub kr_min_ipv4_threshold: i64,
-    /// New in 3.0: most IPv4 addresses KR may cover in a dataset being published.
-    pub kr_max_ipv4_addresses: u64,
+    /// `GEOBLOCK_PROTECTED_COUNTRIES`: always accepted, never blockable (default `KR`).
+    pub protected: ProtectedCountries,
+    /// The dataset sanity limits of every protected country (one entry each).
+    pub sanity: BTreeMap<CountryCode, SanityLimits>,
     /// `GEOBLOCK_SYSLOG_NG_CONFIG`: the installed syslog-ng snippet doctor reports on.
     pub syslog_ng_config: PathBuf,
+    /// `GEOBLOCK_PROC_DIR` (default `/proc`): where the SSH pre-check reads the live sessions.
+    pub proc_dir: PathBuf,
 }
 
 fn path_or(
@@ -123,7 +176,43 @@ fn lock_timeout(
         .map_err(|_| invalid(name, raw))
 }
 
+/// `GEOBLOCK_PROTECTED_COUNTRIES`: codes separated by commas, blanks around them ignored.
+fn protected_countries(env: &BTreeMap<String, String>) -> Result<ProtectedCountries, StateError> {
+    let Some(raw) = env.get(PROTECTED_COUNTRIES_VAR) else {
+        return Ok(ProtectedCountries::default());
+    };
+    let codes = raw
+        .split(',')
+        .map(|item| CountryCode::from_canonical(item.trim_matches([' ', '\t'])))
+        .collect::<Result<Vec<CountryCode>, _>>()
+        .map_err(|_| invalid(PROTECTED_COUNTRIES_VAR, raw))?;
+    ProtectedCountries::new(codes.iter().copied())
+        .filter(|set| set.as_slice().len() == codes.len())
+        .ok_or_else(|| invalid(PROTECTED_COUNTRIES_VAR, raw))
+}
+
+fn number<T: std::str::FromStr>(
+    env: &BTreeMap<String, String>,
+    name: &str,
+    builtin: Option<T>,
+) -> Result<Option<T>, StateError> {
+    match env.get(name) {
+        None => Ok(builtin),
+        Some(raw) => raw
+            .trim()
+            .parse::<T>()
+            .map(Some)
+            .map_err(|_| invalid(name, raw)),
+    }
+}
+
 impl Settings {
+    /// The sanity limits of `code` (none for a country that is not protected).
+    #[must_use]
+    pub fn sanity_limits(&self, code: CountryCode) -> SanityLimits {
+        self.sanity.get(&code).copied().unwrap_or_default()
+    }
+
     /// Resolve from an explicit variable map (pure).
     pub fn from_map(env: &BTreeMap<String, String>) -> Result<Self, StateError> {
         let var_dir = path_or(env, "GEOBLOCK_VAR_DIR", || PathBuf::from(DEFAULT_VAR_DIR));
@@ -177,20 +266,24 @@ impl Settings {
         )?;
         let update_lock_timeout =
             lock_timeout(env, "GEOBLOCK_UPDATE_LOCK_TIMEOUT", UPDATE_LOCK_TIMEOUT)?;
-        let kr_min_ipv4_threshold = match env.get("GEOBLOCK_KR_MIN_IPV4_THRESHOLD") {
-            None => 1000,
-            Some(raw) => raw
-                .trim()
-                .parse::<i64>()
-                .map_err(|_| invalid("GEOBLOCK_KR_MIN_IPV4_THRESHOLD", raw))?,
-        };
-        let kr_max_ipv4_addresses = match env.get("GEOBLOCK_KR_MAX_IPV4_ADDRESSES") {
-            None => DEFAULT_KR_MAX_IPV4_ADDRESSES,
-            Some(raw) => raw
-                .trim()
-                .parse::<u64>()
-                .map_err(|_| invalid("GEOBLOCK_KR_MAX_IPV4_ADDRESSES", raw))?,
-        };
+        let protected = protected_countries(env)?;
+        let mut sanity = BTreeMap::new();
+        for code in protected.iter() {
+            let builtin = SanityLimits::builtin(code);
+            let limits = SanityLimits {
+                min_ipv4_ranges: number(
+                    env,
+                    &min_ipv4_threshold_var(code),
+                    builtin.min_ipv4_ranges,
+                )?,
+                max_ipv4_addresses: number(
+                    env,
+                    &max_ipv4_addresses_var(code),
+                    builtin.max_ipv4_addresses,
+                )?,
+            };
+            sanity.insert(code, limits);
+        }
 
         Ok(Self {
             drop_log_file: log_dir.join("drop.jsonl"),
@@ -199,6 +292,7 @@ impl Settings {
             syslog_ng_config: path_or(env, "GEOBLOCK_SYSLOG_NG_CONFIG", || {
                 PathBuf::from(DEFAULT_SYSLOG_NG_CONFIG)
             }),
+            proc_dir: path_or(env, "GEOBLOCK_PROC_DIR", || PathBuf::from(DEFAULT_PROC_DIR)),
             var_dir,
             candidates_dir,
             db_path,
@@ -216,22 +310,21 @@ impl Settings {
             reconcile_deep_interval,
             reconcile_lock_timeout,
             update_lock_timeout,
-            kr_min_ipv4_threshold,
-            kr_max_ipv4_addresses,
+            protected,
+            sanity,
         })
     }
 
-    /// Hermetic settings for tests and harnesses: every state path under `var_dir` and every
-    /// log in `<var_dir>/logs`, set explicitly (even for `DEFAULT_VAR_DIR`).
+    /// Hermetic settings for tests and harnesses: every state path under `var_dir`, every
+    /// log in `<var_dir>/logs` and the session view in `<var_dir>/proc` (no host session is
+    /// ever seen), set explicitly (even for `DEFAULT_VAR_DIR`).
     pub fn for_var_dir(var_dir: &std::path::Path) -> Result<Self, StateError> {
         let var = var_dir.to_string_lossy().into_owned();
-        let logs = var_dir
-            .join(STATE_LOG_DIR_NAME)
-            .to_string_lossy()
-            .into_owned();
+        let below = |name: &str| var_dir.join(name).to_string_lossy().into_owned();
         let map = BTreeMap::from([
             ("GEOBLOCK_VAR_DIR".to_owned(), var),
-            ("GEOBLOCK_LOG_DIR".to_owned(), logs),
+            ("GEOBLOCK_LOG_DIR".to_owned(), below(STATE_LOG_DIR_NAME)),
+            ("GEOBLOCK_PROC_DIR".to_owned(), below("proc")),
         ]);
         Self::from_map(&map)
     }
@@ -239,8 +332,9 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
-    use super::Settings;
+    use super::{SanityLimits, Settings};
     use crate::error::Code;
+    use geoblock_core::country::{CountryCode, KR};
     use std::collections::BTreeMap;
     use std::path::PathBuf;
     use std::time::Duration;
@@ -396,7 +490,11 @@ mod tests {
         for (raw, expected) in [("5", 5), (" +1000 ", 1000), ("-3", -3), ("007", 7)] {
             let settings =
                 Settings::from_map(&map(&[("GEOBLOCK_KR_MIN_IPV4_THRESHOLD", raw)])).unwrap();
-            assert_eq!(settings.kr_min_ipv4_threshold, expected, "{raw}");
+            assert_eq!(
+                settings.sanity_limits(KR).min_ipv4_ranges,
+                Some(expected),
+                "{raw}"
+            );
         }
         for raw in ["", "1.0", "1e3", "_1", "1_", "--1", "0x10"] {
             assert!(
@@ -415,13 +513,82 @@ mod tests {
         ] {
             let settings =
                 Settings::from_map(&map(&[("GEOBLOCK_KR_MAX_IPV4_ADDRESSES", raw)])).unwrap();
-            assert_eq!(settings.kr_max_ipv4_addresses, expected, "{raw}");
+            assert_eq!(
+                settings.sanity_limits(KR).max_ipv4_addresses,
+                Some(expected),
+                "{raw}"
+            );
         }
         for raw in ["", "-1", "1.0", "x"] {
             let error =
                 Settings::from_map(&map(&[("GEOBLOCK_KR_MAX_IPV4_ADDRESSES", raw)])).unwrap_err();
             assert_eq!(error.code(), Code::InvalidSetting, "{raw}");
         }
+    }
+
+    #[test]
+    fn the_default_protects_kr_with_the_oracle_limits() {
+        let settings = Settings::from_map(&map(&[])).unwrap();
+        assert_eq!(settings.protected.as_slice(), [KR]);
+        assert_eq!(
+            settings.sanity,
+            BTreeMap::from([(
+                KR,
+                SanityLimits {
+                    min_ipv4_ranges: Some(1000),
+                    max_ipv4_addresses: Some(268_435_456),
+                }
+            )])
+        );
+        assert_eq!(settings.proc_dir, path("/proc"));
+    }
+
+    #[test]
+    fn protected_countries_are_a_strict_list() {
+        let cc = |text: &str| CountryCode::from_canonical(text).unwrap();
+        let settings =
+            Settings::from_map(&map(&[("GEOBLOCK_PROTECTED_COUNTRIES", "US, DE")])).unwrap();
+        assert_eq!(settings.protected.as_slice(), [cc("DE"), cc("US")]);
+        // Limits belong to a country: another country starts without any, and KR's variables
+        // are ignored once KR is not protected.
+        assert_eq!(settings.sanity_limits(cc("US")), SanityLimits::default());
+        assert_eq!(settings.sanity_limits(KR), SanityLimits::default());
+        let settings = Settings::from_map(&map(&[
+            ("GEOBLOCK_PROTECTED_COUNTRIES", "KR,US"),
+            ("GEOBLOCK_US_MIN_IPV4_THRESHOLD", "20000"),
+            ("GEOBLOCK_US_MAX_IPV4_ADDRESSES", "2000000000"),
+            ("GEOBLOCK_KR_MIN_IPV4_THRESHOLD", "5"),
+            (
+                "GEOBLOCK_JP_MIN_IPV4_THRESHOLD",
+                "not a number, and not protected",
+            ),
+        ]))
+        .unwrap();
+        assert_eq!(
+            settings.sanity_limits(cc("US")),
+            SanityLimits {
+                min_ipv4_ranges: Some(20_000),
+                max_ipv4_addresses: Some(2_000_000_000),
+            }
+        );
+        assert_eq!(
+            settings.sanity_limits(KR),
+            SanityLimits {
+                min_ipv4_ranges: Some(5),
+                max_ipv4_addresses: Some(268_435_456),
+            }
+        );
+        for raw in ["", "kr", "KR,", "KR,KR", "KOR", "KR US", "KR;US", ","] {
+            let error =
+                Settings::from_map(&map(&[("GEOBLOCK_PROTECTED_COUNTRIES", raw)])).unwrap_err();
+            assert_eq!(error.code(), Code::InvalidSetting, "{raw}");
+        }
+        let error = Settings::from_map(&map(&[
+            ("GEOBLOCK_PROTECTED_COUNTRIES", "US"),
+            ("GEOBLOCK_US_MAX_IPV4_ADDRESSES", "-1"),
+        ]))
+        .unwrap_err();
+        assert_eq!(error.code(), Code::InvalidSetting);
     }
 
     #[test]
@@ -443,6 +610,7 @@ mod tests {
             &settings.drop_log_file,
             &settings.ops_log_file,
             &settings.update_log_file,
+            &settings.proc_dir,
         ] {
             assert!(path.starts_with("/tmp/t"), "{}", path.display());
         }

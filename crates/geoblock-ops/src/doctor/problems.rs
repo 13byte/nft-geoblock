@@ -6,10 +6,13 @@
 //! no recorded failure) or `info`;
 //! a dataset is stale after 45 days; the owned input hook must sit at `filter - 5`; any
 //! `ip filter`/`ip6 filter` INPUT rule runs after this tool accepted a packet and can still
-//! drop it (`foreign_input_rule`); every missing log file is `log_file_missing` except the
+//! drop it (`foreign_input_rule`); a live SSH session whose source the desired policy drops as
+//! a new connection is `ssh_session_blocked` (the session stays, the next login fails); every
+//! missing log file is `log_file_missing` except the
 //! update log, which appears with the first `update`.
 //! Must not: probe anything.
 
+use geoblock_core::action::Verdict;
 use geoblock_core::compile::plan::MapName;
 use geoblock_kernel::verify::KernelState;
 
@@ -194,6 +197,25 @@ pub(crate) fn derive(report: &DoctorReport) -> Vec<Problem> {
             "ssh_ports_unknown",
             Severity::Warning,
             error.clone(),
+        ));
+    }
+    for session in report
+        .ssh
+        .sessions
+        .iter()
+        .filter(|session| session.verdict == Verdict::Drop)
+    {
+        let country = session
+            .country
+            .map_or_else(|| "no country".to_owned(), |code| code.to_string());
+        out.push(Problem::new(
+            "ssh_session_blocked",
+            Severity::Warning,
+            format!(
+                "a live SSH session comes from {} ({country}); the policy drops new \
+                 connections from there",
+                session.address
+            ),
         ));
     }
     let pipeline = &report.log_pipeline;

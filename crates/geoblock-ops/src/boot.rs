@@ -14,7 +14,9 @@
 //! ports cannot be determined nothing is installed (the kernel stays open, as in the oracle)
 //! and `RescueFailed` is returned, recorded best effort as `unattached`.
 //! `lock_busy` with the table absent installs nothing (another writer is applying) and returns
-//! the error; with a table PRESENT the table is left untouched and the error returned; a
+//! the error; so does `ssh_lockout` (the SSH pre-check of a first apply, see `reconcile`:
+//! nothing was enforced before and a live session would be locked out, so the host stays as
+//! it is until the operator allows the source or runs `reconcile --allow-lockout`); with a table PRESENT the table is left untouched and the error returned; a
 //! failed rescue install is `RescueFailed`.
 //! Timing: every path ends within the sum of its step timeouts, below the unit's
 //! `TimeoutStartSec` (`unit_limits`, PLAN.md section 10).
@@ -66,8 +68,8 @@ fn restore_policy(
         .map_err(|error| OpsError::State(error.clone()))?;
     let mut store = Store::open(&ctx.settings)?;
     let options = ReconcileOptions {
-        deep: false,
         force_full: !present,
+        ..ReconcileOptions::default()
     };
     Ok(
         reconcile_locked(ctx, &mut store, lock, oplog, options, now)?
@@ -124,7 +126,12 @@ pub fn boot_restore(ctx: &Ctx, oplog: &mut OpLog, now: UtcSecond) -> Result<Boot
     let present = present || table_present(ctx);
     // Rescue only when no owned table exists and no other writer holds the lock (it is applying
     // right now).
-    if present || error.code() == Code::State(StateCode::LockBusy) {
+    if present
+        || matches!(
+            error.code(),
+            Code::State(StateCode::LockBusy) | Code::SshLockout
+        )
+    {
         return Err(error);
     }
     let cause = format!("{}: {error}", error.code().as_str());

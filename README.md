@@ -13,13 +13,18 @@ mode. The repository is written to be operated and maintained by agents:
 - Filters **inbound** traffic by the country of the source address. It owns exactly one kernel
   object, `table inet geoblock` (one base chain on the `input` hook at priority `filter - 5`),
   and never writes any other table, the forward path or sshd's configuration.
-- **South Korea (`KR`) is the protected country.** It is always accepted, it can never be
-  blocked, and a dataset in which it has no ranges is refused. This is built in, not a setting.
+- **Protected countries** are always accepted and can never be blocked, and a dataset in which
+  one of them has no ranges is refused. The default is South Korea (`KR`); set
+  `protected_countries` in the configuration file to protect the country, or countries, you
+  manage the host from (see "Configuration"). There is always at least one.
 - Always accepted, whatever the policy: established and related connections, the loopback
   interface, private networks (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`,
   `169.254.0.0/16`, `fc00::/7`, `fe80::/10`) and Cloudflare's published ranges.
-- **A new installation blocks every country except `KR`,** and the first policy command already
-  enforces the table. Make that command the one that allows your own country (see "First run").
+- **A new installation blocks every country except the protected ones,** and the first policy
+  command already enforces the table. Protect the country you connect from, or make that first
+  command the one that allows it (see "First run"). A change that would drop new connections
+  from the source of a live SSH session is refused before anything is stored or applied (see
+  "The SSH pre-check").
 - Every change is one `nft -f` transaction, so the kernel never holds an intermediate state. A
   timer re-verifies the table every minute and repairs drift.
 - Accepted and dropped packets are logged (rate-limited per country) and written as JSON Lines.
@@ -51,6 +56,7 @@ There is no installer for a new host; the files are few. As root:
 | `config/systemd/*` | `/etc/systemd/system/` |
 | `config/syslog-ng-nft-geoblock.conf` | `/etc/syslog-ng/conf.d/10-nft-geoblock.conf`, with `@SYSLOG_NG_SOURCE@` replaced by the name of the syslog-ng source that carries kernel messages |
 | `config/logrotate-nft-geoblock` | `/etc/logrotate.d/nft-geoblock`, with `@SYSLOG_NG_REOPEN@` replaced by the command that makes syslog-ng reopen its files (for example `/usr/bin/systemctl kill -s HUP syslog-ng.service`) |
+| `config/config.toml` (optional) | `/etc/nft-geoblock/config.toml`, root:root 0644: every key is commented out and shows its default; edit it to change a setting (see "Configuration") |
 
 Then `systemctl daemon-reload` and reload syslog-ng. Do not enable the units yet.
 
@@ -59,11 +65,14 @@ Then `systemctl daemon-reload` and reload syslog-ng. Do not enable the units yet
 Nothing is filtered until the table exists, and the table is created by the first command that
 applies: any policy command (`allow`, `block`, `remove`, `allow-all`, `block-all`),
 `reconcile`, `update` without `--no-apply`, or the boot unit. From that moment every country
-the policy does not allow is dropped. So the first policy command must allow the country you
-connect from, unless that is `KR`. Keep a second session open: established connections stay
+the policy does not allow is dropped. So the country you connect from must be a protected
+country (`protected_countries` in `/etc/nft-geoblock/config.toml`; the default is `KR`), or the
+first policy command must allow it. Keep a second session open: established connections stay
 accepted, new ones are filtered.
 
 ```
+nft-geoblock config                    # the effective settings; protected_countries is ["KR"]
+                                       # unless /etc/nft-geoblock/config.toml says otherwise
 nft-geoblock admin migrate-db          # creates /var/lib/nft-geoblock/rules.db
 nft-geoblock update --no-apply         # downloads and publishes the dataset, no kernel change
 nft-geoblock list                      # every country: KR allowed, the rest blocked
@@ -75,8 +84,18 @@ nft-geoblock status                    # exit 0 and healthy when kernel and poli
 systemctl enable --now nft-geoblock.service nft-geoblock-reconcile.timer nft-geoblock-update.timer
 ```
 
+Enable the units last, as above: they apply the stored policy without the SSH pre-check.
+
 To start with several countries in one step, use `nft-geoblock block-all --except US --except JP`
 as the first policy command.
+
+If the first command would shut out the session you run it from, it is refused and tells you
+what to do (here: logged in over SSH from a US address, and `allow JP` as the first command):
+
+```
+# nft-geoblock allow JP
+error[ssh_lockout]: refused: new SSH connections from 203.0.113.5 (US) would be dropped, and a live SSH session of this host comes from there; nothing was changed. Allow the source first (nft-geoblock allow US), or repeat with --allow-lockout to apply anyway (the established session stays open, new connections from there are dropped)
+```
 
 ## Units
 
@@ -96,21 +115,58 @@ touching the kernel.
 
 ## Configuration
 
-Everything has a default; the units set `GEOBLOCK_VAR_DIR` and `GEOBLOCK_LOG_DIR` explicitly.
+Everything has a default. A setting is resolved in this order, the later one winning:
 
-| Variable | Default | Meaning |
-|---|---|---|
-| `GEOBLOCK_VAR_DIR` | `/var/lib/nft-geoblock` | state: `rules.db`, `datasets/`, `dataset-current`, `locks/` |
-| `GEOBLOCK_LOG_DIR` | `/var/log/nft-geoblock` with the default state directory, else `<state dir>/logs` | every log file |
-| `GEOBLOCK_ACCEPT_LOG_RATE` | `1/min` | rate limit of the accept log rules (`N/sec`, `N/min`, `N/hour`, `N/day`) |
-| `GEOBLOCK_RECONCILE_DEEP_INTERVAL` | `86400` | seconds between full element comparisons |
-| `GEOBLOCK_RECONCILE_LOCK_TIMEOUT`, `GEOBLOCK_UPDATE_LOCK_TIMEOUT` | `30`, `300` | seconds to wait for the writer lock |
-| `GEOBLOCK_KR_MIN_IPV4_THRESHOLD`, `GEOBLOCK_KR_MAX_IPV4_ADDRESSES` | `1000`, `268435456` | a new dataset is refused when `KR` has fewer IPv4 ranges or covers more IPv4 addresses than this |
-| `GEOBLOCK_NFT`, `GEOBLOCK_SSHD`, `GEOBLOCK_SYSTEMCTL` | `/usr/sbin/nft`, `/usr/sbin/sshd`, `/usr/bin/systemctl` | program paths |
+1. the built-in default,
+2. the configuration file `/etc/nft-geoblock/config.toml` (TOML; `config/config.toml` is a
+   template with every key and its default),
+3. the `GEOBLOCK_*` environment variable of the setting.
 
-Individual paths (`GEOBLOCK_DB_PATH`, `GEOBLOCK_DATASETS_DIR`, `GEOBLOCK_LOCK_DIR`,
-`GEOBLOCK_OPS_LOG_FILE`, `GEOBLOCK_UPDATE_LOG_FILE`, ...) can be set too; the full list is in
-`crates/geoblock-state/src/settings.rs` and `crates/geoblock-kernel/src/programs.rs`.
+`nft-geoblock config` prints every effective value with its source (`default`, `file` or
+`env`); it needs no root. A host without a configuration file behaves exactly as before the
+file existed. The units set `GEOBLOCK_VAR_DIR` and `GEOBLOCK_LOG_DIR` explicitly, so those two
+cannot be moved by the file alone (the units' sandbox writes nowhere else).
+
+```toml
+protected_countries = ["US", "DE"]     # always accepted, never blockable; at least one
+
+[dataset.sanity.US]                    # limits of a new dataset, per protected country
+min_ipv4_ranges = 20000
+max_ipv4_addresses = 2000000000
+
+[reconcile]
+deep_interval = 86400
+```
+
+| Key | Variable | Default | Meaning |
+|---|---|---|---|
+| `protected_countries` | `GEOBLOCK_PROTECTED_COUNTRIES` (codes separated by commas) | `["KR"]` | the countries that are always accepted and cannot be blocked; each needs IPv4 and IPv6 ranges in the dataset |
+| `dataset.sanity.<CC>.min_ipv4_ranges`, `dataset.sanity.<CC>.max_ipv4_addresses` | `GEOBLOCK_<CC>_MIN_IPV4_THRESHOLD`, `GEOBLOCK_<CC>_MAX_IPV4_ADDRESSES` | `1000` and `268435456` for `KR`; none for any other country | a new dataset is refused when the protected country `<CC>` has fewer IPv4 ranges or covers more IPv4 addresses than this (the numbers describe one country's address space, so only `KR` has them built in) |
+| `logging.accept_log_rate` | `GEOBLOCK_ACCEPT_LOG_RATE` | `1/min` | rate limit of the accept log rules (`N/sec`, `N/min`, `N/hour`, `N/day`) |
+| `reconcile.deep_interval` | `GEOBLOCK_RECONCILE_DEEP_INTERVAL` | `86400` | seconds between full element comparisons |
+| `reconcile.lock_timeout`, `update.lock_timeout` | `GEOBLOCK_RECONCILE_LOCK_TIMEOUT`, `GEOBLOCK_UPDATE_LOCK_TIMEOUT` | `30`, `300` | seconds to wait for the writer lock (`inf` waits forever) |
+| `paths.var_dir` | `GEOBLOCK_VAR_DIR` | `/var/lib/nft-geoblock` | state: `rules.db`, `datasets/`, `dataset-current`, `locks/` |
+| `paths.log_dir` | `GEOBLOCK_LOG_DIR` | `/var/log/nft-geoblock` with the default state directory, else `<state dir>/logs` | every log file |
+| `programs.nft`, `programs.sshd`, `programs.systemctl` | `GEOBLOCK_NFT`, `GEOBLOCK_SSHD`, `GEOBLOCK_SYSTEMCTL` | `/usr/sbin/nft`, `/usr/sbin/sshd`, `/usr/bin/systemctl` | program paths |
+
+Individual paths (`paths.db_path`, `paths.datasets_dir`, `paths.lock_dir`, `paths.ops_log_file`,
+`paths.update_log_file`, ...; `GEOBLOCK_DB_PATH`, ...) can be set too: `nft-geoblock config`
+lists every key with its variable.
+
+The file is strict: an unknown table or key, a value of the wrong type, a country code that is
+not two upper-case letters, an empty or repeating `protected_countries`, a sanity table of a
+country that is not protected, and a relative path are errors (`invalid_config`, exit 1) that
+name the file and the key, and no command runs until the file is fixed. It must be a regular
+file owned by root (or the user running the command) and not writable by group or others.
+`GEOBLOCK_CONFIG` names another file, which must then exist. With a state directory that is
+not the default one (`GEOBLOCK_VAR_DIR` set to something else) the file is
+`<state dir>/config.toml`, so a second instance or a test never reads the host's `/etc`.
+
+Changing `protected_countries` changes the policy: the next `reconcile` (the timer runs it
+every minute) replaces the whole table. A country that is no longer protected follows its own
+rule again, and is blocked when it has none; run `nft-geoblock list` after the change. The
+error codes of the sanity limits keep the names they got when `KR` was the only protected
+country (`dataset_kr_sanity`, `dataset_kr_ceiling`); their messages name the country.
 
 ## Command line
 
@@ -125,8 +181,12 @@ nft-geoblock explain IP                            # country, matched rule, verd
 nft-geoblock counters [--nonzero]
 nft-geoblock reconcile [--deep] [--force-full]
 nft-geoblock update [--no-apply] [--url URL]
+nft-geoblock config                                # every setting, its value and its source
 nft-geoblock logs [--stream drop|access|ops|update|all] [--lines N] [--follow]
 ```
+
+`allow`, `block`, `remove`, `allow-all`, `block-all`, `reconcile` and `update` take
+`--allow-lockout`, which skips the SSH pre-check.
 
 Exit codes: 0 ok, 1 failed, 2 usage, 3 unhealthy, 4 busy (another writer holds the lock),
 5 saved but not applied (run `nft-geoblock reconcile` after fixing the cause), 6 precondition.
@@ -157,14 +217,51 @@ The tool never configures a management port. It asks sshd: the effective ports a
 and `listenaddress` lines of `sshd -T`.
 
 In normal operation SSH needs no special rule: a source is accepted or dropped by its country
-on every port, and `KR` is always accepted. The ports matter at boot. When
+on every port, and the protected countries are always accepted. The ports matter at boot. When
 `nft-geoblock.service` cannot apply the stored policy and no table of its own exists, it
 installs a rescue table instead: established connections, loopback, the private and Cloudflare
 networks and the sshd ports (from any source) are accepted, everything else is dropped,
-including `KR` traffic to other ports. `nft-geoblock doctor` reports this state, and
+including traffic from a protected country to other ports. `nft-geoblock doctor` reports this state, and
 `nft-geoblock reconcile` replaces the rescue table with the policy once the cause is fixed.
 When the sshd ports cannot be determined, boot installs nothing and fails, leaving the host
 unfiltered rather than unreachable.
+
+## The SSH pre-check
+
+A firewall that filters by country can shut out the person configuring it. Before a change is
+stored or applied, the tool looks at the live SSH sessions of the host and judges each
+session's source address as a new connection under the table it is about to enforce. When
+that table would drop it, the command fails with `ssh_lockout` (exit 6) and changes nothing:
+no rule is stored, the kernel is not touched. The message names the address, its country and
+the two ways on: allow that country first, or repeat the command with `--allow-lockout`.
+
+- A session is an `SSH_CONNECTION` in the environment of a process of the host whose four
+  values (client address and port, server address and port) are an established TCP connection.
+  That is what sshd leaves behind for a login: its shell carries the variable whatever runs
+  inside it (`sudo`, `su`, a terminal multiplexer). A scanner holding the port open is not a
+  session, and neither is the stale variable of a process that outlived its login.
+- Checked: every policy command (`allow`, `block`, `remove`, `allow-all`, `block-all`), and
+  the apply of `reconcile`, `update` and `admin boot-restore` when it enforces the protected
+  countries for the first time: nothing was ever applied on the host, or
+  `protected_countries` changed since the table in force was built.
+- Refused only when the change is what shuts the session out: a source that the table in force
+  already drops (you blocked it on purpose with `--allow-lockout`) does not hold later changes
+  back. On a host where nothing is applied yet, every source counts as accepted.
+- Never checked: any other apply by `reconcile`, `update` or `admin boot-restore` (an expired
+  temporary rule, a new dataset, drift, a reboot). Who is logged in never keeps the kernel
+  from following the stored policy.
+- The units see no session: their sandbox cannot read the environment of other processes, so
+  the timers and the boot unit apply without the check. That is why "First run" enables them
+  last, after a command run from your session has applied the table.
+- Never locked out: sessions from a protected country, from the private and Cloudflare
+  networks, and through the loopback interface.
+- The established session itself always stays open (established connections are accepted
+  first); what the check protects is the next login.
+- The check only refuses. It never chooses or changes the protected countries: an address
+  seen in a session may be a VPN or a jump host.
+
+`nft-geoblock doctor` lists the sources of the live sessions with the verdict of the current
+policy (`ssh.sessions`) and reports `ssh_session_blocked` for one that could not log in again.
 
 ## Development
 

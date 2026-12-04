@@ -16,9 +16,11 @@
 #     host     the part a real host already has: a running syslog-ng with a source for kernel
 #              messages. The kernel log of the host must not be read from a container, so the
 #              source is a FIFO the test writes kernel-format lines into.
-#     install  the four rows of the README table, `systemctl daemon-reload`, syslog-ng reload;
-#              syslog-ng and systemd accept the files; no unit is enabled, no table exists.
-#     first    the README command block: admin migrate-db; update --no-apply (the real
+#     install  the five rows of the README table (the configuration template among them),
+#              `systemctl daemon-reload`, syslog-ng reload; syslog-ng and systemd accept the
+#              files; no unit is enabled, no table exists.
+#     first    the README command block: config (the installed template is read and leaves
+#              every default: KR protected); admin migrate-db; update --no-apply (the real
 #              download; still no table); list (only KR allowed); explain; allow US (the whole
 #              table, mode full); allow JP (mode policy); status (exit 0, healthy).
 #     units    `systemctl enable --now` of the three units as the README gives it; all active;
@@ -181,6 +183,7 @@ sed "s/@SYSLOG_NG_SOURCE@/s_kernel/" /src/config/syslog-ng-nft-geoblock.conf \
     > /etc/syslog-ng/conf.d/10-nft-geoblock.conf
 sed "s|@SYSLOG_NG_REOPEN@|/usr/bin/systemctl kill -s HUP syslog-ng.service|" \
     /src/config/logrotate-nft-geoblock > /etc/logrotate.d/nft-geoblock
+install -D -o root -g root -m 0644 /src/config/config.toml /etc/nft-geoblock/config.toml
 syslog-ng --syntax-only
 systemctl daemon-reload
 systemctl reload syslog-ng.service
@@ -198,6 +201,12 @@ fi
 
 # first: the README command block
 first() {
+    box nft-geoblock config --json | js 'd["ok"] is True' \
+        'd["data"]["file"] == "/etc/nft-geoblock/config.toml"' \
+        'd["data"]["file_present"] is True' \
+        'all(e["source"] == "default" for e in d["data"]["entries"])' \
+        '[e["value"] for e in d["data"]["entries"] if e["key"] == "protected_countries"] == [["KR"]]' \
+        || return 1
     box nft-geoblock admin migrate-db --json | js 'd["ok"] is True' || return 1
     box nft-geoblock update --no-apply --json > "${work}/update.json" || return 1
     js 'd["ok"] is True' 'd["data"]["outcome"] == "published"' 'd["data"]["countries"] > 200' \

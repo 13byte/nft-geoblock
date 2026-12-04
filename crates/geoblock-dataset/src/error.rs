@@ -68,16 +68,24 @@ pub enum DatasetError {
     },
     /// Protected countries without at least one IPv4 and one IPv6 range.
     DatasetIncomplete(Vec<CountryCode>),
-    /// KR has fewer IPv4 ranges than `GEOBLOCK_KR_MIN_IPV4_THRESHOLD`.
+    /// A protected country has fewer IPv4 ranges than its `min_ipv4_ranges` limit
+    /// (`GEOBLOCK_<CC>_MIN_IPV4_THRESHOLD`). The code keeps the name it got when `KR` was the
+    /// only protected country.
     KrSanityThreshold {
-        /// Observed KR IPv4 range count.
+        /// The protected country.
+        country: CountryCode,
+        /// Its observed IPv4 range count.
         observed: u64,
         /// Configured minimum.
         threshold: i64,
     },
-    /// KR covers more IPv4 addresses than `GEOBLOCK_KR_MAX_IPV4_ADDRESSES`.
+    /// A protected country covers more IPv4 addresses than its `max_ipv4_addresses` limit
+    /// (`GEOBLOCK_<CC>_MAX_IPV4_ADDRESSES`). The code keeps the name it got when `KR` was the
+    /// only protected country.
     KrAddressCeiling {
-        /// Distinct KR IPv4 addresses in the dataset.
+        /// The protected country.
+        country: CountryCode,
+        /// Its distinct IPv4 addresses in the dataset.
         observed: u64,
         /// Configured maximum.
         ceiling: u64,
@@ -274,16 +282,22 @@ impl fmt::Display for DatasetError {
                 Ok(())
             }
             Self::KrSanityThreshold {
+                country,
                 observed,
                 threshold,
             } => write!(
                 f,
-                "MMDB sanity check failed: KR has {observed} IPv4 ranges (expected >= {threshold})"
+                "MMDB sanity check failed: {country} has {observed} IPv4 ranges (expected >= \
+                 {threshold})"
             ),
-            Self::KrAddressCeiling { observed, ceiling } => write!(
+            Self::KrAddressCeiling {
+                country,
+                observed,
+                ceiling,
+            } => write!(
                 f,
-                "MMDB sanity check failed: KR covers {observed} IPv4 addresses (expected <= \
-                 {ceiling})"
+                "MMDB sanity check failed: {country} covers {observed} IPv4 addresses (expected \
+                 <= {ceiling})"
             ),
             Self::JournalInvalid(message) => write!(f, "publication journal: {message}"),
             Self::PublicationFailed {

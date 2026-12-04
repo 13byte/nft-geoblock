@@ -25,7 +25,7 @@ use crate::record;
 use crate::report::{Problem, Severity};
 
 pub use sections::{
-    DatabaseSection, DatasetSection, DeepSummary, FileFacts, ForeignTableEntry,
+    ConfigSection, DatabaseSection, DatasetSection, DeepSummary, FileFacts, ForeignTableEntry,
     ForeignTablesSection, HooksSection, KernelSection, LockSection, LogPipelineSection,
     OperationsSection, PathEntry, PathsSection, PerFamily, PolicySection, SshSection, UnitsSection,
     VersionSection,
@@ -37,6 +37,7 @@ pub struct DoctorReport {
     pub ok: bool,
     pub problems: Vec<Problem>,
     pub version: VersionSection,
+    pub config: ConfigSection,
     pub paths: PathsSection,
     pub database: DatabaseSection,
     pub dataset: DatasetSection,
@@ -73,10 +74,11 @@ pub fn doctor(ctx: &Ctx, deep: bool, now: UtcSecond) -> DoctorReport {
         ok: false,
         problems: Vec::new(),
         version: local::version(),
+        config: local::config(ctx),
         paths: local::paths(ctx),
         database: state::database(ctx, store.as_ref(), deep, now),
         dataset: state::dataset(ctx, &found, store.as_ref().ok(), now),
-        policy: state::policy(store.as_ref(), &found, now),
+        policy: state::policy(ctx, store.as_ref(), &found, now),
         kernel: kernel::kernel(
             ctx,
             proof.as_ref(),
@@ -88,7 +90,7 @@ pub fn doctor(ctx: &Ctx, deep: bool, now: UtcSecond) -> DoctorReport {
         foreign_tables,
         lock: local::lock(ctx),
         units: local::units(ctx),
-        ssh: local::ssh(ctx),
+        ssh: local::ssh(ctx, found.as_ref().ok()),
         log_pipeline: local::log_pipeline(ctx),
         operations: local::operations(ctx),
     };

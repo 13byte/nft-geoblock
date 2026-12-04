@@ -6,13 +6,13 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use geoblock_core::action::Action;
-use geoblock_core::country::{BlockableCountry, CountryCode, KR};
+use geoblock_core::country::{BlockableCountry, CountryCode, KR, ProtectedCountries};
 use geoblock_core::time::UtcSecond;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
 use super::{Mutation, PolicyMap, Store};
-use crate::error::Code;
+use crate::error::{Code, StateError};
 use crate::testutil::TempDir;
 use geoblock_core::dataset::CatalogCounts;
 
@@ -20,8 +20,12 @@ fn cc(text: &str) -> CountryCode {
     CountryCode::from_canonical(text).unwrap()
 }
 
+fn kr() -> ProtectedCountries {
+    ProtectedCountries::default()
+}
+
 fn blockable(text: &str) -> BlockableCountry {
-    BlockableCountry::new(cc(text)).unwrap()
+    BlockableCountry::new(cc(text), &kr()).unwrap()
 }
 
 fn at(text: &str) -> UtcSecond {
@@ -316,10 +320,10 @@ fn writes_require_catalog_countries_but_removals_do_not() {
         Mutation::SetBlock(blockable("ZZ")),
         allow_override("ZZ", FUTURE),
         Mutation::ReplacePolicies(
-            PolicyMap::new(BTreeMap::from([
-                (cc("US"), Action::Allow),
-                (cc("ZZ"), Action::Block),
-            ]))
+            PolicyMap::new(
+                BTreeMap::from([(cc("US"), Action::Allow), (cc("ZZ"), Action::Block)]),
+                &kr(),
+            )
             .unwrap(),
         ),
     ] {
@@ -335,14 +339,50 @@ fn writes_require_catalog_countries_but_removals_do_not() {
 
 #[test]
 fn protected_countries_cannot_be_blocked_by_any_mutation_shape() {
-    assert!(BlockableCountry::new(KR).is_err());
-    let error = PolicyMap::new(BTreeMap::from([
-        (KR, Action::Block),
-        (cc("US"), Action::Allow),
-    ]))
-    .unwrap_err();
+    assert!(BlockableCountry::new(KR, &kr()).is_err());
+    let blocked_kr = BTreeMap::from([(KR, Action::Block), (cc("US"), Action::Allow)]);
+    let error = PolicyMap::new(blocked_kr.clone(), &kr()).unwrap_err();
     assert_eq!(error.code(), geoblock_core::error::Code::ProtectedCountry);
-    assert!(PolicyMap::new(BTreeMap::from([(KR, Action::Allow)])).is_ok());
+    assert!(PolicyMap::new(BTreeMap::from([(KR, Action::Allow)]), &kr()).is_ok());
+    // The protected set decides, not the code: with US protected, KR may be blocked and US
+    // may not.
+    let us = ProtectedCountries::new([cc("US")]).unwrap();
+    assert!(PolicyMap::new(blocked_kr, &us).is_ok());
+    let blocked_us = BTreeMap::from([(cc("US"), Action::Block)]);
+    assert!(PolicyMap::new(blocked_us, &us).is_err());
+    assert!(BlockableCountry::new(cc("US"), &us).is_err());
+}
+
+#[test]
+fn a_refused_check_rolls_the_whole_operation_back() {
+    let dir = TempDir::new("store-checked");
+    let (mut store, _) = fixture(&dir);
+    let before = store.snapshot().unwrap();
+    let mutations = [
+        Mutation::SetBlock(blockable("US")),
+        Mutation::SetAllow(cc("CN")),
+    ];
+    // The check sees the rows as they would be committed, with the bumped revision.
+    let mut seen = None;
+    let refused: Result<_, StateError> =
+        store.apply_checked(&mutations, at(NOW), None, |snapshot| {
+            seen = Some(snapshot);
+            Err(StateError::InvalidSetting {
+                name: "refused".to_owned(),
+                value: String::new(),
+            })
+        });
+    assert_eq!(refused.unwrap_err().code(), Code::InvalidSetting);
+    let seen = seen.unwrap();
+    assert_eq!(seen.revision, before.revision + 1);
+    assert_eq!(seen.policies.get(&cc("US")), Some(&Action::Block));
+    assert_eq!(seen.policies.get(&cc("CN")), Some(&Action::Allow));
+    assert_eq!(store.snapshot().unwrap(), before, "nothing was stored");
+
+    let accepted: Result<_, StateError> =
+        store.apply_checked(&mutations, at(NOW), None, |_| Ok(()));
+    assert_eq!(accepted.unwrap().revision_new, before.revision + 1);
+    assert_eq!(store.snapshot().unwrap(), seen);
 }
 
 #[test]
@@ -360,11 +400,14 @@ fn replace_policies_and_override_kinds_count_like_the_oracle() {
             None,
         )
         .unwrap();
-    let map = PolicyMap::new(BTreeMap::from([
-        (KR, Action::Allow),
-        (cc("US"), Action::Block),
-        (cc("CN"), Action::Block),
-    ]))
+    let map = PolicyMap::new(
+        BTreeMap::from([
+            (KR, Action::Allow),
+            (cc("US"), Action::Block),
+            (cc("CN"), Action::Block),
+        ]),
+        &kr(),
+    )
     .unwrap();
     let outcome = store
         .apply(
@@ -493,7 +536,7 @@ fn ensure_protected_policies_materialises_kr_once() {
         .apply(&[allow_override("KR", FUTURE)], at(NOW), None)
         .unwrap();
     let revision = store.revision().unwrap();
-    assert_eq!(store.ensure_protected_policies().unwrap(), [KR]);
+    assert_eq!(store.ensure_protected_policies(&kr()).unwrap(), [KR]);
     assert_eq!(store.revision().unwrap(), revision + 1);
     let snapshot = store.snapshot().unwrap();
     assert_eq!(snapshot.policies.get(&KR), Some(&Action::Allow));
@@ -501,7 +544,7 @@ fn ensure_protected_policies_materialises_kr_once() {
         snapshot.overrides.is_empty(),
         "set_policy semantics clear KR overrides"
     );
-    assert!(store.ensure_protected_policies().unwrap().is_empty());
+    assert!(store.ensure_protected_policies(&kr()).unwrap().is_empty());
     assert_eq!(store.revision().unwrap(), revision + 1);
 
     store.replace_countries(&catalog(&[("US", 1, 1)])).unwrap();
@@ -509,7 +552,7 @@ fn ensure_protected_policies_materialises_kr_once() {
         .apply(&[Mutation::RemovePolicy(KR)], at(NOW), None)
         .unwrap();
     assert!(
-        store.ensure_protected_policies().unwrap().is_empty(),
+        store.ensure_protected_policies(&kr()).unwrap().is_empty(),
         "KR not in catalog"
     );
 }

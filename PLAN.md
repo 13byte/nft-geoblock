@@ -221,7 +221,7 @@ Exit codes (tested, listed by `nft-geoblock schema`):
 | 3 | unhealthy: the `status`/`doctor`/`check` report says unhealthy or the `reconcile` deep check stopped on an error (the document is still `ok:true`), or an apply left a table that does not verify (`kernel_unhealthy`) |
 | 4 | busy: writer lock held by another process |
 | 5 | a policy change or a published dataset was saved but its apply or verification failed |
-| 6 | precondition: missing database or dataset, not root, installer transaction pending |
+| 6 | precondition: missing database or dataset, not root, installer transaction pending, a change refused by the SSH pre-check (section 12) |
 
 Error codes are lower snake case, unique, defined in one enum per crate with `code()`, and listed
 by `nft-geoblock schema`. A test asserts the documented table equals the code.
@@ -503,3 +503,71 @@ because it names what that implementation wrote or read: its paths
 (`/var/lib/geoip-firewall`, `geoip-rules.db`), its `GEOIP_*` variables, its
 `GEOIP-ACCEPT-`/`GEOIP-DROP-` prefixes and its Python package `geoip_firewall`. A rename never touches these by substring: search for `geoip` and `gfw` and decide
 each hit.
+
+## 12. Configuration file and SSH pre-check (added after 3.0.1)
+
+Sections 0 to 11 describe 3.0, where `KR` was a compile-time constant. This section records
+what changed to make the tool usable where `KR` is not the operator's country, and why.
+
+**Protected countries are a value, not a constant.** `geoblock_core::country::ProtectedCountries`
+(at least one code, ascending, no duplicates; default `[KR]`) is carried by `Settings` and
+passed to everything that used the constant: `BlockableCountry::new`, `PolicyMap::new`,
+`effective_rules`, `policy_shape` (the `PolicyShape` keeps the set it was built for, so
+`decide`, `shape_hash` and the chain builder need no extra argument), `compile`,
+`compile_policy`, `check_preconditions`. With the default set every vector, golden and hash is
+unchanged.
+
+- *Not empty.* Every table variant keeps the management path open through the protected
+  countries (section 2.2: the `always` maps precede everything but `established`), and
+  `TablePlan` cannot be built without their ranges. An empty set would turn that invariant
+  into "nobody is safe by construction"; an operator who wants no country always accepted
+  still has to name the one they manage the host from. Several countries are allowed.
+- *A change of the set is a full apply.* The set decides which ranges are in `always4/6` and
+  which in `src4/6`; a policy apply rewrites chains only. The proof records the set it was
+  compiled for (`NftProof::protected`, absent for the default so a default proof keeps its
+  3.0 form and an upgraded host does not re-apply), and `decide::plan` answers
+  `Full(Protected)` for any other set.
+- *Sanity limits belong to a country.* The oracle's "KR has at least 1000 IPv4 ranges" and the
+  3.0 ceiling of 2^28 addresses describe one country's address space: the United States alone
+  covers several times that ceiling. So the limits are per protected country
+  (`dataset.sanity.<CC>`, `GEOBLOCK_<CC>_MIN_IPV4_THRESHOLD`, `GEOBLOCK_<CC>_MAX_IPV4_ADDRESSES`:
+  the existing `KR` variables are the `KR` case of the pattern), only `KR` has built-in
+  values, and any other country is checked only for having ranges in both families until its
+  limits are configured. The error codes keep their names.
+
+**The configuration file is a front end to the variables.** `/etc/nft-geoblock/config.toml` is
+parsed strictly (`geoblock_state::config`) and lowered into the same `GEOBLOCK_*` names and
+texts the environment uses; `Settings::from_map` and `Programs::from_map` resolve the merged
+map. One resolution path gives the precedence default < file < environment for free and
+keeps a setting's meaning independent of its source. Strictness lives in the file parser
+only: the environment keeps the oracle's lenient fallbacks, which hosts may rely on. The
+default path follows the rule of the log directory: `/etc` only for the default state
+directory, `<state dir>/config.toml` otherwise, so tests and second instances are hermetic
+without a variable of their own. The file must be root-owned (or the caller's) and not group-
+or world-writable, like a program override: it decides who is always accepted.
+
+**The SSH pre-check refuses; it never configures.** Deriving the protected country from the
+client address was rejected: the address may be a VPN or a jump host. Instead a change that
+would drop new connections from the source of a live session is refused before it is stored
+or applied (`geoblock_ops::sshguard`), with `--allow-lockout` as the explicit way past.
+
+- *What a session is.* An `SSH_CONNECTION` in a process environment whose four values are an
+  established connection in `/proc/net/tcp{,6}`. The variable alone can be stale (a terminal
+  multiplexer, a daemon started from a login); the socket table alone counts every scanner
+  that holds the port open, which on an internet-facing host would make the check refuse at
+  random and teach operators to always pass the override. The intersection is the set of
+  authenticated, live logins, needs no sshd port and no login manager, and is empty in
+  another network namespace (the namespace suites) and inside the units' sandbox.
+- *Where it runs.* Policy commands: inside the store transaction, on the rows as they would
+  be committed, so the judged policy is exactly the stored one and a refusal stores nothing.
+  `reconcile`, `update`, boot: only before the first apply of a protected set (nothing ever
+  applied, or the proof was compiled for another set). Every other apply must follow the
+  stored policy whoever is logged in: an expired temporary rule that stayed in force because
+  its beneficiary kept a session open would be a hole.
+- *What is refused.* Only a transition: the source is accepted by the shape in force and
+  dropped by the new one. A session that an earlier, deliberate change shut out does not
+  turn every later command into a refusal.
+- *Limits.* The established session itself is never at risk (rule 1 of the layout). The
+  units cannot read other processes' environments, so an apply by a unit is unchecked: the
+  README enables the units after the first command. A login without any process (`ssh -N`)
+  is not seen.

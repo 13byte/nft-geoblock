@@ -18,8 +18,9 @@ use crate::publish::{PublishOutcome, is_staging_name, prune, publish};
 use crate::recover::{JournalRecovery, recover_publication};
 use crate::step::{Mode, Step, inject};
 use crate::testutil::{Fixture, dataset_a, dataset_b, dataset_c, encoded, now, source};
-use geoblock_core::country::KR;
+use geoblock_core::country::{CountryCode, KR, ProtectedCountries};
 use geoblock_core::dataset::CatalogCounts;
+use geoblock_state::SanityLimits;
 use geoblock_state::runtime::DATASET_FRESHNESS;
 
 fn run(
@@ -158,10 +159,14 @@ fn preconditions_fail_before_anything_changes() {
     );
     assert!(!fx.settings.datasets_dir.exists());
 
-    fx.settings.kr_min_ipv4_threshold = 2;
+    fx.settings.sanity.entry(KR).or_default().min_ipv4_ranges = Some(2);
     let error = run(&mut fx, &dataset_a(), "x").expect_err("threshold");
     assert_eq!(error.code(), Code::KrSanityThreshold);
-    fx.settings.kr_min_ipv4_threshold = -5;
+    assert_eq!(
+        error.to_string(),
+        "MMDB sanity check failed: KR has 1 IPv4 ranges (expected >= 2)"
+    );
+    fx.settings.sanity.entry(KR).or_default().min_ipv4_ranges = Some(-5);
     publish_ok(&mut fx, &dataset_a(), "negative threshold never fails");
 
     let mut fx = Fixture::new("ceiling");
@@ -170,14 +175,21 @@ fn preconditions_fail_before_anything_changes() {
         &["203.0.113.0/24", "203.0.113.0/25"],
         &["2001:db8:1::/48"],
     )]);
-    fx.settings.kr_max_ipv4_addresses = 255;
+    fx.settings.sanity.entry(KR).or_default().max_ipv4_addresses = Some(255);
     let error = run(&mut fx, &overlapping, "x").expect_err("ceiling");
     assert!(
-        matches!(error, DatasetError::KrAddressCeiling { observed: 256, .. }),
+        matches!(
+            error,
+            DatasetError::KrAddressCeiling {
+                country: KR,
+                observed: 256,
+                ..
+            }
+        ),
         "{error:?}"
     );
     assert!(!fx.settings.datasets_dir.exists());
-    fx.settings.kr_max_ipv4_addresses = 256;
+    fx.settings.sanity.entry(KR).or_default().max_ipv4_addresses = Some(256);
     publish_ok(&mut fx, &overlapping, "overlaps count once");
 
     let mut fx = Fixture::new("not-a-pointer");
@@ -185,6 +197,80 @@ fn preconditions_fail_before_anything_changes() {
     let error = run(&mut fx, &dataset_a(), "x").expect_err("pointer");
     assert!(error.to_string().contains("not a symlink"), "{error}");
     assert!(!fx.settings.datasets_dir.exists());
+}
+
+/// Settings whose protected countries are `codes`, each with `limits`.
+fn protecting(fx: &mut Fixture, codes: &[&str], limits: SanityLimits) {
+    let codes = codes
+        .iter()
+        .map(|code| CountryCode::from_canonical(code).expect("code"));
+    fx.settings.protected = ProtectedCountries::new(codes).expect("protected");
+    fx.settings.sanity = fx
+        .settings
+        .protected
+        .iter()
+        .map(|code| (code, limits))
+        .collect();
+}
+
+#[test]
+fn preconditions_follow_the_configured_protected_countries() {
+    let us = CountryCode::from_canonical("US").expect("code");
+    let none = SanityLimits::default();
+
+    // KR is an ordinary country now: a dataset without it publishes, one without US does not.
+    let mut fx = Fixture::new("protected-us");
+    protecting(&mut fx, &["US"], none);
+    let error = run(&mut fx, &dataset_a(), "x").expect_err("no US");
+    assert!(
+        matches!(&error, DatasetError::DatasetIncomplete(codes) if codes == &[us]),
+        "{error:?}"
+    );
+    let no_kr = encoded(&[("US", &["198.51.100.0/24"], &["2001:db8:2::/48"])]);
+    publish_ok(&mut fx, &no_kr, "KR is not needed");
+
+    // Every protected country needs both families; all the missing ones are named.
+    let mut fx = Fixture::new("protected-both");
+    protecting(&mut fx, &["US", "KR"], none);
+    let us_v4_only = encoded(&[("US", &["198.51.100.0/24"], &[])]);
+    let error = run(&mut fx, &us_v4_only, "x").expect_err("incomplete");
+    assert!(
+        matches!(&error, DatasetError::DatasetIncomplete(codes) if codes == &[KR, us]),
+        "{error:?}"
+    );
+
+    // The limits are each country's own, and the failing country is named.
+    let mut fx = Fixture::new("protected-limits");
+    protecting(&mut fx, &["KR", "US"], none);
+    let floor = fx.settings.sanity.entry(us).or_default();
+    floor.min_ipv4_ranges = Some(2);
+    let error = run(&mut fx, &dataset_b(), "x").expect_err("US threshold");
+    assert!(
+        matches!(
+            error,
+            DatasetError::KrSanityThreshold {
+                country,
+                observed: 1,
+                threshold: 2
+            } if country == us
+        ),
+        "{error:?}"
+    );
+    assert_eq!(
+        error.to_string(),
+        "MMDB sanity check failed: US has 1 IPv4 ranges (expected >= 2)"
+    );
+    let limits = fx.settings.sanity.entry(us).or_default();
+    limits.min_ipv4_ranges = Some(1);
+    limits.max_ipv4_addresses = Some(255);
+    let error = run(&mut fx, &dataset_b(), "x").expect_err("US ceiling");
+    assert_eq!(
+        error.to_string(),
+        "MMDB sanity check failed: US covers 256 IPv4 addresses (expected <= 255)"
+    );
+    assert!(!fx.settings.datasets_dir.exists());
+    fx.settings.sanity.entry(us).or_default().max_ipv4_addresses = Some(256);
+    publish_ok(&mut fx, &dataset_b(), "within every limit");
 }
 
 #[test]

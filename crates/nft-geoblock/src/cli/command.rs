@@ -44,7 +44,10 @@ pub enum Command {
         kind: Option<RuleKind>,
     },
     /// `allow`, `block`, `remove`, `allow-all`, `block-all`.
-    Policy(PolicyRequest),
+    Policy {
+        request: PolicyRequest,
+        allow_lockout: bool,
+    },
     Explain {
         address: String,
     },
@@ -59,11 +62,14 @@ pub enum Command {
     Reconcile {
         deep: bool,
         force_full: bool,
+        allow_lockout: bool,
     },
     Update {
         apply: bool,
+        allow_lockout: bool,
         url: Option<String>,
     },
+    Config,
     Logs(LogsOptions),
     AdminBootRestore,
     AdminRecoverPublication,
