@@ -27,16 +27,24 @@ mode. The repository is written to be operated and maintained by agents:
   "The SSH pre-check").
 - Every change is one `nft -f` transaction, so the kernel never holds an intermediate state. A
   timer re-verifies the table every minute and repairs drift.
-- Accepted and dropped packets are logged (rate-limited per country) and written as JSON Lines.
+- The kernel holds only the exceptions: when most countries are blocked, the allowed ranges;
+  when most are allowed, the blocked ones. Everything else, addresses no country lists
+  included, falls through to the default verdict.
+- Accepted connections and dropped packets are logged through nflog to the tool's own log
+  daemon, which adds the country of the source and writes JSON Lines. Nothing goes through
+  the kernel log or syslog.
 
 ## Requirements
 
 - Linux with nftables (`nft`), systemd and root.
 - OpenSSH `sshd` (the SSH ports are read from `sshd -T`).
-- syslog-ng (configuration version 4.2 or later) and logrotate, for the packet logs.
+- A kernel with nflog (`nfnetlink_log`, in every distribution kernel), for the packet logs.
+  No syslog daemon and no logrotate are needed.
 - Rust 1.100.1 to build (`rust-toolchain.toml`).
-- Memory: applying the full DB-IP dataset takes about 1 GB at its peak (the tool and `nft`
-  together, kernel memory included); the units allow 2 GB (`MemoryMax=`).
+- Memory: applying the full DB-IP dataset with a few countries allowed takes about 160 MB at
+  its peak (the tool and `nft` together, kernel memory included) and well under a second;
+  the worst policy, half of the countries on each side, about 340 MB and 3 s. The units allow
+  2 GB (`MemoryMax=`); the log daemon uses about 35 MB and is allowed 512 MB.
 
 ## Build
 
@@ -54,11 +62,31 @@ There is no installer for a new host; the files are few. As root:
 |---|---|
 | `target/release/nft-geoblock` | `/usr/local/nft-geoblock/current/bin/nft-geoblock` (the path the units start), linked from `/usr/local/bin/nft-geoblock` |
 | `config/systemd/*` | `/etc/systemd/system/` |
-| `config/syslog-ng-nft-geoblock.conf` | `/etc/syslog-ng/conf.d/10-nft-geoblock.conf`, with `@SYSLOG_NG_SOURCE@` replaced by the name of the syslog-ng source that carries kernel messages |
-| `config/logrotate-nft-geoblock` | `/etc/logrotate.d/nft-geoblock`, with `@SYSLOG_NG_REOPEN@` replaced by the command that makes syslog-ng reopen its files (for example `/usr/bin/systemctl kill -s HUP syslog-ng.service`) |
 | `config/config.toml` (optional) | `/etc/nft-geoblock/config.toml`, root:root 0644: every key is commented out and shows its default; edit it to change a setting (see "Configuration") |
 
-Then `systemctl daemon-reload` and reload syslog-ng. Do not enable the units yet.
+Then `systemctl daemon-reload`. Do not enable the units yet.
+
+### Upgrading from 3.0
+
+Version 3.0 wrote the packet logs through the kernel log, a syslog-ng snippet and a logrotate
+file. They are no longer used. After installing the new binary and units as above:
+
+```
+systemctl daemon-reload
+nft-geoblock reconcile                      # replaces the table; it logs through nflog from now on
+systemctl enable --now nft-geoblock-logd.service
+nft-geoblock admin remove-legacy-logging    # removes /etc/syslog-ng/conf.d/10-nft-geoblock.conf and
+                                            # /etc/logrotate.d/nft-geoblock, reloads syslog-ng
+nft-geoblock doctor
+```
+
+`admin remove-legacy-logging` removes those two files only, and only when they are the ones
+this tool shipped (their first line says so); a file somebody replaced is left in place and
+reported. It reloads a running syslog-ng only when it removed the snippet, and changes nothing
+else of syslog-ng's or logrotate's configuration. Until it has run, `doctor` reports
+`legacy_log_config`. Existing `access.jsonl` and `drop.jsonl` files stay as they are; the log
+daemon appends to them and rotates them from now on. syslog-ng and logrotate themselves are
+not removed: other software of the host may use them.
 
 ## First run
 
@@ -79,9 +107,10 @@ nft-geoblock list                      # every country: KR allowed, the rest blo
 nft-geoblock explain 203.0.113.5       # the verdict a source address gets from the stored policy
 nft-geoblock allow US                  # FIRST policy command: stores the rule and applies the
                                        # whole table (KR and US accepted, the rest dropped)
-nft-geoblock allow JP                  # later changes rewrite only what changed, at once
+nft-geoblock allow JP                  # every later change replaces the table in one transaction
 nft-geoblock status                    # exit 0 and healthy when kernel and policy agree
-systemctl enable --now nft-geoblock.service nft-geoblock-reconcile.timer nft-geoblock-update.timer
+systemctl enable --now nft-geoblock.service nft-geoblock-logd.service \
+    nft-geoblock-reconcile.timer nft-geoblock-update.timer
 ```
 
 Enable the units last, as above: they apply the stored policy without the SSH pre-check.
@@ -104,6 +133,11 @@ error[ssh_lockout]: refused: new SSH connections from 203.0.113.5 (US) would be 
 | `nft-geoblock.service` | boot, before the network is up | `admin boot-restore`: restores the policy, or the rescue table |
 | `nft-geoblock-reconcile.timer` | every minute | `reconcile`: expires temporary rules, verifies the table, applies what is needed |
 | `nft-geoblock-update.timer` | monthly, the 2nd at 03:00 (up to 1 h random delay, persistent) | `update`: fetches the new dataset, publishes it, reconciles |
+| `nft-geoblock-logd.service` | always running | `logd`: receives the packets the table logs, writes `access.jsonl` and `drop.jsonl`, rotates them |
+
+The log daemon only reads the state directory and holds no lock; the table filters the same
+whether it runs or not. While it is stopped, logged packets are not recorded (the kernel
+discards them), and `doctor` reports the unit.
 
 ## Dataset
 
@@ -142,7 +176,10 @@ deep_interval = 86400
 |---|---|---|---|
 | `protected_countries` | `GEOBLOCK_PROTECTED_COUNTRIES` (codes separated by commas) | `["KR"]` | the countries that are always accepted and cannot be blocked; each needs IPv4 and IPv6 ranges in the dataset |
 | `dataset.sanity.<CC>.min_ipv4_ranges`, `dataset.sanity.<CC>.max_ipv4_addresses` | `GEOBLOCK_<CC>_MIN_IPV4_THRESHOLD`, `GEOBLOCK_<CC>_MAX_IPV4_ADDRESSES` | `1000` and `268435456` for `KR`; none for any other country | a new dataset is refused when the protected country `<CC>` has fewer IPv4 ranges or covers more IPv4 addresses than this (the numbers describe one country's address space, so only `KR` has them built in) |
-| `logging.accept_log_rate` | `GEOBLOCK_ACCEPT_LOG_RATE` | `1/min` | rate limit of the accept log rules (`N/sec`, `N/min`, `N/hour`, `N/day`) |
+| `logging.accept_log_rate` | `GEOBLOCK_ACCEPT_LOG_RATE` | `unlimited` | accepted connections: at most this many records per source address and source port (`N/sec`, `N/min`, `N/hour`, `N/day`) |
+| `logging.drop_log_rate` | `GEOBLOCK_DROP_LOG_RATE` | `unlimited` | dropped packets: at most this many records per address family, with a burst of 10 |
+| `logging.nflog_group` | `GEOBLOCK_NFLOG_GROUP` | `4237` | the nflog group the table logs to and the log daemon listens on; change it only when another program uses that group |
+| `logging.max_file_bytes`, `logging.keep_files` | `GEOBLOCK_LOG_MAX_BYTES`, `GEOBLOCK_LOG_KEEP_FILES` | `67108864` (64 MiB), `8` | a packet log is rotated before it grows past this size; this many rotated files are kept of each |
 | `reconcile.deep_interval` | `GEOBLOCK_RECONCILE_DEEP_INTERVAL` | `86400` | seconds between full element comparisons |
 | `reconcile.lock_timeout`, `update.lock_timeout` | `GEOBLOCK_RECONCILE_LOCK_TIMEOUT`, `GEOBLOCK_UPDATE_LOCK_TIMEOUT` | `30`, `300` | seconds to wait for the writer lock (`inf` waits forever) |
 | `paths.var_dir` | `GEOBLOCK_VAR_DIR` | `/var/lib/nft-geoblock` | state: `rules.db`, `datasets/`, `dataset-current`, `locks/` |
@@ -162,6 +199,11 @@ file owned by root (or the user running the command) and not writable by group o
 not the default one (`GEOBLOCK_VAR_DIR` set to something else) the file is
 `<state dir>/config.toml`, so a second instance or a test never reads the host's `/etc`.
 
+A changed `logging.accept_log_rate`, `logging.drop_log_rate` or `logging.nflog_group` reaches
+the kernel with the next `reconcile`, which replaces the table. The log daemon reads its
+settings when it starts: after changing `logging.nflog_group`, `logging.max_file_bytes` or
+`logging.keep_files`, run `systemctl restart nft-geoblock-logd.service`.
+
 Changing `protected_countries` changes the policy: the next `reconcile` (the timer runs it
 every minute) replaces the whole table. A country that is no longer protected follows its own
 rule again, and is blocked when it has none; run `nft-geoblock list` after the change. The
@@ -177,7 +219,7 @@ nft-geoblock allow CC [--duration 30m|24h|7d|1w]   # permanent, or temporary wit
 nft-geoblock block CC [--duration ...]
 nft-geoblock remove CC                             # back to the default
 nft-geoblock allow-all | block-all [--except CC]...
-nft-geoblock explain IP                            # country, matched rule, verdict, log prefix
+nft-geoblock explain IP                            # country, matched rule, verdict, log record
 nft-geoblock counters [--nonzero]
 nft-geoblock reconcile [--deep] [--force-full]
 nft-geoblock update [--no-apply] [--url URL]
@@ -198,9 +240,12 @@ The complete reference of commands, flags, JSON output and error codes is
 
 All logs are JSON Lines in `/var/log/nft-geoblock/`:
 
-- `access.jsonl`, `drop.jsonl`: one record per logged packet, written by syslog-ng from the
-  kernel log (prefixes `GEOBLOCK-ACCEPT-<TOKEN>: ` and `GEOBLOCK-DROP-<TOKEN>: `) and rotated
-  daily by logrotate.
+- `access.jsonl`, `drop.jsonl`: one record per logged packet. The table sends accepted new
+  connections and dropped packets to an nflog group; `nft-geoblock-logd.service` receives
+  them, looks up the country of the source address in an index of the active dataset (`cc`: a
+  country code, `STATIC` for the private and Cloudflare networks, `UNKNOWN` for an address no
+  country lists) and appends the record. It rotates each file by size: `<file>.1`, then
+  `<file>.2.gz` and older, compressed.
 - `ops.jsonl`, `update.jsonl`: the tool's own operation and update events, rotated by the tool.
 
 ```json
@@ -210,6 +255,24 @@ All logs are JSON Lines in `/var/log/nft-geoblock/`:
 `nft-geoblock logs` reads them: a human line per record by default, the stored objects with
 `--json`, `--follow` to keep reading, `--country`, `--verdict` and `--src` to select packet
 records. The record schema is in [AGENTS.md](AGENTS.md), "Log records".
+
+**Log volume.** By default nothing is rate-limited: every accepted new connection and every
+dropped packet becomes a record of about 170 bytes. A scan or a flood against the host is
+therefore written as fast as it arrives: about 17 MB per second at 100,000 packets per second,
+and most of one processor core for the daemon at several hundred thousand. Disk use stays
+bounded, because each of the two files is rotated at `max_file_bytes` and only `keep_files`
+rotated files are kept (with the defaults at most 64 MiB plus eight older files of each,
+compressed from the second on); a flood costs disk writes and processor time and pushes older
+records out. To bound the volume itself, set `logging.drop_log_rate` (for example `"30/min"`)
+and, on a host with many accepted connections, `logging.accept_log_rate`. `doctor` reports
+`log_rate_unlimited` (information) while a rate is unlimited.
+
+When packets arrive faster than the daemon reads them, the kernel discards log messages, never
+packets: filtering is not affected. The daemon counts what was lost (gaps in the kernel's
+sequence numbers, and its buffer-overrun errors) and writes a `lost` event to `ops.jsonl`, at
+most every 10 seconds; `doctor` reports `log_records_lost` while such an event is among the
+recent operations. On the development host no record was lost up to about 760,000 logged
+packets per second, the most the test could send.
 
 ## SSH ports and the rescue table
 
