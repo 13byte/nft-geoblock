@@ -25,8 +25,9 @@ use geoblock_kernel::probe::ProbeResult;
 use geoblock_kernel::verify::KernelState;
 use geoblock_ops::{
     ApplyMode, ApplyReport, BootReport, CheckReport, CountryRow, DatasetStatus, DeepReport,
-    Explanation, KernelStatus, MatchedRule, MigrateDbReport, MutationReport, Problem, Publication,
-    ReconcileReport, RecoverReport, Severity, StatusReport, StepReport, UpdateReport, VerifyTier,
+    Explanation, KernelStatus, LegacyFile, LegacyLoggingReport, LegacyOutcome, MatchedRule,
+    MigrateDbReport, MutationReport, Problem, Publication, ReconcileReport, RecoverReport,
+    Severity, StatusReport, StepReport, UpdateReport, VerifyTier,
 };
 use nft_geoblock::cli::output;
 use nft_geoblock::cmd::{self, Body, Out, Reply};
@@ -103,8 +104,8 @@ fn case(
 
 fn apply() -> ApplyReport {
     ApplyReport {
-        mode: ApplyMode::Policy,
-        tier: VerifyTier::Shallow,
+        mode: ApplyMode::Full,
+        tier: VerifyTier::None,
         kernel_state: KernelState::Healthy,
         detail: String::new(),
         policy_hash: hex('b'),
@@ -316,7 +317,8 @@ fn read_cases(seen: &mut BTreeSet<&'static str>) {
                 country: Some(cc("CN")),
                 matched: MatchedRule::Country,
                 verdict: Verdict::Drop,
-                log_prefix: Some("GEOBLOCK-DROP-CN: ".into()),
+                log_prefix: Some("GEOBLOCK-DROP".into()),
+                log_cc: Some("CN".into()),
                 policy_hash: hex('b'),
                 dataset_sha256: hex('d'),
             },
@@ -324,12 +326,12 @@ fn read_cases(seen: &mut BTreeSet<&'static str>) {
         )
     });
     let chains = vec![ChainCounters {
-        chain: "c4_CN".into(),
+        chain: "dflt4".into(),
         rules: vec![
             RuleCounter {
                 packets: 12,
                 bytes: 720,
-                log_prefix: Some("GEOBLOCK-DROP-CN: ".into()),
+                log_prefix: Some("GEOBLOCK-DROP".into()),
                 verdict: None,
                 comment: None,
             },
@@ -445,6 +447,35 @@ fn writer_cases(seen: &mut BTreeSet<&'static str>) {
             )
         },
     );
+    case(
+        seen,
+        "admin-remove-legacy-logging",
+        "admin remove-legacy-logging",
+        0,
+        |out| {
+            out.plain(
+                &LegacyLoggingReport {
+                    files: vec![
+                        LegacyFile {
+                            path: "/etc/syslog-ng/conf.d/10-nft-geoblock.conf".into(),
+                            outcome: LegacyOutcome::Removed,
+                            reason: None,
+                        },
+                        LegacyFile {
+                            path: "/etc/logrotate.d/nft-geoblock".into(),
+                            outcome: LegacyOutcome::Kept,
+                            reason: Some(
+                                "not a file nft-geoblock installed (no contract header)".into(),
+                            ),
+                        },
+                    ],
+                    reloaded: vec!["syslog-ng@default.service".into()],
+                    reload_errors: vec![],
+                },
+                ExitStatus::Success,
+            )
+        },
+    );
     case(seen, "admin-migrate-db", "admin migrate-db", 0, |out| {
         out.plain(
             &MigrateDbReport {
@@ -495,7 +526,8 @@ fn every_command_report_matches_its_goldens() {
     let documented: BTreeSet<&str> = nft_geoblock::cli::spec::COMMANDS
         .iter()
         .map(|spec| spec.name)
-        .filter(|name| !["help", "schema", "logs"].contains(name))
+        // `logs` streams and `logd` runs until it is stopped: neither prints a document.
+        .filter(|name| !["help", "schema", "logs", "logd"].contains(name))
         .collect();
     assert_eq!(seen, documented);
 }
@@ -522,7 +554,7 @@ fn error_envelopes_match_their_goldens() {
         sessions: vec![geoblock_ops::LockedOutSession {
             address: "203.0.113.5".into(),
             country: Some(cc("US")),
-            log_prefix: Some("GEOBLOCK-DROP-US: ".into()),
+            log_prefix: Some("GEOBLOCK-DROP".into()),
         }],
     });
     let config = CliError::Ops(geoblock_ops::OpsError::State(
@@ -711,7 +743,10 @@ fn doctor_report() -> geoblock_ops::DoctorReport {
                 file("ops_log", "/tmp/logs/ops.jsonl"),
                 file("update_log", "/tmp/logs/update.jsonl"),
             ],
-            syslog_ng_config: file("syslog_ng", "/tmp/syslog-ng-nft-geoblock.conf"),
+            nflog_group: 4237,
+            accept_log_rate: "unlimited".into(),
+            drop_log_rate: "30/min".into(),
+            legacy_configs: vec!["/etc/logrotate.d/nft-geoblock".into()],
         },
         operations: OperationsSection {
             ok: true,

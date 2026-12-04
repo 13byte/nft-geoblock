@@ -13,6 +13,7 @@
 use std::path::Path;
 use std::time::Duration;
 
+use geoblock_core::rate::LogRate;
 use geoblock_state::config::{KEYS, PROTECTED_COUNTRIES_KEY, Source, sanity_keys};
 use geoblock_state::settings::PROTECTED_COUNTRIES_VAR;
 use serde::Serialize;
@@ -59,7 +60,11 @@ fn timeout(value: Option<Duration>) -> Value {
 fn fixed_value(ctx: &Ctx, var: &str) -> Value {
     let s = &ctx.settings;
     match var {
-        "GEOBLOCK_ACCEPT_LOG_RATE" => Value::from(s.accept_log_rate.as_python()),
+        "GEOBLOCK_ACCEPT_LOG_RATE" => Value::from(LogRate::text_of(s.logging.accept_rate)),
+        "GEOBLOCK_DROP_LOG_RATE" => Value::from(LogRate::text_of(s.logging.drop_rate)),
+        "GEOBLOCK_NFLOG_GROUP" => json!(s.logging.group),
+        "GEOBLOCK_LOG_MAX_BYTES" => json!(s.log_rotation.max_bytes),
+        "GEOBLOCK_LOG_KEEP_FILES" => json!(s.log_rotation.keep),
         "GEOBLOCK_RECONCILE_DEEP_INTERVAL" => seconds(s.reconcile_deep_interval),
         "GEOBLOCK_RECONCILE_LOCK_TIMEOUT" => timeout(s.reconcile_lock_timeout),
         "GEOBLOCK_UPDATE_LOCK_TIMEOUT" => timeout(s.update_lock_timeout),
@@ -76,7 +81,6 @@ fn fixed_value(ctx: &Ctx, var: &str) -> Value {
         "GEOBLOCK_LOCK_DIR" => path(&s.lock_dir),
         "GEOBLOCK_OPS_LOG_FILE" => path(&s.ops_log_file),
         "GEOBLOCK_UPDATE_LOG_FILE" => path(&s.update_log_file),
-        "GEOBLOCK_SYSLOG_NG_CONFIG" => path(&s.syslog_ng_config),
         "GEOBLOCK_PROC_DIR" => path(&s.proc_dir),
         "GEOBLOCK_NFT" => path(&ctx.programs.nft),
         "GEOBLOCK_SSHD" => path(&ctx.programs.sshd),
@@ -186,10 +190,15 @@ mod tests {
             find(&report, "dataset.sanity.KR.max_ipv4_addresses"),
             (&json!(268_435_456), Source::Default)
         );
-        assert_eq!(
-            find(&report, "logging.accept_log_rate"),
-            (&json!("1/min"), Source::Default)
-        );
+        for (key, value) in [
+            ("logging.accept_log_rate", json!("unlimited")),
+            ("logging.drop_log_rate", json!("unlimited")),
+            ("logging.nflog_group", json!(4237)),
+            ("logging.max_file_bytes", json!(67_108_864)),
+            ("logging.keep_files", json!(8)),
+        ] {
+            assert_eq!(find(&report, key), (&value, Source::Default), "{key}");
+        }
         assert_eq!(
             find(&report, "reconcile.deep_interval"),
             (&json!(86400.0), Source::Default)
@@ -246,7 +255,8 @@ mod tests {
             "protected_countries = [\"US\", \"DE\"]\n\
              [dataset.sanity.US]\nmin_ipv4_ranges = 20000\n\
              [reconcile]\ndeep_interval = 3600\nlock_timeout = inf\n\
-             [logging]\naccept_log_rate = \"5/sec\"\n",
+             [logging]\naccept_log_rate = \"5/sec\"\ndrop_log_rate = \"30/min\"\n\
+             keep_files = 3\n",
         );
         let from_file = report(&env(&[("GEOBLOCK_VAR_DIR", &var)])).unwrap();
         assert!(from_file.file_present);
@@ -285,9 +295,18 @@ mod tests {
             find(&from_file, "logging.accept_log_rate"),
             (&json!("5/sec"), Source::File)
         );
+        assert_eq!(
+            find(&from_file, "logging.drop_log_rate"),
+            (&json!("30/min"), Source::File)
+        );
+        assert_eq!(
+            find(&from_file, "logging.keep_files"),
+            (&json!(3), Source::File)
+        );
 
         let with_env = report(&env(&[
             ("GEOBLOCK_VAR_DIR", &var),
+            ("GEOBLOCK_DROP_LOG_RATE", "unlimited"),
             ("GEOBLOCK_PROTECTED_COUNTRIES", "KR"),
             ("GEOBLOCK_KR_MIN_IPV4_THRESHOLD", "7"),
             ("GEOBLOCK_RECONCILE_DEEP_INTERVAL", "60"),
@@ -312,6 +331,11 @@ mod tests {
         assert_eq!(
             find(&with_env, "logging.accept_log_rate"),
             (&json!("5/sec"), Source::File)
+        );
+        // The environment can lift a limit the file sets.
+        assert_eq!(
+            find(&with_env, "logging.drop_log_rate"),
+            (&json!("unlimited"), Source::Env)
         );
 
         // A broken file is the error of every command, with the file and the key.

@@ -19,6 +19,7 @@ pub mod doctor;
 pub mod explain;
 pub mod info;
 pub mod list;
+pub mod logd;
 pub mod logs;
 pub mod policy;
 pub mod reconcile;
@@ -180,6 +181,7 @@ pub fn execute(
             expect_prefix.as_deref(),
         )),
         Command::Logs(options) => logs::run(&ctx()?, options, out.json),
+        Command::Logd => logd::run(&ctx()?),
         Command::Status => status::run(&ctx()?, out, now),
         Command::Doctor { deep } => Ok(doctor::run(&ctx()?, out, *deep, now)),
         Command::List {
@@ -194,10 +196,7 @@ pub fn execute(
         Command::Config => Ok(config::run(&ctx()?, out)),
         Command::Explain { address } => explain::run(&ctx()?, out, address, now),
         Command::Counters { nonzero } => counters::run(&ctx()?, out, *nonzero),
-        Command::Render {
-            kind,
-            include_script,
-        } => render::run(&ctx()?, out, *kind, *include_script, now),
+        Command::Render { include_script } => render::run(&ctx()?, out, *include_script, now),
         Command::Check => check::run(&ctx()?, out, now),
         Command::Reconcile {
             deep,
@@ -218,6 +217,7 @@ pub fn execute(
         } => update::run(&ctx()?, out, *apply, *allow_lockout, url.as_deref(), now),
         Command::AdminBootRestore => admin::boot_restore(&ctx()?, out, now),
         Command::AdminRecoverPublication => admin::recover_publication(&ctx()?, out),
+        Command::AdminRemoveLegacyLogging => admin::remove_legacy_logging(&ctx()?, out),
         Command::AdminMigrateDb {
             database,
             drop_legacy,

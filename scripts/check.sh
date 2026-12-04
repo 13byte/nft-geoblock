@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
 # Contract: the one verifying command of this repository.
-#   scripts/check.sh           static checks and tests that never change a kernel, including the
-#                              syslog-ng snippet run by a private syslog-ng (tests/syslog-ng/run.sh;
-#                              fails when syslog-ng is not installed)
+#   scripts/check.sh           static checks and tests that never change a kernel
 #   scripts/check.sh --netns   the above plus the namespace suites (root required)
 # Output: human-readable step output on stderr, then exactly one JSON summary line on stdout:
 #   {"check":"nft-geoblock","ok":bool,"steps":[{"name":str,"ok":bool,"seconds":int}]}
@@ -106,7 +104,6 @@ contract_headers() {
 run_step fmt "${cargo_cmd[@]}" fmt --all -- --check
 run_step clippy "${cargo_cmd[@]}" clippy --workspace --all-targets --locked -- -D warnings
 run_step test "${cargo_cmd[@]}" test --workspace --locked
-run_step syslog-ng tests/syslog-ng/run.sh
 run_step contract-headers contract_headers
 run_step host-data-scan host_data_scan
 run_step docs scripts/check-docs.sh

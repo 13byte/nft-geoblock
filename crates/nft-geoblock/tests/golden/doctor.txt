@@ -51,6 +51,8 @@ lock.error: -
 lock.held: false
 lock.ok: true
 lock.owner: -
+log_pipeline.accept_log_rate: unlimited
+log_pipeline.drop_log_rate: 30/min
 log_pipeline.error: -
 log_pipeline.files.0.exists: false
 log_pipeline.files.0.mtime: -
@@ -72,12 +74,9 @@ log_pipeline.files.3.mtime: -
 log_pipeline.files.3.name: update_log
 log_pipeline.files.3.path: /tmp/logs/update.jsonl
 log_pipeline.files.3.size: -
+log_pipeline.legacy_configs: /etc/logrotate.d/nft-geoblock
+log_pipeline.nflog_group: 4237
 log_pipeline.ok: true
-log_pipeline.syslog_ng_config.exists: false
-log_pipeline.syslog_ng_config.mtime: -
-log_pipeline.syslog_ng_config.name: syslog_ng
-log_pipeline.syslog_ng_config.path: /tmp/syslog-ng-nft-geoblock.conf
-log_pipeline.syslog_ng_config.size: -
 ok: false
 operations.error: -
 operations.events: -

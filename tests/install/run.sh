@@ -1,44 +1,59 @@
 #!/usr/bin/env bash
-# Contract: the README's "Install", "First run" and "Units" sections, followed to the letter on
-#   a fresh host: a Debian container booted with systemd, with its own network namespace.
-#   Maintainer check for changes to the README, the units or the log pipeline files; not part
-#   of scripts/check.sh (it needs root, Docker and a network: Debian packages and the DB-IP
+# Contract: the README's "Install", "First run", "Units" and "Upgrading from 3.0" sections,
+#   followed to the letter on a fresh host: a Debian container booted with systemd, with its
+#   own network namespace.
+#   Maintainer check for changes to the README, the units or the log daemon; not part of
+#   scripts/check.sh (it needs root, Docker and a network: Debian packages and the DB-IP
 #   dataset are downloaded).
 #   Usage: tests/install/run.sh [--binary PATH] [--keep]
 #     --binary  the nft-geoblock binary to install (default target/release/nft-geoblock, built
 #               when absent; it must run on Debian 13's glibc)
 #     --keep    leave the container and the image in place for inspection (names on stderr)
 #   Steps:
-#     image    build debian:trixie-slim + systemd, nftables, syslog-ng-core, logrotate,
-#              openssh-server, ca-certificates (what "Requirements" lists).
+#     image    build debian:trixie-slim + systemd, nftables, openssh-server, ca-certificates
+#              (what "Requirements" lists), plus what only this test needs: iproute2 (a
+#              second namespace to send packets from) and syslog-ng-core and logrotate (the
+#              host a 3.0 installation ran on).
 #     boot     start it with systemd as PID 1. Not privileged: CAP_SYS_ADMIN and CAP_NET_ADMIN
 #              are added, /proc/sys stays read-only, so no host-wide setting can change.
-#     host     the part a real host already has: a running syslog-ng with a source for kernel
-#              messages. The kernel log of the host must not be read from a container, so the
-#              source is a FIFO the test writes kernel-format lines into.
-#     install  the five rows of the README table (the configuration template among them),
-#              `systemctl daemon-reload`, syslog-ng reload; syslog-ng and systemd accept the
-#              files; no unit is enabled, no table exists.
+#     legacy   what a 3.0 host has: a running syslog-ng with the 3.0 snippet and logrotate
+#              file of this tool (tests/install/legacy-3.0, as 3.0 shipped them, placeholders
+#              filled in) next to configuration that is not this tool's.
+#     install  the rows of the README table (the configuration template among them) and
+#              `systemctl daemon-reload`; systemd accepts the units; no unit is enabled, no
+#              table exists.
 #     first    the README command block: config (the installed template is read and leaves
 #              every default: KR protected); admin migrate-db; update --no-apply (the real
-#              download; still no table); list (only KR allowed); explain; allow US (the whole
-#              table, mode full); allow JP (mode policy); status (exit 0, healthy).
-#     units    `systemctl enable --now` of the three units as the README gives it; all active;
+#              download; still no table; the country index is in the bundle); list (only KR
+#              allowed); explain; allow US (the whole table, mode full); allow JP (mode full);
+#              status (exit 0, healthy).
+#     units    `systemctl enable --now` of the four units as the README gives it; all active;
 #              the reconcile and update services started once each end with Result=success
 #              under their own sandbox and limits.
-#     logs     an accept and a drop line arrive as access.jsonl and drop.jsonl (0640 root:root
-#              in a 0750 directory) with the documented fields; `nft-geoblock logs` shows the
-#              drop; `logrotate -f` with the README's reopen command leaves `<file>.1`, and
-#              the next line lands in a new file.
-#     doctor   `doctor --json`: ok, no problem.
+#     upgrade  "Upgrading from 3.0": doctor reports legacy_log_config; `admin
+#              remove-legacy-logging` removes the two files and reloads syslog-ng, which keeps
+#              running (the same process) with a valid configuration; every other file under
+#              /etc/syslog-ng and /etc/logrotate.d is byte-identical; a second run finds
+#              nothing.
+#     logs     real packets from a second namespace of the container (a veth pair), with
+#              sources the dataset gives to an allowed and to a blocked country and one it
+#              does not list: the log daemon, under its unit's sandbox, writes access.jsonl
+#              and drop.jsonl (0640 root:root in a 0750 directory) with the documented fields,
+#              the verdict and the `cc` that `explain` names for the source; `nft-geoblock
+#              logs` shows the drop; with `max_file_bytes` lowered in the configuration file
+#              and the daemon restarted, the access log rotates to `<file>.1` and
+#              `<file>.2.gz`, keeps no more than `keep_files`, and `logs` reads on into `.1`.
+#     doctor   `doctor --json`: ok; the only entry is the information that logging is not
+#              rate limited; with both rates set and a reconcile, no entry at all.
 #     reboot   restart the container (a new boot and a new, empty network namespace): the boot
 #              unit applies the whole table (mode full) before anything else is asked, status
-#              is healthy, both timers are active.
+#              is healthy, the log daemon and both timers are active.
 #     host     `nft list tables` of this host is the same before and after.
 #   Outputs: one line per step on stderr, then one JSON line on stdout
 #     {"suite":"install","ok":bool,"steps":[{"name","ok","detail"}]}. Exit 0 only when every
 #     step holds; 6 when not root or Docker is missing. The run stops at the first failing step.
-#   Must not: write this host's kernel tables, units, state or logs; publish a container port;
+#   Must not: write this host's kernel tables, units, state, logs or configuration (every
+#     command that writes runs through `box`, inside the container); publish a container port;
 #     leave the container or the image behind (unless --keep).
 set -euo pipefail
 
@@ -105,6 +120,12 @@ for expression in sys.argv[1:]:
         print("false: " + expression)
         sys.exit(1)' "$@"
 }
+# field <expression over d>: print one value of the JSON document on stdin.
+field() {
+    python3 -c 'import json, sys
+d = json.load(sys.stdin)
+print(eval(sys.argv[1]))' "$1"
+}
 # until_true <seconds> <command...>: poll once a second.
 until_true() {
     local limit="$1" waited=0
@@ -115,11 +136,6 @@ until_true() {
         sleep 1
     done
 }
-# kernel_line <priority> <text>: one kernel-format line into the test's kernel source.
-kernel_line() {
-    box sh -c 'printf "<%s>%s kernel: %s\n" "$1" "$(date +%Y-%m-%dT%H:%M:%S+00:00)" "$2" > /run/ngbt/kmsg' \
-        sh "$1" "$2"
-}
 
 host_tables="$(nft list tables)"
 
@@ -128,7 +144,8 @@ if docker build -q -t "${tag}" - > "${work}/build.log" 2>&1 <<'DOCKERFILE'
 FROM debian:trixie-slim
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        systemd systemd-sysv nftables syslog-ng-core logrotate openssh-server ca-certificates \
+        systemd systemd-sysv nftables openssh-server ca-certificates \
+        iproute2 syslog-ng-core logrotate \
  && rm -rf /var/lib/apt/lists/* \
  && systemctl mask systemd-udevd.service systemd-udevd-kernel.socket \
         systemd-udevd-control.socket systemd-modules-load.service systemd-sysctl.service \
@@ -151,6 +168,7 @@ docker run -d --name "${box}" --cap-add SYS_ADMIN --cap-add NET_ADMIN \
     --security-opt seccomp=unconfined --cgroupns private \
     --tmpfs /run --tmpfs /run/lock --tmpfs /tmp -e container=docker \
     -v "${root}/config:/src/config:ro" -v "${binary}:/src/nft-geoblock:ro" \
+    -v "${root}/tests/install:/src/test:ro" \
     "${tag}" > /dev/null
 running() { [[ "$(box systemctl is-system-running 2> /dev/null)" =~ ^(running|degraded)$ ]]; }
 if until_true 60 running && ! box touch /proc/sys/kernel/sysrq 2> /dev/null \
@@ -161,39 +179,36 @@ else
     finish
 fi
 
-# host: a running syslog-ng with a source for kernel messages
-box sh -ec '
-mkdir -p /run/ngbt
-mkfifo /run/ngbt/kmsg
-cat > /etc/syslog-ng/syslog-ng.conf <<EOF
-@version: 4.2
-source s_kernel { pipe("/run/ngbt/kmsg"); };
-@include "/etc/syslog-ng/conf.d/*.conf"
-EOF
-systemctl enable --now syslog-ng.service' > "${work}/host.log" 2>&1 \
-    && note syslog-ng true "$(box syslog-ng --version | head -n 1)" \
-    || { note syslog-ng false "$(tail -n 2 "${work}/host.log" | tr '\n' ' ')"; finish; }
+# legacy: the log pipeline of a 3.0 installation, on a host that also uses syslog-ng and
+# logrotate for other things (tests/install/legacy-host.sh runs inside the container)
+if box sh -e /src/test/legacy-host.sh > "${work}/legacy.log" 2>&1; then
+    note legacy true "$(box syslog-ng --version | head -n 1) running with the 3.0 snippet"
+else
+    note legacy false "$(tail -n 2 "${work}/legacy.log" | tr '\n' ' ')"
+    finish
+fi
+# other_config: a digest of every syslog-ng and logrotate file that is not this tool's.
+other_config() {
+    box sh -c 'find /etc/syslog-ng /etc/logrotate.d /etc/logrotate.conf -type f \
+        ! -path /etc/syslog-ng/conf.d/10-nft-geoblock.conf ! -path /etc/logrotate.d/nft-geoblock \
+        | LC_ALL=C sort | xargs sha256sum | sha256sum'
+}
+other_before="$(other_config)"
 
 # install: the README table
 if box sh -ec '
 install -D -m 0755 /src/nft-geoblock /usr/local/nft-geoblock/current/bin/nft-geoblock
 ln -s /usr/local/nft-geoblock/current/bin/nft-geoblock /usr/local/bin/nft-geoblock
 cp /src/config/systemd/* /etc/systemd/system/
-sed "s/@SYSLOG_NG_SOURCE@/s_kernel/" /src/config/syslog-ng-nft-geoblock.conf \
-    > /etc/syslog-ng/conf.d/10-nft-geoblock.conf
-sed "s|@SYSLOG_NG_REOPEN@|/usr/bin/systemctl kill -s HUP syslog-ng.service|" \
-    /src/config/logrotate-nft-geoblock > /etc/logrotate.d/nft-geoblock
 install -D -o root -g root -m 0644 /src/config/config.toml /etc/nft-geoblock/config.toml
-syslog-ng --syntax-only
 systemctl daemon-reload
-systemctl reload syslog-ng.service
 systemd-analyze verify /etc/systemd/system/nft-geoblock*.service /etc/systemd/system/nft-geoblock*.timer
-logrotate -d /etc/logrotate.d/nft-geoblock
-for unit in nft-geoblock.service nft-geoblock-reconcile.timer nft-geoblock-update.timer; do
+for unit in nft-geoblock.service nft-geoblock-logd.service nft-geoblock-reconcile.timer \
+    nft-geoblock-update.timer; do
     [ "$(systemctl is-enabled "$unit")" = disabled ]
 done
 [ -z "$(nft list tables)" ]' > "${work}/install.log" 2>&1; then
-    note install true "files in place, accepted by syslog-ng, systemd and logrotate; nothing enabled"
+    note install true "files in place, units accepted by systemd; nothing enabled"
 else
     note install false "$(tail -n 3 "${work}/install.log" | tr '\n' ' ')"
     finish
@@ -212,6 +227,8 @@ first() {
     js 'd["ok"] is True' 'd["data"]["outcome"] == "published"' 'd["data"]["countries"] > 200' \
         'd["data"]["reconcile"] is None' < "${work}/update.json" || return 1
     [[ -z "$(box nft list tables)" ]] || { echo "update --no-apply created a table"; return 1; }
+    box test -s /var/lib/nft-geoblock/dataset-current/country-index.bin \
+        || { echo "the published bundle has no country index"; return 1; }
     box nft-geoblock list --json | js \
         '[c["code"] for c in d["data"]["countries"] if c["action"] == "allow"] == ["KR"]' \
         'len(d["data"]["countries"]) > 200' || return 1
@@ -222,13 +239,13 @@ first() {
         'd["data"]["apply"]["kernel_state"] == "healthy"' || return 1
     [[ "$(box nft list tables)" == "table inet geoblock" ]] || { echo "no table after allow"; return 1; }
     box nft-geoblock allow JP --json | js 'd["ok"] is True' \
-        'd["data"]["apply"]["mode"] == "policy"' || return 1
+        'd["data"]["apply"]["mode"] == "full"' || return 1
     box nft-geoblock status --json | js 'd["data"]["healthy"] is True' || return 1
     box nft-geoblock explain 8.8.8.8 --json | js 'd["data"]["country"] == "US"' \
         'd["data"]["verdict"] == "accept"' || return 1
 }
 if first > "${work}/first.log" 2>&1; then
-    note first true "$(js 'print("dataset of %d countries, %d + %d ranges" % (d["data"]["countries"], d["data"]["v4_ranges"], d["data"]["v6_ranges"])) or True' < "${work}/update.json")"
+    note first true "$(field '"dataset of %d countries, %d + %d ranges" % (d["data"]["countries"], d["data"]["v4_ranges"], d["data"]["v6_ranges"])' < "${work}/update.json")"
 else
     note first false "$(tail -n 3 "${work}/first.log" | tr '\n' ' ')"
     finish
@@ -237,10 +254,11 @@ fi
 # units
 result_of() { box systemctl show "$1" -p Result -p ExecMainStatus -p MemoryPeak | tr '\n' ' '; }
 units() {
-    box systemctl enable --now nft-geoblock.service nft-geoblock-reconcile.timer \
-        nft-geoblock-update.timer || return 1
+    box systemctl enable --now nft-geoblock.service nft-geoblock-logd.service \
+        nft-geoblock-reconcile.timer nft-geoblock-update.timer || return 1
     local unit
-    for unit in nft-geoblock.service nft-geoblock-reconcile.timer nft-geoblock-update.timer; do
+    for unit in nft-geoblock.service nft-geoblock-logd.service nft-geoblock-reconcile.timer \
+        nft-geoblock-update.timer; do
         [[ "$(box systemctl is-active "${unit}")" == active ]] || { echo "${unit} not active"; return 1; }
     done
     for unit in nft-geoblock-reconcile.service nft-geoblock-update.service; do
@@ -254,53 +272,167 @@ units() {
     done
 }
 if units > "${work}/units.log" 2>&1; then
-    note units true "boot unit and both timers active; reconcile: $(result_of nft-geoblock-reconcile.service); update: $(result_of nft-geoblock-update.service)"
+    note units true "boot unit, log daemon and both timers active; reconcile: $(result_of nft-geoblock-reconcile.service); update: $(result_of nft-geoblock-update.service)"
 else
     note units false "$(tail -n 3 "${work}/units.log" | tr '\n' ' ')"
     finish
 fi
 
+# upgrade: "Upgrading from 3.0"
+upgrade() {
+    box nft-geoblock doctor --json | js \
+        '[p["severity"] for p in d["data"]["problems"] if p["code"] == "legacy_log_config"] == ["warning"]' \
+        'd["data"]["log_pipeline"]["legacy_configs"] == ["/etc/syslog-ng/conf.d/10-nft-geoblock.conf", "/etc/logrotate.d/nft-geoblock"]' \
+        || return 1
+    local syslog_pid
+    syslog_pid="$(box systemctl show syslog-ng.service -p MainPID --value)"
+    box nft-geoblock admin remove-legacy-logging --json > "${work}/remove.json" || return 1
+    js 'd["ok"] is True' \
+        '[(f["path"], f["outcome"]) for f in d["data"]["files"]] == [("/etc/syslog-ng/conf.d/10-nft-geoblock.conf", "removed"), ("/etc/logrotate.d/nft-geoblock", "removed")]' \
+        'd["data"]["reloaded"] == ["syslog-ng.service"]' 'd["data"]["reload_errors"] == []' \
+        < "${work}/remove.json" || return 1
+    box sh -c '! test -e /etc/syslog-ng/conf.d/10-nft-geoblock.conf && ! test -e /etc/logrotate.d/nft-geoblock' \
+        || { echo "a legacy file is still there"; return 1; }
+    [[ "$(other_config)" == "${other_before}" ]] || { echo "other configuration changed"; return 1; }
+    box syslog-ng --syntax-only || { echo "syslog-ng configuration no longer valid"; return 1; }
+    # Reloaded, not restarted: the same process, still active.
+    [[ "$(box systemctl is-active syslog-ng.service)" == active &&
+        "$(box systemctl show syslog-ng.service -p MainPID --value)" == "${syslog_pid}" ]] \
+        || { echo "syslog-ng did not survive the reload"; return 1; }
+    box logrotate -d /etc/logrotate.conf > /dev/null 2>&1 \
+        || { echo "logrotate configuration no longer valid"; return 1; }
+    box nft-geoblock admin remove-legacy-logging --json | js 'd["ok"] is True' \
+        'all(f["outcome"] == "absent" for f in d["data"]["files"])' 'd["data"]["reloaded"] == []' \
+        || return 1
+    box nft-geoblock doctor --json | js \
+        'not any(p["code"] == "legacy_log_config" for p in d["data"]["problems"])' || return 1
+}
+if upgrade > "${work}/upgrade.log" 2>&1; then
+    note upgrade true "legacy snippet and logrotate file removed, syslog-ng reloaded, the rest untouched"
+else
+    note upgrade false "$(tail -n 3 "${work}/upgrade.log" | tr '\n' ' ')"
+    finish
+fi
+
 # logs
-lines_of() { box sh -c 'wc -l < "$1" 2> /dev/null || echo 0' sh "/var/log/nft-geoblock/$1"; }
-has_lines() { [[ "$(lines_of "$1")" -eq "$2" ]]; }
+log_dir=/var/log/nft-geoblock
+lines_of() { box sh -c 'wc -l < "$1" 2> /dev/null || echo 0' sh "${log_dir}/$1"; }
+# listens: how often the log daemon has started listening.
+listens() { box grep -c '"command":"logd".*"step":"listen"' "${log_dir}/ops.jsonl" 2> /dev/null || true; }
+listening() { [[ "$(listens)" -ge "$1" ]]; }
+# probe <source>: one TCP SYN from <source>, sent from the second namespace to the container's
+# end of the veth pair (port 22, where nothing listens: an accepted SYN is answered by a reset,
+# a dropped one by nothing).
+probe() {
+    box ip -n ngbt-peer route replace 198.18.0.1/32 dev ngbt1 src "$1"
+    box nsenter --net=/run/netns/ngbt-peer timeout 2 bash -c 'exec 3<> /dev/tcp/198.18.0.1/22' \
+        2> /dev/null || true
+}
+# record_of <file> <source>: the first record of that source, as JSON.
+record_of() {
+    box cat "${log_dir}/$1" | python3 -c 'import json, sys
+for line in sys.stdin:
+    record = json.loads(line)
+    if record["src"] == sys.argv[1]:
+        print(json.dumps(record))
+        sys.exit(0)
+sys.exit(1)' "$2"
+}
 logs() {
-    kernel_line 6 'GEOBLOCK-ACCEPT-KR: IN=eth0 OUT= SRC=192.0.2.57 DST=198.51.100.1 LEN=60 TOS=0x00 PREC=0x00 TTL=50 ID=4242 DF PROTO=TCP SPT=59248 DPT=22 WINDOW=64240 RES=0x00 SYN URGP=0 '
-    kernel_line 4 'GEOBLOCK-DROP-OTHER: IN=eth0 OUT= SRC=203.0.113.9 DST=198.51.100.1 LEN=52 TOS=0x00 PREC=0x00 TTL=117 ID=1 DF PROTO=TCP SPT=443 DPT=40001 WINDOW=501 RES=0x00 ACK PSH FIN URGP=0 '
-    until_true 15 has_lines access.jsonl 1 || { echo "no access record"; return 1; }
-    until_true 15 has_lines drop.jsonl 1 || { echo "no drop record"; return 1; }
+    # The sources: 8.8.8.8 (US, allowed above), the first of a few public addresses that the
+    # dataset gives to a blocked country, and one of the documentation space; `explain` says
+    # what each record must hold.
+    local allowed=8.8.8.8 blocked="" unlisted=203.0.113.9 source candidate
+    for candidate in 1.0.0.1 1.2.3.4 9.9.9.9; do
+        box nft-geoblock explain "${candidate}" --json > "${work}/explain-blocked.json" || return 1
+        if js 'd["data"]["matched"] == "country"' 'd["data"]["verdict"] == "drop"' \
+            < "${work}/explain-blocked.json" > /dev/null; then
+            blocked="${candidate}"
+            break
+        fi
+    done
+    [[ -n "${blocked}" ]] || { echo "no candidate source belongs to a blocked country"; return 1; }
+    box nft-geoblock explain "${unlisted}" --json > "${work}/explain-unlisted.json" || return 1
+    js 'd["data"]["verdict"] == "drop"' 'd["data"]["log_prefix"] == "GEOBLOCK-DROP"' \
+        'd["data"]["log_cc"] == "UNKNOWN"' < "${work}/explain-unlisted.json" || return 1
+    box sh -e /src/test/peer-namespace.sh "${allowed}" "${blocked}" "${unlisted}" || return 1
+    for source in "${allowed}" "${blocked}" "${unlisted}"; do
+        probe "${source}"
+    done
+    until_true 15 record_of access.jsonl "${allowed}" || { echo "no access record"; return 1; }
+    until_true 15 record_of drop.jsonl "${blocked}" || { echo "no drop record"; return 1; }
+    until_true 15 record_of drop.jsonl "${unlisted}" || { echo "no drop record of the unlisted source"; return 1; }
     local modes
-    modes="$(box stat -c '%a %U:%G' /var/log/nft-geoblock /var/log/nft-geoblock/access.jsonl \
-        /var/log/nft-geoblock/drop.jsonl | tr '\n' ' ')"
+    modes="$(box stat -c '%a %U:%G' "${log_dir}" "${log_dir}/access.jsonl" "${log_dir}/drop.jsonl" | tr '\n' ' ')"
     [[ "${modes}" == "750 root:root 640 root:root 640 root:root " ]] || { echo "modes: ${modes}"; return 1; }
-    box cat /var/log/nft-geoblock/access.jsonl | js 'd["verdict"] == "ACCEPT"' 'd["cc"] == "KR"' \
-        'd["src"] == "192.0.2.57"' 'd["sport"] == 59248' 'd["dport"] == 22' \
-        'd["proto"] == "TCP"' 'd["flags"] == ["SYN"]' 'd["iface"] == "eth0"' 'd["len"] == 60' \
-        'd["ttl"] == 50' || return 1
-    box cat /var/log/nft-geoblock/drop.jsonl | js 'd["verdict"] == "DROP"' 'd["cc"] == "OTHER"' \
-        'd["flags"] == ["ACK", "PSH", "FIN"]' || return 1
-    box nft-geoblock logs --stream drop --lines 1 | grep -q 'DROP    OTHER  203.0.113.9:443 -> :40001  TCP ACK PSH FIN' \
+    record_of access.jsonl "${allowed}" | js 'd["verdict"] == "ACCEPT"' 'd["cc"] == "US"' \
+        'd["dst"] == "198.18.0.1"' 'd["sport"] > 0' 'd["dport"] == 22' 'd["proto"] == "TCP"' \
+        'd["flags"] == ["SYN"]' 'd["iface"] == "ngbt0"' 'd["len"] > 0' 'd["ttl"] > 0' \
+        'd["ts"][19] in "+-"' || return 1
+    local cc
+    cc="$(field 'd["data"]["log_cc"]' < "${work}/explain-blocked.json")"
+    [[ "${cc}" =~ ^[A-Z][A-Z]$ ]] || { echo "explain names no country for ${blocked}: ${cc}"; return 1; }
+    record_of drop.jsonl "${blocked}" | js 'd["verdict"] == "DROP"' "d['cc'] == '${cc}'" \
+        'd["dport"] == 22' 'd["flags"] == ["SYN"]' 'd["iface"] == "ngbt0"' || return 1
+    record_of drop.jsonl "${unlisted}" | js 'd["verdict"] == "DROP"' 'd["cc"] == "UNKNOWN"' \
+        'd["dport"] == 22' 'd["flags"] == ["SYN"]' 'd["iface"] == "ngbt0"' || return 1
+    box nft-geoblock logs --stream drop --lines 20 --src "${unlisted}" \
+        | grep -Eq 'DROP    UNKNOWN  203\.0\.113\.9:[0-9]+ -> :22  TCP SYN' \
         || { echo "logs does not show the drop"; return 1; }
-    box logrotate -f /etc/logrotate.d/nft-geoblock || return 1
-    has_lines drop.jsonl.1 1 && has_lines access.jsonl.1 1 || { echo "no rotated file"; return 1; }
-    kernel_line 4 'GEOBLOCK-DROP-OTHER: IN=eth0 OUT= SRC=203.0.113.10 DST=198.51.100.1 LEN=40 TOS=0x00 PREC=0x00 TTL=117 ID=2 PROTO=TCP SPT=443 DPT=40002 WINDOW=0 RES=0x00 RST URGP=0 '
-    until_true 15 has_lines drop.jsonl 1 || { echo "syslog-ng did not reopen after the rotation"; return 1; }
-    has_lines drop.jsonl.1 1 || { echo "the line after the rotation went to the old file"; return 1; }
-    box nft-geoblock logs --stream drop --lines 5 --json | wc -l | grep -qx 2 \
-        || { echo "logs does not read the rotated file"; return 1; }
+    # Rotation, by the daemon, from the configuration file.
+    local started
+    started="$(listens)"
+    box sh -ec 'printf "\n[logging]\nmax_file_bytes = 4096\nkeep_files = 2\n" >> /etc/nft-geoblock/config.toml
+systemctl restart nft-geoblock-logd.service' || return 1
+    until_true 15 listening "$(( started + 1 ))" || { echo "log daemon did not come back"; return 1; }
+    for _ in $(seq 80); do
+        probe "${allowed}"
+    done
+    until_true 15 box test -s "${log_dir}/access.jsonl.2.gz" || { echo "no compressed rotated file"; return 1; }
+    sleep 2
+    box sh -ec 'cd /var/log/nft-geoblock
+test -s access.jsonl.1
+! test -e access.jsonl.3.gz
+[ "$(stat -c %s access.jsonl.1)" -le 4096 ]
+[ "$(stat -c "%a %U:%G" access.jsonl.2.gz)" = "640 root:root" ]
+gzip -t access.jsonl.2.gz' || { echo "rotated files are not as documented"; return 1; }
+    local current history shown
+    current="$(lines_of access.jsonl)"
+    history="$(lines_of access.jsonl.1)"
+    shown="$(box nft-geoblock logs --stream access --lines 1000 --json | wc -l)"
+    [[ "${shown}" -eq $(( current + history )) ]] \
+        || { echo "logs shows ${shown} records, the files hold ${current} + ${history}"; return 1; }
+    started="$(listens)"
+    box sh -ec 'sed -i "/^\[logging\]$/,\$d" /etc/nft-geoblock/config.toml
+systemctl restart nft-geoblock-logd.service
+ip netns del ngbt-peer' || return 1
+    until_true 15 listening "$(( started + 1 ))" || { echo "log daemon did not come back"; return 1; }
+    printf '%s\n' "${blocked} ${cc}" > "${work}/blocked.txt"
 }
 if logs > "${work}/logs.log" 2>&1; then
-    note logs true "records written, read by logs, rotated to .1, reopened"
+    note logs true "records of real packets with their country (blocked: $(cat "${work}/blocked.txt")), read by logs, rotated to .1 and .2.gz"
 else
     note logs false "$(tail -n 3 "${work}/logs.log" | tr '\n' ' ')"
     finish
 fi
 
 # doctor
-box nft-geoblock doctor --json > "${work}/doctor.json" 2> /dev/null || true
-if js 'd["data"]["ok"] is True' 'd["data"]["problems"] == []' < "${work}/doctor.json" > "${work}/doctor.log" 2>&1; then
-    note doctor true "ok, no problem"
+doctor() {
+    box nft-geoblock doctor --json > "${work}/doctor.json" || return 1
+    js 'd["data"]["ok"] is True' \
+        '[(p["code"], p["severity"]) for p in d["data"]["problems"]] == [("log_rate_unlimited", "info")]' \
+        < "${work}/doctor.json" || return 1
+    box sh -ec 'printf "\n[logging]\naccept_log_rate = \"1/min\"\ndrop_log_rate = \"30/min\"\n" >> /etc/nft-geoblock/config.toml' \
+        || return 1
+    box nft-geoblock reconcile --json | js 'd["data"]["apply"]["mode"] == "full"' \
+        '"log settings changed" in d["data"]["apply"]["detail"]' || return 1
+    box nft-geoblock doctor --json > "${work}/doctor.json" || return 1
+    js 'd["data"]["ok"] is True' 'd["data"]["problems"] == []' < "${work}/doctor.json" || return 1
+}
+if doctor > "${work}/doctor.log" 2>&1; then
+    note doctor true "ok; unlimited logging reported as information, nothing once both rates are set"
 else
-    note doctor false "$(js 'print(json.dumps(d["data"]["problems"])) or True' < "${work}/doctor.json" 2>&1 | head -c 600)"
+    note doctor false "$(tail -n 2 "${work}/doctor.log" | tr '\n' ' ') $(field 'json.dumps(d["data"]["problems"])' < "${work}/doctor.json" 2>&1 | head -c 600)"
     finish
 fi
 
@@ -315,7 +447,7 @@ reboot() {
     [[ "$(box nft list tables)" == "table inet geoblock" ]] || { echo "no table after the boot"; return 1; }
     box nft-geoblock status --json | js 'd["data"]["healthy"] is True' || return 1
     local unit
-    for unit in nft-geoblock-reconcile.timer nft-geoblock-update.timer; do
+    for unit in nft-geoblock-logd.service nft-geoblock-reconcile.timer nft-geoblock-update.timer; do
         [[ "$(box systemctl is-active "${unit}")" == active ]] || { echo "${unit} not active"; return 1; }
     done
 }

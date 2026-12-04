@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use geoblock_core::action::{Action, RuleKind, Verdict};
 use geoblock_core::country::CountryCode;
 use geoblock_core::duration::{DurationSpec, parse_duration};
-use geoblock_ops::{PolicyRequest, RenderKind};
+use geoblock_ops::PolicyRequest;
 
 use crate::cli::args::Collected;
 use crate::cli::command::{Command, DEFAULT_PROBE_TIMEOUT_MS};
@@ -137,20 +137,13 @@ pub(crate) fn list(collected: &Collected) -> Result<Command, CliError> {
 }
 
 pub(crate) fn render(collected: &Collected) -> Result<Command, CliError> {
-    let kind = match (collected.switch("--full"), collected.switch("--policy")) {
-        (true, true) => {
-            return Err(usage(
-                UsageCode::UnexpectedArgument,
-                "--full and --policy exclude each other",
-            ));
-        }
-        (_, true) => RenderKind::Policy,
-        (_, false) => RenderKind::Full,
-    };
     Ok(Command::Render {
-        kind,
         include_script: collected.switch("--include-script"),
     })
+}
+
+pub(crate) fn logd(_: &Collected) -> Result<Command, CliError> {
+    Ok(Command::Logd)
 }
 
 pub(crate) fn help(_: &Collected) -> Result<Command, CliError> {
@@ -267,6 +260,10 @@ pub(crate) fn admin_boot_restore(_: &Collected) -> Result<Command, CliError> {
 
 pub(crate) fn admin_recover_publication(_: &Collected) -> Result<Command, CliError> {
     Ok(Command::AdminRecoverPublication)
+}
+
+pub(crate) fn admin_remove_legacy_logging(_: &Collected) -> Result<Command, CliError> {
+    Ok(Command::AdminRemoveLegacyLogging)
 }
 
 pub(crate) fn admin_migrate_db(collected: &Collected) -> Result<Command, CliError> {

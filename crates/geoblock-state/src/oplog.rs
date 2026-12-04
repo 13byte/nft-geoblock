@@ -39,7 +39,7 @@ pub const UPDATE_COMMAND: &str = "update";
 /// Size above which the file is renamed to `<file>.1` before the next append.
 pub const ROTATE_BYTES: u64 = 8 * 1024 * 1024;
 /// Mode of a log directory this module creates (root:root 0750, as systemd's
-/// `LogsDirectoryMode=` and syslog-ng's `dir-perm()` make it).
+/// `LogsDirectoryMode=` makes it).
 pub const LOG_DIR_MODE: u32 = 0o750;
 
 /// The `detail` of a step: a type that serializes as one JSON object. Only the types that

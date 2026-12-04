@@ -31,7 +31,7 @@ use serde::Serialize;
 
 use crate::ctx::Ctx;
 use crate::error::OpsError;
-use crate::explain::{containing_country, log_prefix, new_connection};
+use crate::explain::{containing_country, logged_prefix, new_connection};
 
 /// A live SSH session whose source the new table refuses as a new connection.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize)]
@@ -39,7 +39,7 @@ pub struct LockedOutSession {
     pub address: String,
     /// The first catalog country (by code) containing the address.
     pub country: Option<CountryCode>,
-    /// The kernel log prefix of the drop (`GEOBLOCK-DROP-US: `).
+    /// The log prefix of the rule that logs the drop (`GEOBLOCK-DROP`).
     pub log_prefix: Option<String>,
 }
 
@@ -141,7 +141,7 @@ impl SshGuard {
                 (decision.verdict == Verdict::Drop && accepted_so_far).then(|| LockedOutSession {
                     address: src.to_string(),
                     country: containing_country(dataset, src),
-                    log_prefix: decision.log_token.as_deref().map(log_prefix),
+                    log_prefix: logged_prefix(&decision),
                 })
             })
             .collect()

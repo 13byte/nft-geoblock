@@ -21,7 +21,6 @@ use crate::steplog::StepDetail;
 #[serde(rename_all = "lowercase")]
 pub enum ApplyMode {
     None,
-    Policy,
     Full,
     Rescue,
 }

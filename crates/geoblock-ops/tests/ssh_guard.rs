@@ -408,9 +408,8 @@ fn the_first_apply_of_other_protected_countries_is_checked_again() {
         elements: BTreeMap::new(),
         kernel_counts: BTreeMap::new(),
         deep_at: None,
-        layout: 1,
-        overlap_free: true,
-        accept_log_rate: Some("1/min".to_owned()),
+        layout: 2,
+        logging: geoblock_core::rate::LogSettings::default().identity(),
         protected: None,
     };
     state.store().runtime_set(NFT_PROOF, &proof, now()).unwrap();
@@ -423,10 +422,7 @@ fn the_first_apply_of_other_protected_countries_is_checked_again() {
             assert_eq!(sessions.len(), 1, "{error}");
             assert_eq!(sessions[0].address, KR_SOURCE);
             assert_eq!(sessions[0].country, Some(cc("KR")));
-            assert_eq!(
-                sessions[0].log_prefix.as_deref(),
-                Some("GEOBLOCK-DROP-KR: ")
-            );
+            assert_eq!(sessions[0].log_prefix.as_deref(), Some("GEOBLOCK-DROP"));
         }
         other => panic!("expected ssh_lockout, got {other:?}"),
     }

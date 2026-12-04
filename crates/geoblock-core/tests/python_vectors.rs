@@ -23,7 +23,7 @@ use geoblock_core::net::{
     Addr, format_addr4, format_addr6, format_cidr4, format_cidr6, parse_addr, parse_cidr4,
     parse_cidr6,
 };
-use geoblock_core::rate::AcceptLogRate;
+use geoblock_core::rate::LogRate;
 use geoblock_core::statics;
 use geoblock_core::time::UtcSecond;
 use serde_json::Value;
@@ -216,12 +216,29 @@ fn country_and_action_normalisation() {
     }
 }
 
+/// The oracle normalised a rate it could read and fell back to its default (`1/min`) for one
+/// it could not. This tool reads the same rates the same way and refuses the others (its own
+/// default is "no limit", which must never be reached through a typo).
 #[test]
-fn accept_log_rate() {
+fn log_rate() {
+    let oracle_default = rows("statics.jsonl")
+        .first()
+        .map(|row| text_field(row, "default_rate").to_owned());
+    let mut refused = 0;
     for row in rows("rate.jsonl") {
-        let rate = AcceptLogRate::parse_or_default(Some(text_field(&row, "input")));
-        assert_eq!(rate.as_python(), text_field(&row, "value"), "{row}");
+        match LogRate::parse(text_field(&row, "input")) {
+            Ok(rate) => assert_eq!(rate.as_python(), text_field(&row, "value"), "{row}"),
+            Err(_) => {
+                assert_eq!(
+                    Some(text_field(&row, "value")),
+                    oracle_default.as_deref(),
+                    "{row}"
+                );
+                refused += 1;
+            }
+        }
     }
+    assert!(refused > 0, "the vectors hold unreadable rates");
 }
 
 fn is_hangul(c: char) -> bool {
@@ -287,8 +304,4 @@ fn static_networks_and_settings() {
         .map(|code| code.to_string())
         .collect();
     assert_eq!(list("protected"), protected);
-    assert_eq!(
-        AcceptLogRate::DEFAULT.as_python(),
-        text_field(row, "default_rate")
-    );
 }

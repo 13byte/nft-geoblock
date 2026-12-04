@@ -265,8 +265,7 @@ mod tests {
             kernel_counts: BTreeMap::new(),
             deep_at: None,
             layout: 1,
-            overlap_free: true,
-            accept_log_rate: None,
+            logging: geoblock_core::rate::LogSettings::default().identity(),
             protected: None,
         };
         // The lock cannot be re-taken.

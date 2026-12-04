@@ -6,7 +6,7 @@ reconcile.apply.dataset_sha256: dddddddddddddddddddddddddddddddddddddddddddddddd
 reconcile.apply.detail: -
 reconcile.apply.duration_ms: 160
 reconcile.apply.kernel_state: healthy
-reconcile.apply.mode: policy
+reconcile.apply.mode: full
 reconcile.apply.policy_hash: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 reconcile.apply.steps.0.duration_ms: 1
 reconcile.apply.steps.0.name: lock
@@ -14,7 +14,7 @@ reconcile.apply.steps.0.ok: true
 reconcile.apply.steps.1.duration_ms: 150
 reconcile.apply.steps.1.name: apply
 reconcile.apply.steps.1.ok: true
-reconcile.apply.tier: shallow
+reconcile.apply.tier: none
 reconcile.deep.duration_ms: 0
 reconcile.deep.error: -
 reconcile.deep.error_code: -
