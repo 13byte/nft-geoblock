@@ -99,7 +99,7 @@ pub fn apply(programs: &Programs, script: &NftScript) -> Result<(), KernelError>
 fn apply_timeout(kind: ScriptKind) -> Duration {
     match kind {
         ScriptKind::Rescue => RESCUE_APPLY_TIMEOUT,
-        ScriptKind::Full | ScriptKind::Policy | ScriptKind::Delete => APPLY_TIMEOUT,
+        ScriptKind::Full | ScriptKind::Delete => APPLY_TIMEOUT,
     }
 }
 

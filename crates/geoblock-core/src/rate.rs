@@ -1,10 +1,14 @@
-//! Contract: the accept-log rate (`settings.ACCEPT_LOG_RATE`, env `GEOBLOCK_ACCEPT_LOG_RATE`).
-//! Inputs: the optional configured text. Outputs: `AcceptLogRate` and its nft / iptables
-//! spellings.
-//! Invariants: `count >= 1`; `parse` accepts exactly what `settings._accept_log_rate` accepts
-//! (Python `strip()`, `partition("/")`, unit alias table on `unit.strip().lower()`, then
-//! `^[1-9][0-9]*/(sec|min|hour|day)$`), except counts above `u32::MAX`, which are rejected;
-//! `parse_or_default` falls back to `1/min` for anything `parse` rejects, as the oracle does.
+//! Contract: the log settings a table is rendered with: the nflog group and the two optional
+//! rate limits of the log rules (`logging.accept_log_rate`, `logging.drop_log_rate`).
+//! Inputs: the configured rate text. Outputs: `LogRate` with its nft spelling and the spelling
+//! the configuration uses; `LogSettings`, with `identity()` for comparing the settings a table
+//! was rendered with.
+//! Invariants: `count >= 1`; `parse` accepts what the 3.0 accept-log rate accepted (the
+//! oracle's `settings._accept_log_rate`: Python `strip()`, `partition("/")`, unit alias table
+//! on `unit.strip().lower()`, then `^[1-9][0-9]*/(sec|min|hour|day)$`), except counts above
+//! `u32::MAX`, which are rejected; `parse_optional` also reads `unlimited` (no limit) and
+//! rejects everything else `parse` rejects: a rate nobody can read never silently becomes
+//! "no limit". No limit is the default of both rates.
 //! Must not: read the environment (the caller passes the value).
 
 use crate::error::CoreError;
@@ -54,20 +58,17 @@ impl RateUnit {
     }
 }
 
-/// At most `count` accept logs per `unit` for one source address and port.
+/// The text that sets a rate to "no limit".
+pub const UNLIMITED: &str = "unlimited";
+
+/// At most `count` log records per `unit`.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-pub struct AcceptLogRate {
+pub struct LogRate {
     count: u32,
     unit: RateUnit,
 }
 
-impl AcceptLogRate {
-    /// `1/min` (`settings.DEFAULT_ACCEPT_LOG_RATE`).
-    pub const DEFAULT: AcceptLogRate = AcceptLogRate {
-        count: 1,
-        unit: RateUnit::Minute,
-    };
-
+impl LogRate {
     /// Strict parse with the oracle's normalisation.
     pub fn parse(text: &str) -> Result<Self, CoreError> {
         let invalid = || CoreError::InvalidRate(text.to_owned());
@@ -85,11 +86,19 @@ impl AcceptLogRate {
         Ok(Self { count, unit })
     }
 
-    /// `settings._accept_log_rate`: unset or malformed values give `DEFAULT`.
+    /// A configured rate: `unlimited` (any case, surrounding blanks ignored) is no limit,
+    /// anything else must be a rate.
+    pub fn parse_optional(text: &str) -> Result<Option<Self>, CoreError> {
+        if py_strip(text).eq_ignore_ascii_case(UNLIMITED) {
+            return Ok(None);
+        }
+        Self::parse(text).map(Some)
+    }
+
+    /// The configuration spelling of an optional rate: `5/sec`, or `unlimited`.
     #[must_use]
-    pub fn parse_or_default(text: Option<&str>) -> AcceptLogRate {
-        text.and_then(|t| Self::parse(t).ok())
-            .unwrap_or(Self::DEFAULT)
+    pub fn text_of(rate: Option<Self>) -> String {
+        rate.map_or_else(|| UNLIMITED.to_owned(), |rate| rate.as_python())
     }
 
     #[must_use]
@@ -110,23 +119,60 @@ impl AcceptLogRate {
     }
 }
 
+/// What the log rules of a table are rendered with.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct LogSettings {
+    /// The nflog group the log rules send to and the log daemon binds.
+    pub group: u16,
+    /// Accept records per source address and source port; `None` = every new connection.
+    pub accept_rate: Option<LogRate>,
+    /// Drop records per address family; `None` = every dropped packet.
+    pub drop_rate: Option<LogRate>,
+}
+
+impl LogSettings {
+    /// Default of `logging.nflog_group`.
+    pub const DEFAULT_GROUP: u16 = 4237;
+
+    /// One line naming every setting; two tables log alike exactly when it is equal.
+    #[must_use]
+    pub fn identity(&self) -> String {
+        format!(
+            "group={} accept={} drop={}",
+            self.group,
+            LogRate::text_of(self.accept_rate),
+            LogRate::text_of(self.drop_rate)
+        )
+    }
+}
+
+impl Default for LogSettings {
+    /// The default group, no limits.
+    fn default() -> Self {
+        Self {
+            group: Self::DEFAULT_GROUP,
+            accept_rate: None,
+            drop_rate: None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::AcceptLogRate;
+    use super::{LogRate, LogSettings};
 
-    fn norm(text: Option<&str>) -> String {
-        AcceptLogRate::parse_or_default(text).as_python()
+    fn norm(text: &str) -> Option<String> {
+        LogRate::parse(text).ok().map(|rate| rate.as_python())
     }
 
     #[test]
     fn normalisation_matches_the_oracle() {
-        assert_eq!(norm(None), "1/min");
-        assert_eq!(norm(Some("1/min")), "1/min");
-        assert_eq!(norm(Some(" 5/Seconds ")), "5/sec");
-        assert_eq!(norm(Some("2/ HOUR")), "2/hour");
-        assert_eq!(norm(Some("3/d")), "3/day");
-        assert_eq!(norm(Some("10/s")), "10/sec");
-        assert_eq!(norm(Some("4294967295/min")), "4294967295/min");
+        assert_eq!(norm("1/min").as_deref(), Some("1/min"));
+        assert_eq!(norm(" 5/Seconds ").as_deref(), Some("5/sec"));
+        assert_eq!(norm("2/ HOUR").as_deref(), Some("2/hour"));
+        assert_eq!(norm("3/d").as_deref(), Some("3/day"));
+        assert_eq!(norm("10/s").as_deref(), Some("10/sec"));
+        assert_eq!(norm("4294967295/min").as_deref(), Some("4294967295/min"));
         for bad in [
             "",
             "1",
@@ -143,8 +189,43 @@ mod tests {
             "4294967296/min",
             "+1/min",
         ] {
-            assert_eq!(norm(Some(bad)), "1/min", "{bad:?}");
-            assert!(AcceptLogRate::parse(bad).is_err(), "{bad:?}");
+            assert_eq!(norm(bad), None, "{bad:?}");
+            assert!(LogRate::parse_optional(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn unlimited_is_no_limit_and_nothing_else_is() {
+        assert_eq!(LogRate::parse_optional("unlimited"), Ok(None));
+        assert_eq!(LogRate::parse_optional(" Unlimited\t"), Ok(None));
+        let rate = LogRate::parse_optional("30/minute").unwrap();
+        assert_eq!(rate.map(|r| r.as_nft()).as_deref(), Some("30/minute"));
+        assert_eq!(LogRate::text_of(rate), "30/min");
+        assert_eq!(LogRate::text_of(None), "unlimited");
+        for bad in ["none", "off", "0", "unlimited/min", ""] {
+            assert!(LogRate::parse_optional(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_identity_names_every_setting() {
+        assert_eq!(
+            LogSettings::default().identity(),
+            "group=4237 accept=unlimited drop=unlimited"
+        );
+        let settings = LogSettings {
+            group: 7,
+            accept_rate: LogRate::parse("1/min").ok(),
+            drop_rate: LogRate::parse("30/min").ok(),
+        };
+        assert_eq!(settings.identity(), "group=7 accept=1/min drop=30/min");
+        assert_ne!(
+            settings.identity(),
+            LogSettings {
+                group: 8,
+                ..settings
+            }
+            .identity()
+        );
     }
 }

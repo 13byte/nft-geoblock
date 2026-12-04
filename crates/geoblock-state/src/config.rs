@@ -25,7 +25,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use geoblock_core::country::{CountryCode, ProtectedCountries};
-use geoblock_core::rate::AcceptLogRate;
+use geoblock_core::rate::LogRate;
 use serde::Serialize;
 use toml::{Table, Value};
 
@@ -48,8 +48,10 @@ const MAX_CONFIG_BYTES: u64 = 1 << 20;
 /// What a key's value must be.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Kind {
-    /// `N/sec|min|hour|day`.
+    /// `N/sec|min|hour|day`, or `unlimited`.
     Rate,
+    /// A whole number within the bounds.
+    Integer { min: i64, max: i64 },
     /// A number of seconds, zero or more.
     Seconds,
     /// A number of seconds, zero or more, or `inf` (wait forever).
@@ -86,12 +88,42 @@ const fn key(table: &'static str, name: &'static str, var: &'static str, kind: K
 
 /// Every fixed key below a table, in documentation order (`protected_countries` and the
 /// `dataset.sanity.<CC>` entries are the keys that are not here).
-pub const KEYS: [Key; 22] = [
+pub const KEYS: [Key; 25] = [
     key(
         "logging",
         "accept_log_rate",
         "GEOBLOCK_ACCEPT_LOG_RATE",
         Kind::Rate,
+    ),
+    key(
+        "logging",
+        "drop_log_rate",
+        "GEOBLOCK_DROP_LOG_RATE",
+        Kind::Rate,
+    ),
+    key(
+        "logging",
+        "nflog_group",
+        "GEOBLOCK_NFLOG_GROUP",
+        Kind::Integer {
+            min: 0,
+            max: 65_535,
+        },
+    ),
+    key(
+        "logging",
+        "max_file_bytes",
+        "GEOBLOCK_LOG_MAX_BYTES",
+        Kind::Integer {
+            min: 4096,
+            max: i64::MAX,
+        },
+    ),
+    key(
+        "logging",
+        "keep_files",
+        "GEOBLOCK_LOG_KEEP_FILES",
+        Kind::Integer { min: 1, max: 1000 },
     ),
     key(
         "reconcile",
@@ -152,12 +184,6 @@ pub const KEYS: [Key; 22] = [
         "paths",
         "update_log_file",
         "GEOBLOCK_UPDATE_LOG_FILE",
-        Kind::Path,
-    ),
-    key(
-        "paths",
-        "syslog_ng_config",
-        "GEOBLOCK_SYSLOG_NG_CONFIG",
         Kind::Path,
     ),
     key("paths", "proc_dir", "GEOBLOCK_PROC_DIR", Kind::Path),
@@ -275,13 +301,24 @@ fn fixed(spec: &Key, value: &Value) -> Result<String, String> {
         Kind::Rate => {
             let text = value
                 .as_str()
-                .ok_or_else(|| wrong(&key, "a rate such as \"1/min\"", value))?;
-            AcceptLogRate::parse(text)
-                .map(|rate| rate.as_python())
+                .ok_or_else(|| wrong(&key, "a rate such as \"1/min\", or \"unlimited\"", value))?;
+            LogRate::parse_optional(text)
+                .map(LogRate::text_of)
                 .map_err(|_| {
-                    format!("{key}: {text:?} is not a rate (N/sec, N/min, N/hour or N/day)")
+                    format!(
+                        "{key}: {text:?} is not a rate (N/sec, N/min, N/hour, N/day or unlimited)"
+                    )
                 })
         }
+        Kind::Integer { min, max } => match value {
+            Value::Integer(n) if (min..=max).contains(n) => Ok(n.to_string()),
+            Value::Integer(_) => Err(format!("{key}: expected an integer from {min} to {max}")),
+            other => Err(wrong(
+                &key,
+                &format!("an integer from {min} to {max}"),
+                other,
+            )),
+        },
         Kind::Path => {
             let text = value.as_str().ok_or_else(|| wrong(&key, "a path", value))?;
             if Path::new(text).is_absolute() {
@@ -514,7 +551,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
 
-    use super::{ConfigFile, KEYS, Source, load, locate, refusal};
+    use super::{ConfigFile, KEYS, Kind, Source, load, locate, refusal};
     use crate::error::Code;
     use crate::settings::Settings;
     use crate::testutil::TempDir;
@@ -546,6 +583,10 @@ max_ipv4_addresses = 2000000000
 
 [logging]
 accept_log_rate = "2/hours"
+drop_log_rate = "unlimited"
+nflog_group = 12
+max_file_bytes = 1048576
+keep_files = 3
 
 [reconcile]
 deep_interval = 3600
@@ -568,7 +609,6 @@ install_transaction = "/srv/install-transaction"
 lock_dir = "/srv/locks"
 ops_log_file = "/srv/ops.jsonl"
 update_log_file = "/srv/update.jsonl"
-syslog_ng_config = "/srv/syslog-ng.conf"
 proc_dir = "/srv/proc"
 
 [programs]
@@ -581,7 +621,7 @@ systemctl = "/opt/bin/systemctl"
     fn every_key_lowers_into_its_variable() {
         let file = ConfigFile::parse(FULL).unwrap();
         let vars = file.variables();
-        // 22 fixed keys, the protected list and three sanity limits.
+        // 25 fixed keys, the protected list and three sanity limits.
         assert_eq!(vars.len(), KEYS.len() + 1 + 3);
         for spec in KEYS {
             assert!(vars.contains_key(spec.var), "{}", spec.dotted());
@@ -591,6 +631,10 @@ systemctl = "/opt/bin/systemctl"
         assert_eq!(vars["GEOBLOCK_US_MIN_IPV4_THRESHOLD"], "20000");
         assert_eq!(vars["GEOBLOCK_US_MAX_IPV4_ADDRESSES"], "2000000000");
         assert_eq!(vars["GEOBLOCK_ACCEPT_LOG_RATE"], "2/hour");
+        assert_eq!(vars["GEOBLOCK_DROP_LOG_RATE"], "unlimited");
+        assert_eq!(vars["GEOBLOCK_NFLOG_GROUP"], "12");
+        assert_eq!(vars["GEOBLOCK_LOG_MAX_BYTES"], "1048576");
+        assert_eq!(vars["GEOBLOCK_LOG_KEEP_FILES"], "3");
         assert_eq!(vars["GEOBLOCK_RECONCILE_DEEP_INTERVAL"], "3600");
         assert_eq!(vars["GEOBLOCK_RECONCILE_LOCK_TIMEOUT"], "12.5");
         assert_eq!(vars["GEOBLOCK_UPDATE_LOCK_TIMEOUT"], "inf");
@@ -605,7 +649,14 @@ systemctl = "/opt/bin/systemctl"
         assert_eq!(settings.db_path, PathBuf::from("/srv/db/rules.db"));
         assert_eq!(settings.lock_file.parent(), Some("/srv/locks".as_ref()));
         assert_eq!(settings.proc_dir, PathBuf::from("/srv/proc"));
-        assert_eq!(settings.accept_log_rate.as_nft(), "2/hour");
+        assert_eq!(
+            settings.logging.identity(),
+            "group=12 accept=2/hour drop=unlimited"
+        );
+        assert_eq!(
+            (settings.log_rotation.max_bytes, settings.log_rotation.keep),
+            (1_048_576, 3)
+        );
         assert!((settings.reconcile_deep_interval - 3600.0).abs() < 1e-9);
         assert_eq!(
             settings.reconcile_lock_timeout,
@@ -618,12 +669,13 @@ systemctl = "/opt/bin/systemctl"
     fn every_fixed_key_is_one_the_settings_or_the_programs_read() {
         let defaults = Settings::from_map(&BTreeMap::new()).unwrap();
         for spec in KEYS.iter().filter(|spec| spec.table != "programs") {
-            let value = match spec.table {
-                "paths" => "/elsewhere",
-                "logging" => "7/day",
-                _ => "4242",
+            let value = match (spec.table, spec.kind) {
+                ("paths", _) => "/elsewhere".to_owned(),
+                (_, Kind::Rate) => "7/day".to_owned(),
+                (_, Kind::Integer { min, .. }) => (min + 1).to_string(),
+                _ => "4242".to_owned(),
             };
-            let changed = Settings::from_map(&map(&[(spec.var, value)])).unwrap();
+            let changed = Settings::from_map(&map(&[(spec.var, &value)])).unwrap();
             assert_ne!(changed, defaults, "{} is not read", spec.var);
         }
     }
@@ -648,9 +700,9 @@ systemctl = "/opt/bin/systemctl"
             })
             .collect();
         let file = ConfigFile::parse(&enabled).unwrap();
-        // The protected list, KR's two limits, the rate, three durations, three paths and
-        // the three programs.
-        assert_eq!(file.variables().len(), 13, "{:?}", file.variables());
+        // The protected list, KR's two limits, the five log settings, three durations, two
+        // paths and the three programs.
+        assert_eq!(file.variables().len(), 16, "{:?}", file.variables());
         let defaults = Settings::from_map(&BTreeMap::new()).unwrap();
         assert_eq!(Settings::from_map(file.variables()).unwrap(), defaults);
         for (var, default) in [
@@ -729,6 +781,31 @@ systemctl = "/opt/bin/systemctl"
             (
                 "[logging]\naccept_log_rate = 1",
                 "logging.accept_log_rate: expected a rate",
+            ),
+            (
+                "[logging]\ndrop_log_rate = \"none\"",
+                "logging.drop_log_rate: \"none\" is not a rate (N/sec, N/min, N/hour, N/day or \
+                 unlimited)",
+            ),
+            (
+                "[logging]\nnflog_group = 65536",
+                "logging.nflog_group: expected an integer from 0 to 65535",
+            ),
+            (
+                "[logging]\nnflog_group = \"7\"",
+                "logging.nflog_group: expected an integer from 0 to 65535, found a string",
+            ),
+            (
+                "[logging]\nmax_file_bytes = 1024",
+                "logging.max_file_bytes: expected an integer from 4096 to",
+            ),
+            (
+                "[logging]\nkeep_files = 0",
+                "logging.keep_files: expected an integer from 1 to 1000",
+            ),
+            (
+                "[paths]\nsyslog_ng_config = \"/etc/x.conf\"",
+                "unknown key paths.syslog_ng_config",
             ),
             (
                 "[reconcile]\ndeep_interval = -1",

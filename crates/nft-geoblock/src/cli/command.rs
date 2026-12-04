@@ -9,7 +9,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 
 use geoblock_core::action::{Action, RuleKind};
-use geoblock_ops::{PolicyRequest, RenderKind};
+use geoblock_ops::PolicyRequest;
 
 use crate::cli::spec::CommandSpec;
 use crate::logs::LogsOptions;
@@ -55,7 +55,6 @@ pub enum Command {
         nonzero: bool,
     },
     Render {
-        kind: RenderKind,
         include_script: bool,
     },
     Check,
@@ -71,8 +70,10 @@ pub enum Command {
     },
     Config,
     Logs(LogsOptions),
+    Logd,
     AdminBootRestore,
     AdminRecoverPublication,
+    AdminRemoveLegacyLogging,
     AdminMigrateDb {
         database: Option<PathBuf>,
         drop_legacy: bool,

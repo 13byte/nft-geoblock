@@ -32,11 +32,19 @@
 #     and the configuration file is read under the sandbox.
 #     The command is started through a guard (`sh -c`) that exits 6 unless its network
 #     namespace differs from the host's.
+#     nft-geoblock-logd.service is a daemon: it is started the same way but not waited for.
+#     In its network namespace (entered through the same guard) the table is applied
+#     (`reconcile --allow-lockout`: sessions of this host mean nothing there) and one
+#     connection is made on `lo` from an address of the first protected country of the
+#     configuration, which the table accepts and logs; then the unit is stopped.
 #   Expectations: boot-restore and reconcile exit 0 with "ok":true (a full apply of the table
 #     inside the sandbox, sshd -T and the kernel reads included); update exits 1 with
 #     fetch_failed (no network in the namespace: the command runs up to its first request);
 #     no unit is killed by its limits (Result=success or exit-code, never oom-kill, signal or
-#     timeout); `nft list tables` of the host is the same before and after.
+#     timeout); the log daemon stays active without a restart, writes the record of the
+#     connection (verdict ACCEPT, the country, interface lo) to access.jsonl with only the
+#     access its unit gives it, and stops on request; `nft list tables` of the host is the
+#     same before and after.
 #   Outputs: one line per unit on stderr, then one JSON line on stdout
 #     {"suite":"systemd-units","ok":bool,"units":[{"unit","exit","result","memory_peak",
 #     "memory_max","exposure"}]} where exposure is `systemd-analyze security --offline` of the
@@ -67,7 +75,12 @@ fi
 binary="$(realpath -e -- "${binary}")"
 
 work="$(mktemp -d /tmp/ngb-systemd.XXXXXX)"
-trap 'rm -rf -- "${work}"' EXIT
+daemon_unit="ngb-logd-test-$$"
+cleanup() {
+    systemctl stop "${daemon_unit}.service" 2> /dev/null || true
+    rm -rf -- "${work}"
+}
+trap cleanup EXIT
 mkdir -m 0755 "${work}/bin"
 install -m 0755 "${binary}" "${work}/bin/nft-geoblock"
 host_netns="$(readlink /proc/1/ns/net)"
@@ -111,14 +124,12 @@ prepare_state "${work}/state" "${dataset}"
 host_tables() { nft list tables | LC_ALL=C sort | sha256sum | cut -d' ' -f1; }
 tables_before="$(host_tables)"
 
-run_unit() {
-    # $1 unit file name, $2 expected exit status, $3 Python expression over the JSON output `d`,
-    # $4 = online: on the host's network with the refusing nft, without the namespace guard
-    local unit="$1" want_exit="$2" expect="$3" mode="${4:-private}" file="config/systemd/$1"
-    local label="$1" state="${work}/state"
-    [[ "${mode}" != online ]] || state="${work}/online"
-    local -a props=() argv=()
-    local key value line
+# unit_properties <unit file> <state directory>: fill `props` (systemd-run -p arguments: the
+# unit's [Service] directives and the bind mounts of the private state) and `argv` (its
+# ExecStart command).
+unit_properties() {
+    local file="$1" state="$2" key value line
+    props=() argv=()
     while IFS= read -r line; do
         key="${line%%=*}" value="${line#*=}"
         case "${key}" in
@@ -128,10 +139,31 @@ run_unit() {
             *) props+=(-p "${key}=${value}") ;;
         esac
     done < <(awk '/^\[/ {section = $0} section == "[Service]" && /^[A-Za-z]+=/ {print}' "${file}")
-    props+=(-p "BindPaths=${state}/var:/var/lib/nft-geoblock ${state}/log:/var/log/nft-geoblock"
-        -p "BindReadOnlyPaths=${work}/bin:/usr/local/nft-geoblock/current/bin"
+    # The state directory is writable only for a unit that asks for it (ReadWritePaths=).
+    if grep -q '^ReadWritePaths=/var/lib/nft-geoblock$' "${file}"; then
+        props+=(-p "BindPaths=${state}/var:/var/lib/nft-geoblock ${state}/log:/var/log/nft-geoblock"
+            -p "BindReadOnlyPaths=${work}/bin:/usr/local/nft-geoblock/current/bin")
+    else
+        props+=(-p "BindPaths=${state}/log:/var/log/nft-geoblock"
+            -p "BindReadOnlyPaths=${work}/bin:/usr/local/nft-geoblock/current/bin ${state}/var:/var/lib/nft-geoblock")
+    fi
+    props+=(
         -p ReadWritePaths=/var/log/nft-geoblock
         -p Environment=GEOBLOCK_CONFIG=/var/lib/nft-geoblock/config.toml)
+}
+exposure_of() {
+    systemd-analyze security --offline=true --no-pager "$1" 2> /dev/null |
+        sed -n 's/^→ Overall exposure level for [^:]*: \([0-9.]*\).*/\1/p'
+}
+
+run_unit() {
+    # $1 unit file name, $2 expected exit status, $3 Python expression over the JSON output `d`,
+    # $4 = online: on the host's network with the refusing nft, without the namespace guard
+    local unit="$1" want_exit="$2" expect="$3" mode="${4:-private}" file="config/systemd/$1"
+    local label="$1" state="${work}/state"
+    [[ "${mode}" != online ]] || state="${work}/online"
+    local -a props=() argv=()
+    unit_properties "${file}" "${state}"
     local status=0
     if [[ "${mode}" == online ]]; then
         label="${unit} (online)"
@@ -148,8 +180,7 @@ run_unit() {
     result="$(sed -n 's/^ *Finished with result: //p' "${work}/${unit}.err")"
     peak="$(sed -n 's/^ *Memory peak: \([^ ]*\).*/\1/p' "${work}/${unit}.err")"
     max="$(sed -n 's/^MemoryMax=//p' "${file}")"
-    exposure="$(systemd-analyze security --offline=true --no-pager "${file}" 2> /dev/null |
-        sed -n 's/^→ Overall exposure level for [^:]*: \([0-9.]*\).*/\1/p')"
+    exposure="$(exposure_of "${file}")"
     local ok=true
     [[ "${status}" -eq "${want_exit}" ]] || ok=false
     [[ "${result}" == success || "${result}" == exit-code ]] || ok=false
@@ -167,11 +198,92 @@ sys.exit(0 if eval(sys.argv[2], {"d": d}) else 1)' "${work}/${unit}.out" "${expe
     units_json+=("{\"unit\":\"${label}\",\"ok\":${ok},\"exit\":${status},\"result\":\"${result}\",\"memory_peak\":\"${peak}\",\"memory_max\":\"${max}\",\"exposure\":\"${exposure}\"}")
 }
 
+run_daemon() {
+    # nft-geoblock-logd.service: see "Steps" in the header.
+    local unit=nft-geoblock-logd.service file=config/systemd/nft-geoblock-logd.service
+    local state="${work}/state" ok=true pid="" address listened
+    local -a props=() argv=()
+    unit_properties "${file}" "${state}"
+    listened() { grep -c '"command":"logd".*"step":"listen"' "${state}/log/ops.jsonl" 2> /dev/null || true; }
+    systemd-run --unit "${daemon_unit}" --collect "${props[@]}" -p PrivateNetwork=yes \
+        /bin/sh -c "${guard//\$/\$\$}" guard "${host_netns}" "${argv[@]}" \
+        > "${work}/${unit}.out" 2> "${work}/${unit}.err" || ok=false
+    for _ in $(seq 100); do
+        [[ "$(listened)" -ge 1 ]] && break
+        sleep 0.1
+    done
+    [[ "$(listened)" -eq 1 ]] || ok=false
+    pid="$(systemctl show -p MainPID --value "${daemon_unit}.service")"
+    # Everything below runs in the unit's network namespace, never in the host's.
+    in_unit() {
+        nsenter --net="/proc/${pid}/ns/net" /bin/sh -c "${guard}" guard "${host_netns}" "$@"
+    }
+    address="$(python3 -c 'import ipaddress, json, sys, tomllib
+code = tomllib.load(open(sys.argv[2], "rb")).get("protected_countries", ["KR"])[0]
+ranges = json.load(open(sys.argv[1]))["countries"][code]["4"]
+print(ipaddress.ip_network(ranges[0]).network_address)' \
+        "${dataset}/country-ranges.json" "${state}/var/config.toml")"
+    if [[ "${ok}" == true && "${pid}" -gt 0 ]]; then
+        in_unit ip link set lo up
+        in_unit ip addr add "${address}/32" dev lo
+        in_unit env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin GEOBLOCK_VAR_DIR="${state}/var" \
+            GEOBLOCK_LOG_DIR="${state}/log" "${work}/bin/nft-geoblock" reconcile --allow-lockout \
+            --json > "${work}/${unit}.reconcile" 2>> "${work}/${unit}.err" || ok=false
+        in_unit python3 -c 'import socket, sys
+server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+server.bind((sys.argv[1], 0))
+server.listen(1)
+client = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+client.settimeout(5.0)
+client.bind((sys.argv[1], 0))
+client.connect(server.getsockname())' "${address}" 2>> "${work}/${unit}.err" || ok=false
+        local found=false
+        for _ in $(seq 50); do
+            if python3 -c 'import json, sys
+lines = [json.loads(line) for line in open(sys.argv[1])]
+sys.exit(0 if any((r["verdict"], r["src"], r["iface"], r["proto"]) == ("ACCEPT", sys.argv[2], "lo", "TCP")
+                  and len(r["cc"]) == 2 for r in lines) else 1)' \
+                "${state}/log/access.jsonl" "${address}" 2> /dev/null; then
+                found=true
+                break
+            fi
+            sleep 0.1
+        done
+        [[ "${found}" == true ]] || ok=false
+    else
+        ok=false
+    fi
+    local active restarts result peak max exposure status=0
+    active="$(systemctl show -p ActiveState --value "${daemon_unit}.service")"
+    restarts="$(systemctl show -p NRestarts --value "${daemon_unit}.service")"
+    result="$(systemctl show -p Result --value "${daemon_unit}.service")"
+    peak="$(systemctl show -p MemoryPeak --value "${daemon_unit}.service" |
+        python3 -c 'import sys
+text = sys.stdin.read().strip()
+print(f"{int(text) / 1048576:.1f}M" if text.isdigit() else "")')"
+    [[ "${active}" == active && "${restarts}" == 0 && "${result}" == success ]] || ok=false
+    systemctl stop "${daemon_unit}.service" || status=$?
+    [[ "${status}" -eq 0 ]] || ok=false
+    max="$(sed -n 's/^MemoryMax=//p' "${file}")"
+    exposure="$(exposure_of "${file}")"
+    if [[ "${ok}" != true ]]; then
+        overall=1
+        { echo "--- ${unit}: state ${active}, restarts ${restarts}"; cat "${work}/${unit}.err"
+          cat "${work}/${unit}.reconcile" 2> /dev/null || true
+          journalctl --no-pager -n 20 -u "${daemon_unit}.service" 2> /dev/null || true; } >&2
+    fi
+    printf '%-4s %-34s exit %s result %s memory peak %s (MemoryMax=%s) exposure %s\n' \
+        "$([[ ${ok} == true ]] && echo ok || echo FAIL)" "${unit}" "${status}" "${result:-?}" \
+        "${peak:-?}" "${max:-none}" "${exposure:-?}" >&2
+    units_json+=("{\"unit\":\"${unit}\",\"ok\":${ok},\"exit\":${status},\"result\":\"${result}\",\"memory_peak\":\"${peak}\",\"memory_max\":\"${max}\",\"exposure\":\"${exposure}\"}")
+}
+
 overall=0
 units_json=()
 run_unit nft-geoblock.service 0 'd["ok"] is True'
 run_unit nft-geoblock-reconcile.service 0 'd["ok"] is True and d["data"]["apply"]["kernel_state"] == "healthy"'
 run_unit nft-geoblock-update.service 1 'd["ok"] is False and d["error"]["code"] == "fetch_failed"'
+run_daemon
 if [[ "${online}" -eq 1 ]]; then
     prepare_state "${work}/online" "$(small_bundle)"
     run_unit nft-geoblock-update.service 5 'd["error"]["code"] == "saved_not_applied"' online

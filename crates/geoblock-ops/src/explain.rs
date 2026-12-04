@@ -3,17 +3,22 @@
 //! Invariants: the decision is `geoblock_core::verdict::decide` (the reference model) over the
 //! active dataset and the desired shape, for a packet that is `ct state new`, not from `lo`
 //! and not multicast; `country` is the deciding country, else the first catalog country (by
-//! code) containing the address; `log_prefix` is the full kernel prefix including the trailing
-//! `": "` (e.g. `GEOBLOCK-DROP-US: `), the same text `counters` reports.
+//! code) containing the address; `log_prefix` is the prefix of the rule that logs the packet
+//! (`GEOBLOCK-ACCEPT`, `GEOBLOCK-DROP`; the text `counters` reports) and `log_cc` the `cc` of
+//! its record (`STATIC`, the first country that lists the address, or `UNKNOWN`, as the
+//! country index gives it), both `null` when no log rule fires.
 //! Must not: touch the kernel or write anything.
 
 use geoblock_core::action::Verdict;
 use geoblock_core::canon::Sha256Hex;
+use geoblock_core::ccindex::{TOKEN_STATIC, TOKEN_UNKNOWN};
 use geoblock_core::country::CountryCode;
 use geoblock_core::dataset::DatasetRanges;
+use geoblock_core::logline::{NFLOG_PREFIX_ACCEPT, NFLOG_PREFIX_DROP};
 use geoblock_core::net::{Addr, parse_addr};
+use geoblock_core::statics::{static_ranges4, static_ranges6};
 use geoblock_core::time::UtcSecond;
-use geoblock_core::verdict::{CtState, Matched, Packet, decide};
+use geoblock_core::verdict::{CtState, Decision, Matched, Packet, decide};
 use geoblock_dataset::{DatasetError, load_active_dataset};
 use geoblock_state::Store;
 use serde::Serialize;
@@ -40,6 +45,7 @@ pub struct Explanation {
     pub matched: MatchedRule,
     pub verdict: Verdict,
     pub log_prefix: Option<String>,
+    pub log_cc: Option<String>,
     pub policy_hash: Sha256Hex,
     pub dataset_sha256: Sha256Hex,
 }
@@ -95,13 +101,37 @@ pub fn explain(ctx: &Ctx, address: &str, now: UtcSecond) -> Result<Explanation, 
         country,
         matched,
         verdict: decision.verdict,
-        log_prefix: decision.log_token.as_deref().map(log_prefix),
+        log_prefix: logged_prefix(&decision),
+        log_cc: decision
+            .log_token
+            .is_some()
+            .then(|| record_cc(&dataset, src)),
         policy_hash: desired.policy_hash,
         dataset_sha256: dataset.sha256,
     })
 }
 
-/// The kernel log prefix of a log token (`DROP-US` -> `GEOBLOCK-DROP-US: `).
-pub(crate) fn log_prefix(token: &str) -> String {
-    format!("GEOBLOCK-{token}: ")
+/// The log prefix of the rule that logs a packet decided as `decision`; `None` when no log
+/// rule fires for it.
+pub(crate) fn logged_prefix(decision: &Decision) -> Option<String> {
+    decision.log_token.as_ref().map(|_| {
+        match decision.verdict {
+            Verdict::Accept => NFLOG_PREFIX_ACCEPT,
+            Verdict::Drop => NFLOG_PREFIX_DROP,
+        }
+        .to_owned()
+    })
+}
+
+/// The `cc` a record of a packet from `src` carries (the country index's token).
+pub(crate) fn record_cc(dataset: &DatasetRanges, src: Addr) -> String {
+    let in_static = match src {
+        Addr::V4(a) => static_ranges4().iter().any(|r| r.contains(a)),
+        Addr::V6(a) => static_ranges6().iter().any(|r| r.contains(a)),
+    };
+    if in_static {
+        return TOKEN_STATIC.to_owned();
+    }
+    containing_country(dataset, src)
+        .map_or_else(|| TOKEN_UNKNOWN.to_owned(), |code| code.to_string())
 }

@@ -272,14 +272,10 @@ pub const COMMANDS: &[CommandSpec] = &[
         build: build::render,
         summary: "print the nft script for the current policy and dataset",
         args: &[],
-        flags: &[
-            switch("--full", "the full table replacement (default)"),
-            switch("--policy", "the policy-chain rewrite only"),
-            switch(
-                "--include-script",
-                "with --json, include the script text in the document",
-            ),
-        ],
+        flags: &[switch(
+            "--include-script",
+            "with --json, include the script text in the document",
+        )],
         writes: false,
         needs_root: false,
         exit_codes: READ,
@@ -287,7 +283,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "check",
         build: build::check,
-        summary: "validate the full script with nft -c (changes nothing)",
+        summary: "validate the script with nft -c (changes nothing)",
         args: &[],
         flags: &[],
         writes: false,
@@ -343,7 +339,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "logs",
         build: build::logs,
-        summary: "kernel log records, operation and update events, one line each (human view; \
+        summary: "packet log records, operation and update events, one line each (human view; \
                   --json: the stored JSON objects)",
         args: &[],
         flags: &[
@@ -364,17 +360,17 @@ pub const COMMANDS: &[CommandSpec] = &[
             valued(
                 "--country",
                 "CC",
-                "kernel records whose log token is CC (any filter hides ops and update events)",
+                "packet records whose country (cc) is CC (any filter hides ops and update events)",
             ),
             valued(
                 "--verdict",
                 "accept|drop",
-                "kernel records with this verdict",
+                "packet records with this verdict",
             ),
             valued(
                 "--src",
                 "PREFIX",
-                "kernel records whose source address, as the kernel prints it (IPv6 in full: 2001:0db8:...), starts with PREFIX",
+                "packet records whose source address, as it is stored (IPv6 in full: 2001:0db8:...), starts with PREFIX",
             ),
             switch(
                 "--since-start",
@@ -384,6 +380,18 @@ pub const COMMANDS: &[CommandSpec] = &[
         writes: false,
         needs_root: false,
         exit_codes: PRINT,
+    },
+    CommandSpec {
+        name: "logd",
+        build: build::logd,
+        summary: "the log daemon: receive the packets the table logs (nflog) and write \
+                  access.jsonl and drop.jsonl; runs until it is stopped \
+                  (nft-geoblock-logd.service)",
+        args: &[],
+        flags: &[],
+        writes: false,
+        needs_root: true,
+        exit_codes: READ,
     },
     CommandSpec {
         name: "schema",
@@ -423,6 +431,17 @@ pub const COMMANDS: &[CommandSpec] = &[
         name: "admin recover-publication",
         build: build::admin_recover_publication,
         summary: "finish or roll back an interrupted dataset publication (no kernel change)",
+        args: &[],
+        flags: &[],
+        writes: true,
+        needs_root: true,
+        exit_codes: WRITE,
+    },
+    CommandSpec {
+        name: "admin remove-legacy-logging",
+        build: build::admin_remove_legacy_logging,
+        summary: "upgrade from 3.0: remove the syslog-ng snippet and the logrotate file that \
+                  release installed, and let syslog-ng reload",
         args: &[],
         flags: &[],
         writes: true,

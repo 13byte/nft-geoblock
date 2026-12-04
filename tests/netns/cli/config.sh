@@ -89,11 +89,16 @@ verdict_of() {
     nft -s list chain inet geoblock "$1" |
         awk '$1 == "counter" && ($2 == "accept" || $2 == "drop") {v = $2} END {print v}'
 }
-# kernel_verdicts <chain...>: `chain=verdict ` for each.
-kernel_verdicts() {
-    local chain
-    for chain in "$@"; do
-        printf '%s=%s ' "${chain}" "$(verdict_of "${chain}")"
+# in_map <map> <address>: exit 0 when the map of the owned table has an element holding it.
+in_map() {
+    nft get element inet geoblock "$1" "{ $2 }" > /dev/null 2>&1
+}
+# kernel_view <map:address...>: `map:address=yes|no ` for each.
+kernel_view() {
+    local element
+    for element in "$@"; do
+        printf '%s=%s ' "${element}" \
+            "$(in_map "${element%%:*}" "${element#*:}" && echo yes || echo no)"
     done
 }
 # connects <source>: exit 0 when a new TCP connection from <source> (peer namespace) to the
@@ -192,7 +197,7 @@ time.sleep(600)' "$1" "${NGBT_HOST4}" &
 }
 us_source=198.18.32.5
 session "${us_source}"
-lockout_us="[{'address': '${us_source}', 'country': 'US', 'log_prefix': 'GEOBLOCK-DROP-US: '}]"
+lockout_us="[{'address': '${us_source}', 'country': 'US', 'log_prefix': 'GEOBLOCK-DROP'}]"
 
 x guard-first-command 6 ngbr block-all --except JP
 chk 'd["ok"] is False and d["error"]["code"] == "ssh_lockout"' \
@@ -211,14 +216,15 @@ x guard-first-allowed 0 ngbr block-all --except JP --except US
 chk "${ok_env}" 'd["data"]["changed"] is True' 'd["data"]["apply"]["mode"] == "full"' \
     'd["data"]["apply"]["kernel_state"] == "healthy"'
 x guard-kernel-verdicts 0 nft list table inet geoblock
-kernel="$(kernel_verdicts c4_AU c6_AU c4_KR c6_KR c4_US c4_JP c4_BR dflt4)"
-want_kernel='c4_AU=accept c6_AU=accept c4_KR=drop c6_KR=drop c4_US=accept c4_JP=accept c4_BR=drop dflt4=drop '
+kernel="$(kernel_view always4:198.18.48.5 always6:2001:db8:30::5 src4:198.18.16.5 \
+    src6:2001:db8:10::5 src4:198.18.32.5 src4:198.18.96.5 src4:198.18.64.5)allow4=$(verdict_of allow4) dflt4=$(verdict_of dflt4) "
+want_kernel='always4:198.18.48.5=yes always6:2001:db8:30::5=yes src4:198.18.16.5=no src6:2001:db8:10::5=no src4:198.18.32.5=yes src4:198.18.96.5=yes src4:198.18.64.5=no allow4=accept dflt4=drop '
 [[ "${kernel}" == "${want_kernel}" ]] || printf 'kernel verdicts: %s\n' "${kernel}" >&2
 plain "$([[ ${got} -eq 0 && "${kernel}" == "${want_kernel}" ]] && echo true || echo false)"
 # The protected country is the one in the always maps, and packets agree.
 x guard-always-map 0 nft list map inet geoblock always4
-always="$(grep -c 'c4_AU' "${out}" || true):$(grep -c 'c4_KR' "${out}" || true)"
-plain "$([[ "${always}" == 1:0 ]] && echo true || echo false)"
+always="$(kernel_view always4:198.18.48.5 always4:198.18.16.5)"
+plain "$([[ "${always}" == 'always4:198.18.48.5=yes always4:198.18.16.5=no ' ]] && echo true || echo false)"
 x guard-probes 0 true
 probes="$(for src in 198.18.48.9 198.18.32.9 198.18.16.9 198.18.80.9; do
     connects "${src}" && printf 'open ' || printf 'closed '
@@ -238,14 +244,14 @@ chk 'd["ok"] is False and d["error"]["code"] == "ssh_lockout"' \
 x guard-remove-refused 6 ngbr remove US
 chk 'd["ok"] is False and d["error"]["code"] == "ssh_lockout"'
 x guard-unrelated-change 0 ngbr allow BR
-chk "${ok_env}" 'd["data"]["apply"]["mode"] == "policy"'
+chk "${ok_env}" 'd["data"]["apply"]["mode"] == "full"'
 x guard-block-waived 0 ngbr block US --allow-lockout
-chk "${ok_env}" 'd["data"]["changed"] is True' 'd["data"]["apply"]["mode"] == "policy"'
+chk "${ok_env}" 'd["data"]["changed"] is True' 'd["data"]["apply"]["mode"] == "full"'
 x guard-us-dropped 0 true
-plain "$([[ "$(verdict_of c4_US)" == drop ]] && ! connects 198.18.32.9 && echo true || echo false)"
+plain "$(! in_map src4 198.18.32.9 && ! connects 198.18.32.9 && echo true || echo false)"
 # A session an earlier, deliberate change shut out does not hold later changes back.
 x guard-later-change 0 ngbr block BR
-chk "${ok_env}" 'd["data"]["apply"]["mode"] == "policy"'
+chk "${ok_env}" 'd["data"]["apply"]["mode"] == "full"'
 x guard-doctor-blocked 0 ngbr doctor
 chk "${ok_env}" \
     "d['data']['ssh']['sessions'] == [{'address': '${us_source}', 'country': 'US', 'verdict': 'drop'}]" \
@@ -258,9 +264,8 @@ chk "${ok_env}" 'd["data"]["apply"]["mode"] == "full"' \
     '"protected countries changed" in d["data"]["apply"]["detail"]' \
     'd["data"]["apply"]["kernel_state"] == "healthy"'
 x protected-added-kernel 0 nft list map inet geoblock always4
-always="$(grep -c 'c4_AU' "${out}" || true):$(grep -c 'c4_KR' "${out}" || true)"
-kernel="$(kernel_verdicts c4_AU c4_KR c6_KR)"
-plain "$([[ "${always}" == 1:1 && "${kernel}" == 'c4_AU=accept c4_KR=accept c6_KR=accept ' ]] &&
+kernel="$(kernel_view always4:198.18.48.5 always4:198.18.16.9 always6:2001:db8:10::9)"
+plain "$([[ "${kernel}" == 'always4:198.18.48.5=yes always4:198.18.16.9=yes always6:2001:db8:10::9=yes ' ]] &&
     connects 198.18.16.9 && echo true || echo false)"
 x protected-added-status 0 ngbr status
 chk "${ok_env}" 'd["data"]["healthy"] is True'
@@ -273,7 +278,7 @@ before="$(nft -s list table inet geoblock | sha256sum)"
 write_config 'protected_countries = ["AU"]' '' '[dataset.sanity.AU]' 'min_ipv4_ranges = 1'
 x protected-removed-refused 6 ngbr reconcile
 chk 'd["ok"] is False and d["error"]["code"] == "ssh_lockout"' \
-    "d['error']['detail']['sessions'] == [{'address': '${kr_source}', 'country': 'KR', 'log_prefix': 'GEOBLOCK-DROP-KR: '}]"
+    "d['error']['detail']['sessions'] == [{'address': '${kr_source}', 'country': 'KR', 'log_prefix': 'GEOBLOCK-DROP'}]"
 x protected-removed-untouched 0 true
 plain "$([[ "$(nft -s list table inet geoblock | sha256sum)" == "${before}" ]] &&
     connects 198.18.16.9 && echo true || echo false)"
@@ -284,7 +289,7 @@ x protected-removed-waived 0 ngbr reconcile --allow-lockout
 chk "${ok_env}" 'd["data"]["apply"]["mode"] == "full"' \
     'd["data"]["apply"]["kernel_state"] == "healthy"'
 x protected-removed-kernel 0 true
-plain "$([[ "$(verdict_of c4_KR)" == drop ]] && ! connects 198.18.16.9 &&
+plain "$(! in_map always4 198.18.16.9 && ! in_map src4 198.18.16.9 && ! connects 198.18.16.9 &&
     connects 198.18.48.9 && echo true || echo false)"
 x protected-removed-healthy 0 ngbr status
 chk "${ok_env}" 'd["data"]["healthy"] is True'

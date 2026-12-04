@@ -1,0 +1,8 @@
+files.0.outcome: removed
+files.0.path: /etc/syslog-ng/conf.d/10-nft-geoblock.conf
+files.0.reason: -
+files.1.outcome: kept
+files.1.path: /etc/logrotate.d/nft-geoblock
+files.1.reason: not a file nft-geoblock installed (no contract header)
+reload_errors: -
+reloaded: syslog-ng@default.service

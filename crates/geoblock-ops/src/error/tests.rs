@@ -110,7 +110,7 @@ fn a_lockout_refusal_names_the_sessions_and_both_ways_out() {
     let session = |address: &str, country: Option<&str>| LockedOutSession {
         address: address.to_owned(),
         country: country.map(|code| CountryCode::from_canonical(code).unwrap()),
-        log_prefix: Some("GEOBLOCK-DROP-US: ".to_owned()),
+        log_prefix: Some("GEOBLOCK-DROP".to_owned()),
     };
     let error = OpsError::SshLockout {
         sessions: vec![session("203.0.113.5", Some("US"))],
@@ -128,7 +128,7 @@ fn a_lockout_refusal_names_the_sessions_and_both_ways_out() {
         json!({"sessions": [{
             "address": "203.0.113.5",
             "country": "US",
-            "log_prefix": "GEOBLOCK-DROP-US: ",
+            "log_prefix": "GEOBLOCK-DROP",
         }]})
     );
     // Several sessions: each address once, each country's command once; an address outside

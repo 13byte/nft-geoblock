@@ -34,6 +34,15 @@ pub fn recover_publication(ctx: &Ctx, out: Out) -> Result<Reply, CliError> {
     )
 }
 
+pub fn remove_legacy_logging(ctx: &Ctx, out: Out) -> Result<Reply, CliError> {
+    write(
+        ctx,
+        out,
+        |log| geoblock_ops::remove_legacy_logging(ctx, log),
+        |report| out.plain(report, ExitStatus::Success),
+    )
+}
+
 pub fn migrate_db(
     ctx: &Ctx,
     out: Out,

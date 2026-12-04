@@ -1,9 +1,9 @@
 //! Contract: one packet log file (`access.jsonl`, `drop.jsonl`) as the log daemon writes it:
 //! appended, rotated by size, older generations compressed.
-//! Inputs: the file path, `Rotation` (size limit, generations kept, compression).
+//! Inputs: the file path, `LogRotation` (size limit, generations kept).
 //! Outputs: on disk `<file>` (root 0640, the mode the 3.0 pipeline used), `<file>.1` (the
 //! previous generation, uncompressed: `nft-geoblock logs` continues into it), then
-//! `<file>.2.gz` .. `<file>.<keep>.gz` (`<file>.N` when compression is off).
+//! `<file>.2.gz` .. `<file>.<keep>.gz`.
 //! Invariants:
 //! - a record batch is never split across two files: the file is rotated before a batch that
 //!   would take it past the limit (an empty file is never rotated, so a batch larger than the
@@ -28,27 +28,17 @@ use std::thread::JoinHandle;
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
+use geoblock_state::settings::LogRotation;
 
 /// Mode of a packet log file.
 const FILE_MODE: u32 = 0o640;
-
-/// How the packet logs are rotated.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Rotation {
-    /// A file is rotated before it would grow beyond this many bytes.
-    pub max_bytes: u64,
-    /// Rotated generations kept (`<file>.1` .. `<file>.<keep>`), at least 1.
-    pub keep: u32,
-    /// Compress generations 2 and older with gzip.
-    pub compress: bool,
-}
 
 pub(crate) struct LogFile {
     path: PathBuf,
     file: File,
     size: u64,
     identity: (u64, u64),
-    rotation: Rotation,
+    rotation: LogRotation,
     compressor: Option<JoinHandle<()>>,
 }
 
@@ -122,7 +112,7 @@ fn generation_of(base: &str, name: &str) -> Option<u32> {
 
 impl LogFile {
     /// Open (or create) the file and tidy its generations (see the module contract).
-    pub(crate) fn open(path: &Path, rotation: Rotation) -> io::Result<LogFile> {
+    pub(crate) fn open(path: &Path, rotation: LogRotation) -> io::Result<LogFile> {
         let (file, size, identity) = open_append(path)?;
         let mut log = LogFile {
             path: path.to_path_buf(),
@@ -155,7 +145,7 @@ impl LogFile {
             let path = entry.path();
             if name.ends_with(".tmp") || number == 0 || number > self.rotation.keep {
                 let _ = fs::remove_file(&path);
-            } else if number >= 2 && self.rotation.compress && !name.ends_with(".gz") {
+            } else if number >= 2 && !name.ends_with(".gz") {
                 pending.push(path);
             }
         }
@@ -195,7 +185,7 @@ impl LogFile {
         let (file, size, identity) = open_append(&self.path)?;
         (self.file, self.size, self.identity) = (file, size, identity);
         let second = generation(&self.path, 2, false);
-        if self.rotation.compress && keep >= 2 && second.exists() {
+        if keep >= 2 && second.exists() {
             self.compressor = std::thread::Builder::new()
                 .name("logd-compress".to_owned())
                 .spawn(move || {
@@ -249,7 +239,9 @@ mod tests {
 
     use flate2::read::GzDecoder;
 
-    use super::{LogFile, Rotation, generation_of};
+    use geoblock_state::settings::LogRotation;
+
+    use super::{LogFile, generation_of};
 
     struct Dir(PathBuf);
 
@@ -286,19 +278,15 @@ mod tests {
         text
     }
 
-    fn rotation(max_bytes: u64, keep: u32, compress: bool) -> Rotation {
-        Rotation {
-            max_bytes,
-            keep,
-            compress,
-        }
+    fn rotation(max_bytes: u64, keep: u32) -> LogRotation {
+        LogRotation { max_bytes, keep }
     }
 
     #[test]
     fn generations_shift_the_oldest_goes_and_older_ones_are_compressed() {
         let dir = Dir::new("shift");
         let path = dir.0.join("drop.jsonl");
-        let mut log = LogFile::open(&path, rotation(10, 3, true)).unwrap();
+        let mut log = LogFile::open(&path, rotation(10, 3)).unwrap();
         assert_eq!(
             fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o640
@@ -337,7 +325,7 @@ mod tests {
     fn a_batch_is_never_split_and_an_oversized_batch_is_still_written() {
         let dir = Dir::new("split");
         let path = dir.0.join("access.jsonl");
-        let mut log = LogFile::open(&path, rotation(8, 1, true)).unwrap();
+        let mut log = LogFile::open(&path, rotation(8, 1)).unwrap();
         log.append(b"123456789012\n").unwrap();
         assert_eq!(dir.names(), ["access.jsonl"]);
         log.append(b"x\n").unwrap();
@@ -347,22 +335,6 @@ mod tests {
         assert_eq!(
             fs::read_to_string(dir.0.join("access.jsonl.1")).unwrap(),
             "123456789012\n"
-        );
-    }
-
-    #[test]
-    fn without_compression_generations_stay_plain() {
-        let dir = Dir::new("plain");
-        let path = dir.0.join("drop.jsonl");
-        let mut log = LogFile::open(&path, rotation(4, 2, false)).unwrap();
-        for batch in ["11111\n", "22222\n", "33333\n", "44444\n"] {
-            log.append(batch.as_bytes()).unwrap();
-        }
-        drop(log);
-        assert_eq!(dir.names(), ["drop.jsonl", "drop.jsonl.1", "drop.jsonl.2"]);
-        assert_eq!(
-            fs::read_to_string(dir.0.join("drop.jsonl.2")).unwrap(),
-            "22222\n"
         );
     }
 
@@ -380,7 +352,7 @@ mod tests {
         fs::write(dir.0.join("drop.jsonl.bak"), "keep").unwrap();
         fs::write(dir.0.join("drop.jsonlx.2"), "keep").unwrap();
         fs::write(dir.0.join("access.jsonl.2"), "keep").unwrap();
-        drop(LogFile::open(&path, rotation(1 << 20, 3, true)).unwrap());
+        drop(LogFile::open(&path, rotation(1 << 20, 3)).unwrap());
         assert_eq!(
             dir.names(),
             [
@@ -401,7 +373,7 @@ mod tests {
         let dir = Dir::new("reopen");
         let path = dir.0.join("drop.jsonl");
         fs::write(&path, "old\n").unwrap();
-        let mut log = LogFile::open(&path, rotation(1 << 20, 2, true)).unwrap();
+        let mut log = LogFile::open(&path, rotation(1 << 20, 2)).unwrap();
         log.append(b"new\n").unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "old\nnew\n");
         log.check().unwrap();

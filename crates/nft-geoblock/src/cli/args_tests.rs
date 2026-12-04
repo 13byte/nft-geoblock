@@ -8,7 +8,7 @@ use geoblock_core::action::{Action, RuleKind, Verdict};
 use geoblock_core::country::CountryCode;
 use geoblock_core::duration::DurationSpec;
 use geoblock_core::error::Code as CoreCode;
-use geoblock_ops::{Code as OpsCode, PolicyRequest, RenderKind};
+use geoblock_ops::{Code as OpsCode, PolicyRequest};
 
 use crate::cli::args::parse;
 use crate::cli::command::{Command, GlobalOptions, Invocation};
@@ -123,14 +123,12 @@ fn every_command_parses_with_its_minimal_arguments() {
         (
             "render",
             Command::Render {
-                kind: RenderKind::Full,
                 include_script: false,
             },
         ),
         (
-            "render --policy --include-script",
+            "render --include-script",
             Command::Render {
-                kind: RenderKind::Policy,
                 include_script: true,
             },
         ),
@@ -190,6 +188,7 @@ fn every_command_parses_with_its_minimal_arguments() {
             },
         ),
         ("logs", Command::Logs(LogsOptions::default())),
+        ("logd", Command::Logd),
         (
             "logs --stream update",
             Command::Logs(LogsOptions {
@@ -218,6 +217,10 @@ fn every_command_parses_with_its_minimal_arguments() {
         (
             "admin recover-publication",
             Command::AdminRecoverPublication,
+        ),
+        (
+            "admin remove-legacy-logging",
+            Command::AdminRemoveLegacyLogging,
         ),
         (
             "admin migrate-db --database /tmp/x.db --drop-legacy",
@@ -349,10 +352,10 @@ fn usage_errors_have_stable_codes() {
             "allow US --duration 1h --duration 2h",
             Code::Usage(UsageCode::UnexpectedArgument),
         ),
-        (
-            "render --full --policy",
-            Code::Usage(UsageCode::UnexpectedArgument),
-        ),
+        // Every change replaces the table: there is one script, and no flag to choose one.
+        ("render --full", Code::Usage(UsageCode::UnknownFlag)),
+        ("render --policy", Code::Usage(UsageCode::UnknownFlag)),
+        ("logd --group 7", Code::Usage(UsageCode::UnknownFlag)),
         ("logs --stream nope", Code::Usage(UsageCode::InvalidValue)),
         ("logs --lines -1", Code::Usage(UsageCode::InvalidValue)),
         ("logs --verdict maybe", Code::Usage(UsageCode::InvalidValue)),

@@ -9,14 +9,13 @@
 
 use std::collections::BTreeMap;
 
-use geoblock_core::action::Action;
+use geoblock_core::action::{Action, Verdict};
 use geoblock_core::canon::sha256_hex;
-use geoblock_core::compile::intervals::MapTarget;
 use geoblock_core::compile::plan::{ChainKind, TablePlan};
 use geoblock_core::country::CountryCode;
 use geoblock_core::dataset::{CountryRanges, DatasetRanges};
 use geoblock_core::net::{Addr, Family, Range4, Range6, parse_addr, parse_cidr4, parse_cidr6};
-use geoblock_core::verdict::{CtState, Decision, Matched, Packet};
+use geoblock_core::verdict::{CtState, Packet};
 
 pub fn cc(text: &str) -> CountryCode {
     CountryCode::from_canonical(text).unwrap_or_else(|e| panic!("{e}"))
@@ -65,51 +64,54 @@ pub fn packet(src: &str, ct: CtState) -> Packet {
     }
 }
 
+/// What the kernel does with a packet: the verdict, and whether a log rule fires (rate
+/// limits ignored).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Kernel {
+    pub verdict: Verdict,
+    pub logged: bool,
+}
+
+impl Kernel {
+    const SILENT_ACCEPT: Kernel = Kernel {
+        verdict: Verdict::Accept,
+        logged: false,
+    };
+}
+
 fn map_lookup<A: Copy + Ord, R>(
-    map: &[(R, MapTarget)],
+    map: &[(R, ChainKind)],
     bounds: impl Fn(&R) -> (A, A),
     addr: A,
 ) -> Option<ChainKind> {
     let index = map.partition_point(|(r, _)| bounds(r).1 < addr);
     let (range, target) = map.get(index)?;
-    (bounds(range).0 <= addr).then_some(match *target {
-        MapTarget::Static => ChainKind::Static,
-        MapTarget::Country(code) => ChainKind::Country(code),
-    })
+    (bounds(range).0 <= addr).then_some(*target)
 }
 
-/// Run the two rules of chain `kind` (the default chain when the plan has none for `kind`).
-/// The deciding class is `Country` only when the chain logs under the country's own code.
-fn run_chain(
-    plan: &TablePlan,
-    packet: &Packet,
-    family: Family,
-    kind: ChainKind,
-    protected: bool,
-) -> Decision {
-    let find = |kind| {
-        plan.chains()
-            .iter()
-            .find(|c| c.family == family && c.kind == kind)
-    };
-    let chain = find(kind)
-        .or_else(|| find(ChainKind::Default))
-        .unwrap_or_else(|| panic!("plan has no default chain for {family:?}"));
-    let token = chain.body.token();
-    let matched = match chain.kind {
-        ChainKind::Country(code) if protected => Matched::Protected(code),
-        ChainKind::Country(code) if token == code.as_str() => Matched::Country(code),
-        ChainKind::Static => Matched::Static,
-        ChainKind::Country(_) | ChainKind::Default => Matched::Default,
-    };
-    Decision::logged(chain.body.verdict(), token, packet, matched)
+/// Run the two rules of chain `kind`: an accept log fires for a new connection to a
+/// non-multicast destination, a drop log for every packet. A map element whose chain the plan
+/// does not have is a compiler bug.
+fn run_chain(plan: &TablePlan, packet: &Packet, family: Family, kind: ChainKind) -> Kernel {
+    let chain = plan
+        .chains()
+        .iter()
+        .find(|c| c.family == family && c.kind == kind)
+        .unwrap_or_else(|| panic!("plan has no {kind:?} chain for {family:?}"));
+    Kernel {
+        verdict: chain.verdict,
+        logged: match chain.verdict {
+            Verdict::Accept => packet.ct == CtState::New && !packet.dst_multicast,
+            Verdict::Drop => true,
+        },
+    }
 }
 
 /// Evaluate a compiled plan the way the kernel does (input chain order of PLAN 2.2:
 /// established, always map, lo, src map, default chain).
-pub fn lookup(plan: &TablePlan, packet: &Packet) -> Decision {
+pub fn lookup(plan: &TablePlan, packet: &Packet) -> Kernel {
     if matches!(packet.ct, CtState::Established | CtState::Related) {
-        return Decision::silent_accept(Matched::Established);
+        return Kernel::SILENT_ACCEPT;
     }
     let family = packet.src.family();
     let always = match packet.src {
@@ -117,20 +119,14 @@ pub fn lookup(plan: &TablePlan, packet: &Packet) -> Decision {
         Addr::V6(a) => map_lookup(plan.always6(), |r| (r.first(), r.last()), a),
     };
     if let Some(kind) = always {
-        return run_chain(plan, packet, family, kind, true);
+        return run_chain(plan, packet, family, kind);
     }
     if packet.iif_lo {
-        return Decision::silent_accept(Matched::Loopback);
+        return Kernel::SILENT_ACCEPT;
     }
     let src = match packet.src {
         Addr::V4(a) => map_lookup(plan.src4(), |r| (r.first(), r.last()), a),
         Addr::V6(a) => map_lookup(plan.src6(), |r| (r.first(), r.last()), a),
     };
-    run_chain(
-        plan,
-        packet,
-        family,
-        src.unwrap_or(ChainKind::Default),
-        false,
-    )
+    run_chain(plan, packet, family, src.unwrap_or(ChainKind::Default))
 }

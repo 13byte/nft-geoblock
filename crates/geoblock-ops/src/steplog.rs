@@ -3,7 +3,8 @@
 //! Outputs: `StepDetail`, one variant per shape, serialized as a bare JSON object (the variant
 //! name is not written) with its keys in alphabetical order, the order every stored line has.
 //! Invariants: a step of this crate logs nothing but a `StepDetail`
-//! (`geoblock_state::oplog::Detail`); a failed step logs `Failed` (`error`, `error_code`).
+//! (`geoblock_state::oplog::Detail`), the log daemon's own events aside (`logd`); a failed step
+//! logs `Failed` (`error`, `error_code`).
 //! Must not: do I/O or read the clock.
 
 use std::collections::BTreeMap;
@@ -37,14 +38,13 @@ pub(crate) enum StepDetail<'a> {
         countries: usize,
         sha256: &'a Sha256Hex,
     },
-    /// `compile` of a full table.
+    /// `compile`.
     Compiled {
         chains: usize,
         elements: PerMap<u64>,
-        overlap_free: bool,
     },
-    /// `compile` of the target chains only.
-    PolicyCompiled { chains: usize },
+    /// `index`: whether the country index file of the active bundle had to be written.
+    IndexEnsured { written: bool },
     /// `render`.
     Rendered { bytes: usize },
     /// `verify` after a full apply.
@@ -52,13 +52,6 @@ pub(crate) enum StepDetail<'a> {
         fingerprint: &'a Sha256Hex,
         genid: u32,
         kernel_counts: &'a BTreeMap<MapName, u32>,
-    },
-    /// `verify` after a policy apply.
-    PolicyVerified {
-        fingerprint: &'a Sha256Hex,
-        genid: u32,
-        genid_before: Option<u32>,
-        sole_commit: bool,
     },
     /// `verify` by generation id (`tier` is `quick`).
     QuickChecked {
@@ -117,6 +110,12 @@ pub(crate) enum StepDetail<'a> {
     SshChecked { sessions: usize },
     /// `publish_warnings`.
     PublishWarnings { warnings: &'a [String] },
+    /// `remove_legacy_logging`: the files of the 3.0 log pipeline and the syslog-ng reloads.
+    LegacyLogging {
+        kept: &'a [&'a str],
+        reloaded: &'a [String],
+        removed: &'a [&'a str],
+    },
 }
 
 impl Detail for StepDetail<'_> {}
@@ -186,15 +185,13 @@ mod tests {
                         src4: 3,
                         src6: 4,
                     },
-                    overlap_free: true,
                 },
-                "{\"chains\":3,\"elements\":{\"always4\":1,\"always6\":2,\"src4\":3,\"src6\":4},\
-                 \"overlap_free\":true}"
+                "{\"chains\":3,\"elements\":{\"always4\":1,\"always6\":2,\"src4\":3,\"src6\":4}}"
                     .to_owned(),
             ),
             (
-                StepDetail::PolicyCompiled { chains: 3 },
-                "{\"chains\":3}".to_owned(),
+                StepDetail::IndexEnsured { written: true },
+                "{\"written\":true}".to_owned(),
             ),
             (
                 StepDetail::Rendered { bytes: 8 },
@@ -209,18 +206,6 @@ mod tests {
                 format!(
                     "{{\"fingerprint\":\"{a}\",\"genid\":7,\
                      \"kernel_counts\":{{\"always4\":1,\"src6\":9}}}}"
-                ),
-            ),
-            (
-                StepDetail::PolicyVerified {
-                    fingerprint: &sha,
-                    genid: 8,
-                    genid_before: None,
-                    sole_commit: false,
-                },
-                format!(
-                    "{{\"fingerprint\":\"{a}\",\"genid\":8,\"genid_before\":null,\
-                     \"sole_commit\":false}}"
                 ),
             ),
             (

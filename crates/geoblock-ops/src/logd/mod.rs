@@ -1,7 +1,7 @@
 //! Contract: `logd`, the log daemon: receive the packets of the table's `log group N` rules
 //! over nflog and write them to `access.jsonl` and `drop.jsonl`.
-//! Inputs: `Ctx` (log directory, dataset paths), `LogdOptions` (group, rotation), a `stop`
-//! predicate asked about once a second (the unit never stops it this way; tests do).
+//! Inputs: `Ctx` (log directory, dataset paths, the nflog group, the rotation settings), a
+//! `stop` predicate asked about once a second (the unit never stops it this way; tests do).
 //! Outputs: the two packet logs (record schema: `geoblock_core::logline`; rotation:
 //! `files`); events of command `logd` in the operation log: `listen` (group, socket buffer),
 //! `index` whenever a country index is taken into use (its dataset SHA-256, where it came from,
@@ -40,7 +40,6 @@ use serde::Serialize;
 use crate::ctx::Ctx;
 use crate::error::OpsError;
 use files::LogFile;
-pub use files::Rotation;
 pub use record::Tally;
 use record::{Batch, Recorder};
 
@@ -61,14 +60,6 @@ pub const RECEIVE_BUFFER: usize = 8 << 20;
 const IDLE: Duration = Duration::from_secs(1);
 /// Least time between two `lost` events.
 pub const LOST_REPORT_INTERVAL: Duration = Duration::from_secs(10);
-
-/// What the daemon is started with.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct LogdOptions {
-    /// The nflog group of the table's log rules.
-    pub group: u16,
-    pub rotation: Rotation,
-}
 
 /// What a run did, returned when `stop` ended it.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize)]
@@ -229,18 +220,16 @@ impl Daemon<'_> {
 /// `State` (`Io`) when a packet log cannot be opened; `Kernel` (`Netlink`) when the group
 /// cannot be bound (`EPERM`: no `CAP_NET_ADMIN`, or another listener holds the group) or the
 /// socket fails later. The error is also the `end` event of the operation.
-pub fn logd(
-    ctx: &Ctx,
-    options: &LogdOptions,
-    stop: &dyn Fn() -> bool,
-) -> Result<LogdReport, OpsError> {
+pub fn logd(ctx: &Ctx, stop: &dyn Fn() -> bool) -> Result<LogdReport, OpsError> {
+    let group = ctx.settings.logging.group;
+    let rotation = ctx.settings.log_rotation;
     let mut oplog = OpLog::start(&ctx.settings, LOGD_COMMAND);
     let opened = (|| {
-        let access = LogFile::open(&ctx.settings.access_log_file, options.rotation)
+        let access = LogFile::open(&ctx.settings.access_log_file, rotation)
             .map_err(|error| io_error(&ctx.settings.access_log_file, &error))?;
-        let drop = LogFile::open(&ctx.settings.drop_log_file, options.rotation)
+        let drop = LogFile::open(&ctx.settings.drop_log_file, rotation)
             .map_err(|error| io_error(&ctx.settings.drop_log_file, &error))?;
-        let listener = Listener::open(options.group, &BATCHING, RECEIVE_BUFFER, IDLE)?;
+        let listener = Listener::open(group, &BATCHING, RECEIVE_BUFFER, IDLE)?;
         Ok::<_, OpsError>((access, drop, listener))
     })();
     let (access, drop, mut listener) = match opened {
@@ -253,7 +242,7 @@ pub fn logd(
     };
     let receive_buffer = listener.receive_buffer();
     let listening = LogdDetail::Listening {
-        group: options.group,
+        group,
         receive_buffer,
     };
     oplog.step("listen", true, Duration::ZERO, &listening);
@@ -314,7 +303,7 @@ pub fn logd(
         None => {
             daemon.oplog.finish(true, None);
             Ok(LogdReport {
-                group: options.group,
+                group,
                 receive_buffer,
                 tally: daemon.recorder.tally,
             })

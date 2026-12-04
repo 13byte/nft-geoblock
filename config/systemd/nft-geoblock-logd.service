@@ -1,0 +1,54 @@
+[Unit]
+Description=nft-geoblock packet log daemon
+After=local-fs.target
+
+[Service]
+Type=simple
+User=root
+Group=root
+WorkingDirectory=/var/lib/nft-geoblock
+Environment="GEOBLOCK_VAR_DIR=/var/lib/nft-geoblock"
+Environment="GEOBLOCK_LOG_DIR=/var/log/nft-geoblock"
+Environment="PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+ExecStart=/usr/local/nft-geoblock/current/bin/nft-geoblock logd --json
+Restart=always
+RestartSec=2s
+TimeoutStopSec=10s
+UMask=0027
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=nft-geoblock-logd
+
+PrivateTmp=true
+PrivateDevices=true
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectControlGroups=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+ProtectKernelLogs=true
+ProtectHostname=true
+LockPersonality=true
+RestrictSUIDSGID=true
+MemoryDenyWriteExecute=true
+LogsDirectory=nft-geoblock
+LogsDirectoryMode=0750
+CapabilityBoundingSet=CAP_NET_ADMIN
+AmbientCapabilities=CAP_NET_ADMIN
+RestrictAddressFamilies=AF_INET AF_NETLINK AF_UNIX
+ProtectClock=true
+ProtectProc=invisible
+PrivateIPC=true
+RestrictNamespaces=true
+RestrictRealtime=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+SocketBindDeny=any
+MemoryMax=512M
+IPAddressDeny=any
+
+[Install]
+WantedBy=multi-user.target

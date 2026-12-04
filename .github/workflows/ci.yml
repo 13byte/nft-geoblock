@@ -26,7 +26,7 @@ jobs:
       - name: Install tools used by tests
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends nftables sqlite3 syslog-ng-core
+          sudo apt-get install -y --no-install-recommends nftables sqlite3
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: |

@@ -20,9 +20,25 @@
 # min_ipv4_ranges = 1000
 # max_ipv4_addresses = 268435456
 
+# Packet logging. The table's log rules send packets to the nflog group below; the log daemon
+# (nft-geoblock-logd.service) writes them to access.jsonl and drop.jsonl in the log directory.
+# By default every dropped packet and every new accepted connection is recorded. On a host
+# that is exposed to a flood this costs CPU and fills the log files as fast as the packets
+# arrive (the files are rotated by size, so the disk use stays bounded, but the history gets
+# short): set the two rates to bound it. A changed rate or group is applied by the next
+# reconcile, which replaces the whole table.
 # [logging]
-# Rate limit of the accept log rules: N/sec, N/min, N/hour or N/day.
-# accept_log_rate = "1/min"
+# Accepted connections: at most this many records per source address and source port
+# (N/sec, N/min, N/hour or N/day), or "unlimited".
+# accept_log_rate = "unlimited"
+# Dropped packets: at most this many records per address family, or "unlimited".
+# drop_log_rate = "unlimited"
+# The nflog group (0 to 65535). Change it only when another program uses 4237.
+# nflog_group = 4237
+# A packet log is rotated before it grows past this many bytes; this many rotated files are
+# kept of each (<file>.1, then <file>.2.gz and older, compressed).
+# max_file_bytes = 67108864
+# keep_files = 8
 
 # [reconcile]
 # Seconds between two full element comparisons of the kernel maps.
@@ -38,7 +54,6 @@
 # [paths]
 # var_dir = "/var/lib/nft-geoblock"
 # log_dir = "/var/log/nft-geoblock"
-# syslog_ng_config = "/etc/syslog-ng/conf.d/10-nft-geoblock.conf"
 
 # [programs]
 # nft = "/usr/sbin/nft"

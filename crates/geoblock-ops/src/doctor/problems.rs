@@ -8,14 +8,19 @@
 //! `ip filter`/`ip6 filter` INPUT rule runs after this tool accepted a packet and can still
 //! drop it (`foreign_input_rule`); a live SSH session whose source the desired policy drops as
 //! a new connection is `ssh_session_blocked` (the session stays, the next login fails); every
-//! missing log file is `log_file_missing` except the
-//! update log, which appears with the first `update`.
+//! missing log file is `log_file_missing` except the update log, which appears with the first
+//! `update`; a file of the 3.0 log pipeline that is still installed is `legacy_log_config`;
+//! a log rate without a limit is `log_rate_unlimited` (`info`: it is the default, and the
+//! owner of an exposed host should know what a flood costs); a `lost` event of the log daemon
+//! among the recent operations is `log_records_lost`.
 //! Must not: probe anything.
 
 use geoblock_core::action::Verdict;
 use geoblock_core::compile::plan::MapName;
+use geoblock_core::rate::UNLIMITED;
 use geoblock_kernel::verify::KernelState;
 
+use crate::logd::LOGD_COMMAND;
 use crate::report::{Problem, Severity};
 
 use super::DoctorReport;
@@ -23,8 +28,9 @@ use super::DoctorReport;
 /// Age after which the dataset is reported stale.
 pub const DATASET_STALE_SECONDS: u64 = 45 * 86_400;
 /// Units that must be active on a deployed host.
-const MUST_BE_ACTIVE: [&str; 3] = [
+const MUST_BE_ACTIVE: [&str; 4] = [
     "nft-geoblock.service",
+    "nft-geoblock-logd.service",
     "nft-geoblock-reconcile.timer",
     "nft-geoblock-update.timer",
 ];
@@ -230,13 +236,50 @@ pub(crate) fn derive(report: &DoctorReport) -> Vec<Problem> {
             format!("{} is missing: {}", file.name, file.path),
         ));
     }
-    if !pipeline.syslog_ng_config.exists {
+    if !pipeline.legacy_configs.is_empty() {
         out.push(Problem::new(
-            "log_config_missing",
+            "legacy_log_config",
             Severity::Warning,
             format!(
-                "syslog-ng configuration is missing: {}",
-                pipeline.syslog_ng_config.path
+                "the log pipeline of 3.0 is still installed and no longer used: {} (run \
+                 nft-geoblock admin remove-legacy-logging; see \"Upgrading from 3.0\" in the \
+                 README)",
+                pipeline.legacy_configs.join(", ")
+            ),
+        ));
+    }
+    let unlimited: Vec<&str> = [
+        ("logging.accept_log_rate", &pipeline.accept_log_rate),
+        ("logging.drop_log_rate", &pipeline.drop_log_rate),
+    ]
+    .into_iter()
+    .filter(|(_, rate)| rate.as_str() == UNLIMITED)
+    .map(|(key, _)| key)
+    .collect();
+    if !unlimited.is_empty() {
+        out.push(Problem::new(
+            "log_rate_unlimited",
+            Severity::Info,
+            format!(
+                "packet logging is not rate limited ({} unset): under a flood every packet \
+                 costs CPU and a record, and the packet logs keep only the most recent records",
+                unlimited.join(", ")
+            ),
+        ));
+    }
+    if let Some(event) = report
+        .operations
+        .events
+        .iter()
+        .rev()
+        .find(|event| event.command == LOGD_COMMAND && event.step == "lost")
+    {
+        out.push(Problem::new(
+            "log_records_lost",
+            Severity::Warning,
+            format!(
+                "the log daemon lost packet records (last report {}: {})",
+                event.ts, event.detail
             ),
         ));
     }

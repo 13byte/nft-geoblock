@@ -1,5 +1,5 @@
-//! Contract: `nft-geoblock render [--full|--policy] [--include-script]`.
-//! Inputs: `Ctx`, the script kind, `--include-script`, the clock reading.
+//! Contract: `nft-geoblock render [--include-script]`.
+//! Inputs: `Ctx`, `--include-script`, the clock reading.
 //! Outputs: text mode: the script itself on stdout (tens of MB; never copied); JSON mode: data
 //! `{"kind","bytes","sha256"}` plus `"script"` only with `--include-script`.
 //! Must not: apply or check the script.
@@ -9,7 +9,7 @@ use serde::Serialize;
 use geoblock_core::canon::{Sha256Hex, sha256_hex};
 use geoblock_core::script::NftScript;
 use geoblock_core::time::UtcSecond;
-use geoblock_ops::{Ctx, RenderKind};
+use geoblock_ops::Ctx;
 
 use crate::cmd::{Body, Out, Reply};
 use crate::error::CliError;
@@ -49,16 +49,6 @@ pub fn reply(out: Out, script: NftScript, include_script: bool) -> Reply {
     }
 }
 
-pub fn run(
-    ctx: &Ctx,
-    out: Out,
-    kind: RenderKind,
-    include_script: bool,
-    now: UtcSecond,
-) -> Result<Reply, CliError> {
-    Ok(reply(
-        out,
-        geoblock_ops::render(ctx, kind, now)?,
-        include_script,
-    ))
+pub fn run(ctx: &Ctx, out: Out, include_script: bool, now: UtcSecond) -> Result<Reply, CliError> {
+    Ok(reply(out, geoblock_ops::render(ctx, now)?, include_script))
 }

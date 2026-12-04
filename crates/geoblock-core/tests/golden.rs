@@ -1,11 +1,12 @@
 //! Contract: golden nft scripts for every transaction variant (PLAN 6), from a small fixed
-//! fixture: `full_drop_default`, `full_accept_default`, `full_overlap`, `policy`, `rescue`,
-//! `delete` under `tests/golden/`.
+//! fixture: `full_drop_default`, `full_accept_default`, `full_overlap` (no log limits),
+//! `full_limited` (both log rates set, another group), `rescue`, `delete` under
+//! `tests/golden/`.
 //! Inputs: the fixture below; `GEOBLOCK_BLESS=1` rewrites the files instead of comparing.
 //! Outputs: byte comparison failures; a second test runs `nft -c -f` (check only, never
 //! commits) on each golden when `/usr/sbin/nft` exists and we are root, and says so when it
-//! skips. Scripts that need the table to exist (`policy`, `delete`) are checked appended to the
-//! full script they apply to, in one batch.
+//! skips. The script that needs the table to exist (`delete`) is checked appended to a full
+//! script, in one batch.
 //! Must not: run `nft -f` without `-c`, or touch any table.
 
 #![expect(clippy::panic, reason = "helpers name the failing golden")]
@@ -17,13 +18,11 @@ use std::process::Command;
 
 use common::{dataset, rules};
 use geoblock_core::action::Action;
-use geoblock_core::compile::plan::{compile, compile_policy};
-use geoblock_core::compile::render::{
-    ManagementPorts, render_delete, render_full, render_policy, render_rescue,
-};
+use geoblock_core::compile::plan::compile;
+use geoblock_core::compile::render::{ManagementPorts, render_delete, render_full, render_rescue};
 use geoblock_core::country::ProtectedCountries;
 use geoblock_core::dataset::DatasetRanges;
-use geoblock_core::rate::AcceptLogRate;
+use geoblock_core::rate::{LogRate, LogSettings};
 use geoblock_core::script::{NftScript, ScriptKind};
 
 fn fixture(overlap: bool) -> DatasetRanges {
@@ -73,35 +72,37 @@ fn ok(script: Result<NftScript, geoblock_core::error::CoreError>, name: &str) ->
     script.unwrap_or_else(|e| panic!("{name}: {e}"))
 }
 
-fn full(overlap: bool, accept: bool, name: &str) -> NftScript {
+fn full(overlap: bool, accept: bool, logging: LogSettings, name: &str) -> NftScript {
     let rule_map = if accept { accept_rules() } else { drop_rules() };
     let plan = compile(
         &fixture(overlap),
         &rule_map,
         &ProtectedCountries::default(),
-        AcceptLogRate::DEFAULT,
+        logging,
     );
     let plan = plan.unwrap_or_else(|e| panic!("{name}: {e}"));
-    assert_eq!(plan.overlap_free(), !overlap, "{name}");
     ok(render_full(&plan), name)
 }
 
 fn goldens() -> Vec<(&'static str, NftScript)> {
-    let data = fixture(false);
-    let policy = compile_policy(
-        &data.sha256,
-        &data.catalog(),
-        &accept_rules(),
-        &ProtectedCountries::default(),
-        AcceptLogRate::DEFAULT,
-    );
-    let policy = policy.unwrap_or_else(|e| panic!("policy: {e}"));
     let ports = ManagementPorts::new(&[2222, 22, 22]).unwrap_or_else(|| panic!("rescue ports"));
+    let unlimited = LogSettings::default();
+    let limited = LogSettings {
+        group: 7,
+        accept_rate: LogRate::parse("1/min").ok(),
+        drop_rate: LogRate::parse("30/min").ok(),
+    };
     vec![
-        ("full_drop_default.nft", full(false, false, "drop")),
-        ("full_accept_default.nft", full(false, true, "accept")),
-        ("full_overlap.nft", full(true, true, "overlap")),
-        ("policy.nft", ok(render_policy(&policy), "policy")),
+        (
+            "full_drop_default.nft",
+            full(false, false, unlimited, "drop"),
+        ),
+        (
+            "full_accept_default.nft",
+            full(false, true, unlimited, "accept"),
+        ),
+        ("full_overlap.nft", full(true, true, unlimited, "overlap")),
+        ("full_limited.nft", full(false, false, limited, "limited")),
         ("rescue.nft", ok(render_rescue(&ports), "rescue")),
         ("delete.nft", ok(render_delete(), "delete")),
     ]
@@ -159,7 +160,7 @@ fn goldens_pass_nft_check() {
     std::fs::create_dir_all(&scratch).unwrap_or_else(|e| panic!("{e}"));
     for (name, script) in &goldens() {
         let text = match script.kind() {
-            ScriptKind::Policy | ScriptKind::Delete => format!("{base}{}", read(name)),
+            ScriptKind::Delete => format!("{base}{}", read(name)),
             ScriptKind::Full | ScriptKind::Rescue => read(name),
         };
         let path = scratch.join(name);

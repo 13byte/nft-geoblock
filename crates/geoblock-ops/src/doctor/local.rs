@@ -8,6 +8,7 @@
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
+use geoblock_core::rate::LogRate;
 use geoblock_core::script::LAYOUT_VERSION;
 use geoblock_core::time::UtcSecond;
 use geoblock_kernel::{sshd, systemd};
@@ -151,7 +152,15 @@ pub(super) fn log_pipeline(ctx: &Ctx) -> LogPipelineSection {
             file_facts("ops_log", &s.ops_log_file),
             file_facts(UPDATE_LOG, &s.update_log_file),
         ],
-        syslog_ng_config: file_facts("syslog_ng_config", &s.syslog_ng_config),
+        nflog_group: s.logging.group,
+        accept_log_rate: LogRate::text_of(s.logging.accept_rate),
+        drop_log_rate: LogRate::text_of(s.logging.drop_rate),
+        legacy_configs: s
+            .legacy_log_configs
+            .iter()
+            .filter(|path| std::fs::symlink_metadata(path).is_ok())
+            .map(|path| path.display().to_string())
+            .collect(),
     }
 }
 

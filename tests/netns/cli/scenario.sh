@@ -4,13 +4,14 @@
 #   run-in-netns.sh; refuses the host namespaces).
 #   Inputs: $1 = nft-geoblock binary, $2 = results file (JSON lines appended by cli_helper.py expect).
 #   Steps (dataset: availability_probe.py bundle a, no overlapping countries): status before
-#     any apply; reconcile; status; allow AU (mutation fields, policy apply) and its repeat
+#     any apply; reconcile; status; allow AU (mutation fields, the table replaced) and its repeat
 #     (unchanged); block KR (protected_country); writer lock held by another process
 #     (cli_helper.py hold-lock) -> reconcile and block exit 4 lock_busy naming the holder; failing
 #     kernel apply (GEOBLOCK_NFT shim refusing `-f`) on block AU -> exit 5 saved_not_applied, the
 #     table byte-identical, status 3, reconcile repairs; doctor (ok, sections, the four log
 #     files); explain for protected / blocked / static / unknown, both families; counters; check;
-#     render --policy; a deleted rule -> doctor exit 3 with kernel_drift, status 3, reconcile
+#     render (the removed --policy flag is a usage error); a deleted rule -> doctor exit 3
+#     with kernel_drift, status 3, reconcile
 #     heals; logs --json --stream ops --lines 20; unit files against `nft-geoblock schema --json`.
 #     Foreign objects (rust_state.sh ngbr_foreign_setup) are created first; the foreign view
 #     is compared with its baseline after every step.
@@ -85,7 +86,7 @@ chk "${ok_env}" 'd["data"]["changed"] is True' \
     'd["data"]["revision_new"] == d["data"]["revision_old"] + 1' \
     'd["data"]["policy_hash_old"] != d["data"]["policy_hash_new"]' \
     'len(d["data"]["policy_hash_new"]) == 64' \
-    'd["data"]["apply"]["mode"] == "policy"' 'd["data"]["apply"]["kernel_state"] == "healthy"' \
+    'd["data"]["apply"]["mode"] == "full"' 'd["data"]["apply"]["kernel_state"] == "healthy"' \
     'd["data"]["apply"]["policy_hash"] == d["data"]["policy_hash_new"]' \
     'd["data"]["countries"] == ["AU"]' 'd["data"]["expires_at"] is None'
 hash_au="$(ngbr_get 'd["data"]["policy_hash_new"]' < "${out}")"
@@ -96,7 +97,7 @@ chk "${ok_env}" 'd["data"]["changed"] is False' 'd["data"]["apply"]["mode"] == "
 
 x allow-temporary 0 ngbr allow JP --duration 30m
 chk "${ok_env}" 'd["data"]["changed"] is True' 'd["data"]["expires_at"] is not None' \
-    'd["data"]["apply"]["mode"] == "policy"' 'd["data"]["overrides"] == 1'
+    'd["data"]["apply"]["mode"] == "full"' 'd["data"]["overrides"] == 1'
 x remove-JP 0 ngbr remove JP
 chk "${ok_env}" 'd["data"]["changed"] is True' 'd["data"]["overrides"] == 0' \
     "d['data']['policy_hash_new'] == '${hash_au}'"
@@ -155,7 +156,7 @@ chk "${ok_env}" '[(r["action"], r["kind"]) for r in d["data"]["countries"]] == [
 x status-after-failed-apply 3 ngbr status
 chk "${ok_env}" 'd["data"]["healthy"] is False' "d['data']['kernel']['policy_hash'] == '${hash_au}' or d['data']['kernel']['state'] != 'healthy'"
 x reconcile-after-failed-apply 0 ngbr reconcile
-chk "${ok_env}" 'd["data"]["apply"]["mode"] in ("policy", "full")' 'd["data"]["apply"]["kernel_state"] == "healthy"'
+chk "${ok_env}" 'd["data"]["apply"]["mode"] == "full"' 'd["data"]["apply"]["kernel_state"] == "healthy"'
 x status-repaired 0 ngbr status
 chk "${ok_env}" 'd["data"]["healthy"] is True'
 
@@ -163,13 +164,17 @@ x doctor 0 ngbr doctor
 chk "${ok_env}" 'd["data"]["ok"] is True' \
     'all(k in d["data"] for k in ("problems", "version", "paths", "database", "dataset", "policy", "kernel", "hooks", "foreign_tables", "lock", "units", "ssh", "log_pipeline", "operations"))' \
     'not [p for p in d["data"]["problems"] if p["code"].startswith("kernel_")]' \
-    '[(f["name"], f["path"].rsplit("/", 1)[-1]) for f in d["data"]["log_pipeline"]["files"]] == [("drop_log", "drop.jsonl"), ("access_log", "access.jsonl"), ("ops_log", "ops.jsonl"), ("update_log", "update.jsonl")]'
+    '[(f["name"], f["path"].rsplit("/", 1)[-1]) for f in d["data"]["log_pipeline"]["files"]] == [("drop_log", "drop.jsonl"), ("access_log", "access.jsonl"), ("ops_log", "ops.jsonl"), ("update_log", "update.jsonl")]' \
+    'd["data"]["log_pipeline"]["nflog_group"] == 4237' \
+    '(d["data"]["log_pipeline"]["accept_log_rate"], d["data"]["log_pipeline"]["drop_log_rate"]) == ("unlimited", "unlimited")' \
+    'd["data"]["log_pipeline"]["legacy_configs"] == []' \
+    '[p["severity"] for p in d["data"]["problems"] if p["code"] == "log_rate_unlimited"] == ["info"]'
 
 explain() {
-    # explain <address> <matched> <verdict> <log-prefix-token>
+    # explain <address> <matched> <verdict> <VERDICT-CC of the record a packet leaves>
     x "explain-$1" 0 ngbr explain "$1"
     chk "${ok_env}" "d['data']['matched'] == '$2'" "d['data']['verdict'] == '$3'" \
-        "(d['data']['log_prefix'] or '').startswith('GEOBLOCK-$4')"
+        "d['data']['log_prefix'] == 'GEOBLOCK-${4%%-*}'" "d['data']['log_cc'] == '${4#*-}'"
 }
 explain 198.18.16.5 protected accept ACCEPT-KR
 explain 2001:db8:10::5 protected accept ACCEPT-KR
@@ -190,11 +195,12 @@ chk "${ok_env}" '"input" in [c["chain"] for c in d["data"]["chains"]]' \
     'all(isinstance(r["packets"], int) for c in d["data"]["chains"] for r in c["rules"])'
 x check 0 ngbr check
 chk "${ok_env}" 'd["data"]["ok"] is True' 'd["data"]["script_bytes"] > 0'
-x render-policy 0 ngbr render --policy --include-script
-chk "${ok_env}" '"flush chain" in __import__("json").dumps(d["data"])' \
-    '"delete table" not in __import__("json").dumps(d["data"])'
-x render-full 0 ngbr render --full --include-script
-chk "${ok_env}" '"delete table inet geoblock" in __import__("json").dumps(d["data"])'
+x render 0 ngbr render --include-script
+chk "${ok_env}" '"delete table inet geoblock" in __import__("json").dumps(d["data"])' \
+    '"group 4237" in __import__("json").dumps(d["data"])' \
+    '"flush chain" not in __import__("json").dumps(d["data"])'
+x render-policy-removed 2 ngbr render --policy
+chk 'd["ok"] is False and d["error"]["exit_code"] == 2'
 
 handle="$(nft -a list chain inet geoblock input | awk '/iifname "lo" accept/ {print $NF}')"
 nft delete rule inet geoblock input handle "${handle}"

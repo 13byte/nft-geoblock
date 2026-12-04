@@ -1,9 +1,10 @@
 //! Contract: the read-only views against a published dataset, without root and without a kernel:
 //! `check` reports a script nft rejected as data and every other `nft` failure as an error;
-//! `explain`'s log prefix is the prefix of the log rule of the same chain in the rendered script.
+//! `explain`'s log prefix is the prefix of a log rule of the rendered script with the same
+//! verdict, and its `log_cc` the country a record of the packet carries.
 //! Inputs: a temporary state directory with a published dataset and stored policies; `nft`
 //! replaced by shell scripts that print what nft prints.
-//! Outputs: assertions on `CheckReport`, error codes and `Explanation::log_prefix`.
+//! Outputs: assertions on `CheckReport`, error codes, `Explanation::log_prefix` and `log_cc`.
 //! Must not: write outside the temporary directory or run a kernel-changing program.
 
 #![expect(
@@ -18,13 +19,11 @@ use std::time::Duration;
 
 use geoblock_core::action::Verdict;
 use geoblock_core::canon::Sha256Hex;
-use geoblock_core::compile::plan::{ChainKind, chain_name};
 use geoblock_core::country::{BlockableCountry, CountryCode};
-use geoblock_core::net::Family;
 use geoblock_core::time::UtcSecond;
 use geoblock_dataset::{RawCountry, SourceInfo, encode_dataset, publish};
 use geoblock_kernel::error::Code as KernelCode;
-use geoblock_ops::{Code, Ctx, MatchedRule, RenderKind, check, explain, render};
+use geoblock_ops::{Code, Ctx, MatchedRule, check, explain, render};
 use geoblock_state::store::Mutation;
 use geoblock_state::{Store, WriterLock};
 
@@ -164,46 +163,44 @@ fn check_reports_only_an_evaluated_rejection_as_data() {
     }
 }
 
-/// The text inside `log prefix "..."` of the chain `name` in a full script.
-fn chain_log_prefix(script: &str, name: &str) -> String {
-    let start = script.find(&format!("\tchain {name} {{\n")).unwrap();
-    let body = &script[start..start + script[start..].find("\n\t}").unwrap()];
-    let after = &body[body.find("log prefix \"").unwrap() + "log prefix \"".len()..];
-    after[..after.find('"').unwrap()].to_owned()
+/// The log prefixes of the chains of `script` that end in `verdict`.
+fn log_prefixes(script: &str, verdict: &str) -> Vec<String> {
+    script
+        .split("\tchain ")
+        .skip(1)
+        .filter(|chain| chain.contains(&format!("\t\tcounter {verdict}")))
+        .filter_map(|chain| {
+            let after = chain.split_once("log prefix \"")?.1;
+            Some(after.split_once('"')?.0.to_owned())
+        })
+        .collect()
 }
 
 #[test]
-fn explain_names_the_log_prefix_of_the_rendered_chain() {
+fn explain_names_the_log_prefix_of_the_rendered_rules_and_the_country_of_the_record() {
     let (_dir, ctx) = state("explain", Path::new("/bin/false"));
-    let script = render(&ctx, RenderKind::Full, now()).unwrap();
+    let script = render(&ctx, now()).unwrap();
     let mut seen = Vec::new();
-    for address in [
-        "198.51.100.7",
-        "2001:db8:2::1",
-        "203.0.113.9",
-        "2001:db8:3::1",
-        "198.18.1.1",
-        "10.1.2.3",
-        "192.0.2.1",
-        "2001:db8:9::1",
+    for (address, cc) in [
+        ("198.51.100.7", "DE"),
+        ("2001:db8:2::1", "DE"),
+        ("203.0.113.9", "US"),
+        ("2001:db8:3::1", "US"),
+        ("198.18.1.1", "JP"),
+        ("10.1.2.3", "STATIC"),
+        ("192.0.2.1", "UNKNOWN"),
+        ("2001:db8:9::1", "UNKNOWN"),
+        ("198.18.0.9", "KR"),
     ] {
         let explanation = explain(&ctx, address, now()).unwrap();
-        let family = match explanation.family {
-            4 => Family::V4,
-            _ => Family::V6,
-        };
-        let kind = match explanation.matched {
-            MatchedRule::Country => ChainKind::Country(explanation.country.unwrap()),
-            MatchedRule::Static => ChainKind::Static,
-            MatchedRule::Protected | MatchedRule::Default => ChainKind::Default,
-        };
-        let name = chain_name(family, kind);
         let prefix = explanation.log_prefix.unwrap();
-        assert_eq!(
-            prefix,
-            chain_log_prefix(script.as_str(), &name),
-            "{address} ({name})"
+        let rendered = log_prefixes(script.as_str(), explanation.verdict.as_nft());
+        assert!(!rendered.is_empty(), "{address}");
+        assert!(
+            rendered.iter().all(|found| *found == prefix),
+            "{address}: {prefix} is not the prefix of {rendered:?}"
         );
+        assert_eq!(explanation.log_cc.as_deref(), Some(cc), "{address}");
         seen.push((explanation.matched, explanation.verdict));
     }
     for wanted in [
