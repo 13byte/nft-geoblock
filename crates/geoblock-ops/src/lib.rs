@@ -20,6 +20,7 @@ mod doctor;
 mod error;
 mod explain;
 mod list;
+mod logd;
 mod mutate;
 mod observe;
 mod reconcile;
@@ -46,6 +47,7 @@ pub use doctor::{
 pub use error::{Code, ErrorClass, OpsError};
 pub use explain::{Explanation, MatchedRule, explain};
 pub use list::{CountryRow, list};
+pub use logd::{LOGD_COMMAND, LogdOptions, LogdReport, Rotation, Tally, logd};
 pub use mutate::{MutationReport, PolicyRequest, apply_request};
 pub use reconcile::reconcile;
 pub use recover::{MigrateDbReport, RecoverReport, migrate_db, recover_publication};

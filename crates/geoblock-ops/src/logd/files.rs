@@ -1,0 +1,438 @@
+//! Contract: one packet log file (`access.jsonl`, `drop.jsonl`) as the log daemon writes it:
+//! appended, rotated by size, older generations compressed.
+//! Inputs: the file path, `Rotation` (size limit, generations kept, compression).
+//! Outputs: on disk `<file>` (root 0640, the mode the 3.0 pipeline used), `<file>.1` (the
+//! previous generation, uncompressed: `nft-geoblock logs` continues into it), then
+//! `<file>.2.gz` .. `<file>.<keep>.gz` (`<file>.N` when compression is off).
+//! Invariants:
+//! - a record batch is never split across two files: the file is rotated before a batch that
+//!   would take it past the limit (an empty file is never rotated, so a batch larger than the
+//!   limit is still written);
+//! - rotation is renames only (`.N` to `.N+1`, the oldest removed, `<file>` to `<file>.1`), so
+//!   the receive loop is not held up; `<file>.2` is compressed by a background thread, which
+//!   is joined before the next rotation and at drop; a crash leaves at worst an uncompressed
+//!   `<file>.N` or a `*.gz.tmp`, both dealt with at the next open;
+//! - generations beyond `keep` (a lowered setting, files of the 3.0 logrotate configuration)
+//!   are removed at open;
+//! - `check` reopens the file when the path no longer names the open one (deleted or replaced
+//!   from outside), so records never go to an unlinked file for long.
+//!
+//! Must not: follow a rename by another program as its own rotation; write outside the
+//! directory of the file.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::thread::JoinHandle;
+
+use flate2::Compression;
+use flate2::write::GzEncoder;
+
+/// Mode of a packet log file.
+const FILE_MODE: u32 = 0o640;
+
+/// How the packet logs are rotated.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Rotation {
+    /// A file is rotated before it would grow beyond this many bytes.
+    pub max_bytes: u64,
+    /// Rotated generations kept (`<file>.1` .. `<file>.<keep>`), at least 1.
+    pub keep: u32,
+    /// Compress generations 2 and older with gzip.
+    pub compress: bool,
+}
+
+pub(crate) struct LogFile {
+    path: PathBuf,
+    file: File,
+    size: u64,
+    identity: (u64, u64),
+    rotation: Rotation,
+    compressor: Option<JoinHandle<()>>,
+}
+
+fn generation(path: &Path, number: u32, gz: bool) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(format!(".{number}"));
+    if gz {
+        name.push(".gz");
+    }
+    PathBuf::from(name)
+}
+
+fn temporary(gz: &Path) -> PathBuf {
+    let mut name = gz.as_os_str().to_owned();
+    name.push(".tmp");
+    PathBuf::from(name)
+}
+
+fn ignore_missing(result: io::Result<()>) -> io::Result<()> {
+    match result {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
+
+fn open_append(path: &Path) -> io::Result<(File, u64, (u64, u64))> {
+    let file = OpenOptions::new()
+        .append(true)
+        .create(true)
+        .mode(FILE_MODE)
+        .open(path)?;
+    let meta = file.metadata()?;
+    Ok((file, meta.len(), (meta.dev(), meta.ino())))
+}
+
+/// Compress `plain` to `<plain>.gz` and remove it; on failure the plain file stays.
+fn compress(plain: &Path) -> io::Result<()> {
+    let gz = {
+        let mut name = plain.as_os_str().to_owned();
+        name.push(".gz");
+        PathBuf::from(name)
+    };
+    let partial = temporary(&gz);
+    let written = (|| {
+        let mut source = File::open(plain)?;
+        let target = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(FILE_MODE)
+            .open(&partial)?;
+        let mut encoder = GzEncoder::new(target, Compression::default());
+        io::copy(&mut source, &mut encoder)?;
+        encoder.finish()?.sync_all()?;
+        fs::rename(&partial, &gz)
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&partial);
+        return written;
+    }
+    fs::remove_file(plain)
+}
+
+/// The generation number of a directory entry `<base>.<N>[.gz][.tmp]`.
+fn generation_of(base: &str, name: &str) -> Option<u32> {
+    let rest = name.strip_prefix(base)?.strip_prefix('.')?;
+    let rest = rest.strip_suffix(".tmp").unwrap_or(rest);
+    let rest = rest.strip_suffix(".gz").unwrap_or(rest);
+    rest.parse().ok().filter(|_| !rest.starts_with('+'))
+}
+
+impl LogFile {
+    /// Open (or create) the file and tidy its generations (see the module contract).
+    pub(crate) fn open(path: &Path, rotation: Rotation) -> io::Result<LogFile> {
+        let (file, size, identity) = open_append(path)?;
+        let mut log = LogFile {
+            path: path.to_path_buf(),
+            file,
+            size,
+            identity,
+            rotation,
+            compressor: None,
+        };
+        log.tidy();
+        Ok(log)
+    }
+
+    /// Remove surplus generations and partial archives, and compress what a crash left
+    /// uncompressed. Best effort: the log itself works without it.
+    fn tidy(&mut self) {
+        let (Some(dir), Some(base)) = (
+            self.path.parent(),
+            self.path.file_name().and_then(|name| name.to_str()),
+        ) else {
+            return;
+        };
+        let mut pending = Vec::new();
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            let Some(number) = generation_of(base, name) else {
+                continue;
+            };
+            let path = entry.path();
+            if name.ends_with(".tmp") || number == 0 || number > self.rotation.keep {
+                let _ = fs::remove_file(&path);
+            } else if number >= 2 && self.rotation.compress && !name.ends_with(".gz") {
+                pending.push(path);
+            }
+        }
+        if !pending.is_empty() {
+            self.compressor = std::thread::Builder::new()
+                .name("logd-compress".to_owned())
+                .spawn(move || {
+                    for plain in pending {
+                        let _ = compress(&plain);
+                    }
+                })
+                .ok();
+        }
+    }
+
+    fn join_compressor(&mut self) {
+        if let Some(handle) = self.compressor.take() {
+            let _ = handle.join();
+        }
+    }
+
+    fn rotate(&mut self) -> io::Result<()> {
+        self.join_compressor();
+        let keep = self.rotation.keep.max(1);
+        for gz in [false, true] {
+            ignore_missing(fs::remove_file(generation(&self.path, keep, gz)))?;
+        }
+        for number in (1..keep).rev() {
+            for gz in [false, true] {
+                ignore_missing(fs::rename(
+                    generation(&self.path, number, gz),
+                    generation(&self.path, number + 1, gz),
+                ))?;
+            }
+        }
+        fs::rename(&self.path, generation(&self.path, 1, false))?;
+        let (file, size, identity) = open_append(&self.path)?;
+        (self.file, self.size, self.identity) = (file, size, identity);
+        let second = generation(&self.path, 2, false);
+        if self.rotation.compress && keep >= 2 && second.exists() {
+            self.compressor = std::thread::Builder::new()
+                .name("logd-compress".to_owned())
+                .spawn(move || {
+                    let _ = compress(&second);
+                })
+                .ok();
+        }
+        Ok(())
+    }
+
+    /// Append `bytes` (whole record lines), rotating first when they would not fit. The bytes
+    /// are written even when the rotation failed; the first error is returned.
+    pub(crate) fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
+        let length = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        let rotated = if self.size > 0 && self.size.saturating_add(length) > self.rotation.max_bytes
+        {
+            self.rotate()
+        } else {
+            Ok(())
+        };
+        self.file.write_all(bytes)?;
+        self.size = self.size.saturating_add(length);
+        rotated
+    }
+
+    /// Reopen the file when the path no longer names the open one.
+    pub(crate) fn check(&mut self) -> io::Result<()> {
+        let current = fs::metadata(&self.path)
+            .ok()
+            .map(|meta| (meta.dev(), meta.ino()));
+        if current != Some(self.identity) {
+            let (file, size, identity) = open_append(&self.path)?;
+            (self.file, self.size, self.identity) = (file, size, identity);
+        }
+        Ok(())
+    }
+}
+
+impl Drop for LogFile {
+    fn drop(&mut self) {
+        self.join_compressor();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::io::Read;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+
+    use flate2::read::GzDecoder;
+
+    use super::{LogFile, Rotation, generation_of};
+
+    struct Dir(PathBuf);
+
+    impl Dir {
+        fn new(name: &str) -> Dir {
+            let dir = std::env::temp_dir()
+                .join(format!("geoblock-logd-files-{}-{name}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            Dir(dir)
+        }
+
+        fn names(&self) -> Vec<String> {
+            let mut names: Vec<String> = fs::read_dir(&self.0)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        }
+    }
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn gunzip(path: &Path) -> String {
+        let mut text = String::new();
+        GzDecoder::new(fs::File::open(path).unwrap())
+            .read_to_string(&mut text)
+            .unwrap();
+        text
+    }
+
+    fn rotation(max_bytes: u64, keep: u32, compress: bool) -> Rotation {
+        Rotation {
+            max_bytes,
+            keep,
+            compress,
+        }
+    }
+
+    #[test]
+    fn generations_shift_the_oldest_goes_and_older_ones_are_compressed() {
+        let dir = Dir::new("shift");
+        let path = dir.0.join("drop.jsonl");
+        let mut log = LogFile::open(&path, rotation(10, 3, true)).unwrap();
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+        for batch in ["aaaaaa\n", "bbbbbb\n", "cccccc\n", "dddddd\n", "eeeeee\n"] {
+            log.append(batch.as_bytes()).unwrap();
+        }
+        drop(log);
+        assert_eq!(
+            dir.names(),
+            [
+                "drop.jsonl",
+                "drop.jsonl.1",
+                "drop.jsonl.2.gz",
+                "drop.jsonl.3.gz"
+            ]
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), "eeeeee\n");
+        assert_eq!(
+            fs::read_to_string(dir.0.join("drop.jsonl.1")).unwrap(),
+            "dddddd\n"
+        );
+        assert_eq!(gunzip(&dir.0.join("drop.jsonl.2.gz")), "cccccc\n");
+        assert_eq!(gunzip(&dir.0.join("drop.jsonl.3.gz")), "bbbbbb\n");
+        assert_eq!(
+            fs::metadata(dir.0.join("drop.jsonl.2.gz"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o640
+        );
+    }
+
+    #[test]
+    fn a_batch_is_never_split_and_an_oversized_batch_is_still_written() {
+        let dir = Dir::new("split");
+        let path = dir.0.join("access.jsonl");
+        let mut log = LogFile::open(&path, rotation(8, 1, true)).unwrap();
+        log.append(b"123456789012\n").unwrap();
+        assert_eq!(dir.names(), ["access.jsonl"]);
+        log.append(b"x\n").unwrap();
+        drop(log);
+        assert_eq!(dir.names(), ["access.jsonl", "access.jsonl.1"]);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "x\n");
+        assert_eq!(
+            fs::read_to_string(dir.0.join("access.jsonl.1")).unwrap(),
+            "123456789012\n"
+        );
+    }
+
+    #[test]
+    fn without_compression_generations_stay_plain() {
+        let dir = Dir::new("plain");
+        let path = dir.0.join("drop.jsonl");
+        let mut log = LogFile::open(&path, rotation(4, 2, false)).unwrap();
+        for batch in ["11111\n", "22222\n", "33333\n", "44444\n"] {
+            log.append(batch.as_bytes()).unwrap();
+        }
+        drop(log);
+        assert_eq!(dir.names(), ["drop.jsonl", "drop.jsonl.1", "drop.jsonl.2"]);
+        assert_eq!(
+            fs::read_to_string(dir.0.join("drop.jsonl.2")).unwrap(),
+            "22222\n"
+        );
+    }
+
+    #[test]
+    fn open_tidies_what_a_crash_or_an_older_configuration_left() {
+        let dir = Dir::new("tidy");
+        let path = dir.0.join("drop.jsonl");
+        fs::write(&path, "now\n").unwrap();
+        fs::write(dir.0.join("drop.jsonl.1"), "one\n").unwrap();
+        fs::write(dir.0.join("drop.jsonl.2"), "two\n").unwrap();
+        fs::write(dir.0.join("drop.jsonl.2.gz.tmp"), "partial").unwrap();
+        fs::write(dir.0.join("drop.jsonl.7.gz"), "old").unwrap();
+        fs::write(dir.0.join("drop.jsonl.9"), "old").unwrap();
+        // Not generations of this file: left alone.
+        fs::write(dir.0.join("drop.jsonl.bak"), "keep").unwrap();
+        fs::write(dir.0.join("drop.jsonlx.2"), "keep").unwrap();
+        fs::write(dir.0.join("access.jsonl.2"), "keep").unwrap();
+        drop(LogFile::open(&path, rotation(1 << 20, 3, true)).unwrap());
+        assert_eq!(
+            dir.names(),
+            [
+                "access.jsonl.2",
+                "drop.jsonl",
+                "drop.jsonl.1",
+                "drop.jsonl.2.gz",
+                "drop.jsonl.bak",
+                "drop.jsonlx.2"
+            ]
+        );
+        assert_eq!(gunzip(&dir.0.join("drop.jsonl.2.gz")), "two\n");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "now\n");
+    }
+
+    #[test]
+    fn an_existing_file_is_continued_and_a_deleted_one_is_recreated() {
+        let dir = Dir::new("reopen");
+        let path = dir.0.join("drop.jsonl");
+        fs::write(&path, "old\n").unwrap();
+        let mut log = LogFile::open(&path, rotation(1 << 20, 2, true)).unwrap();
+        log.append(b"new\n").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "old\nnew\n");
+        log.check().unwrap();
+        fs::remove_file(&path).unwrap();
+        log.append(b"lost\n").unwrap();
+        log.check().unwrap();
+        log.append(b"again\n").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "again\n");
+        // Replaced from outside (a foreign rotation): the new file is taken up.
+        fs::rename(&path, dir.0.join("moved")).unwrap();
+        fs::write(&path, "").unwrap();
+        log.check().unwrap();
+        log.append(b"after\n").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "after\n");
+    }
+
+    #[test]
+    fn generation_names() {
+        assert_eq!(generation_of("drop.jsonl", "drop.jsonl.1"), Some(1));
+        assert_eq!(generation_of("drop.jsonl", "drop.jsonl.12.gz"), Some(12));
+        assert_eq!(generation_of("drop.jsonl", "drop.jsonl.2.gz.tmp"), Some(2));
+        for other in [
+            "drop.jsonl",
+            "drop.jsonl.",
+            "drop.jsonl.gz",
+            "drop.jsonl.+1",
+            "drop.jsonl.1.bz2",
+            "access.jsonl.1",
+            "drop.jsonl.-1",
+        ] {
+            assert_eq!(generation_of("drop.jsonl", other), None, "{other}");
+        }
+    }
+}
