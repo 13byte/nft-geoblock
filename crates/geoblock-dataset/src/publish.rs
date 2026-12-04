@@ -15,7 +15,10 @@
 //! atomic rename; validate through the pointer; `replace_countries`; prove the catalog; clear the
 //! journal. Any failure in that window restores pointer and catalog, proves both, clears the
 //! journal and removes a bundle this call created once it is detached; if any proof fails the
-//! journal and the bundle stay for `recover_publication`. After commit: record
+//! journal and the bundle stay for `recover_publication`. The bundle's country index
+//! (`index`) is written into the staged bundle before the pointer moves and never fails a
+//! publication: a failed write is tried once more after the commit and then reported as a
+//! warning (readers build the index themselves when the file is missing). After commit: record
 //! `dataset_freshness` and prune bundles other than active + prior (both best effort, reported as
 //! warnings; pruning deletes nothing when active or prior cannot be resolved).
 //! Must not: change anything before the preconditions and the baseline hold, or delete a bundle
@@ -40,6 +43,7 @@ use crate::fsutil::{
     read_link_text, relpath, remove_file_if_present, remove_tree, rename, replace_symlink,
     write_synced,
 };
+use crate::index::ensure_index;
 use crate::journal::{self, Journal};
 use crate::meta::{BundleMeta, Validators};
 use crate::recover::{catalog_matches, repair_active_catalog};
@@ -200,6 +204,11 @@ pub fn publish(
             "dataset publication committed but remote freshness evidence was not recorded: {error}"
         ));
     }
+    if let Err(error) = ensure_index(&staged.path, &encoded.ranges) {
+        warnings.push(format!(
+            "dataset publication committed but the country index was not written: {error}"
+        ));
+    }
     for error in prune(
         &settings.datasets_dir,
         &staged.path,
@@ -242,6 +251,8 @@ fn commit(
 ) -> Result<(Staged, bool), (DatasetError, Option<Staged>)> {
     let staged =
         stage_bundle(&settings.datasets_dir, encoded, meta_bytes).map_err(|error| (error, None))?;
+    // Before the pointer moves; a failure is retried and reported after the commit.
+    let _ = ensure_index(&staged.path, &encoded.ranges);
     match switch(settings, store, encoded, catalog, baseline, &staged) {
         Ok(bumped) => Ok((staged, bumped)),
         Err(error) => Err((error, Some(staged))),
