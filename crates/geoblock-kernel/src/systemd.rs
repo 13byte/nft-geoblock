@@ -1,15 +1,22 @@
-//! Contract: read-only systemd unit states.
-//! Inputs: `Programs`, unit names.
-//! Outputs: one `UnitState` per requested name, in the requested order.
-//! Invariants: runs only `systemctl show <unit> -p LoadState,ActiveState,UnitFileState`; any
-//! failure (program missing, non-zero exit, missing property) yields `unknown` for the
-//! affected fields instead of an error; an empty property value is reported as `unknown`.
-//! Must not: start, stop, enable or reload anything.
+//! Contract: systemd unit states, and the one request this tool ever makes of another unit:
+//! a configuration reload.
+//! Inputs: `Programs`, unit names or name patterns.
+//! Outputs: one `UnitState` per requested name, in the requested order; the active service
+//! units matching patterns; the result of `systemctl reload <unit>`.
+//! Invariants: states come from `systemctl show <unit> -p LoadState,ActiveState,UnitFileState`
+//! only; any failure (program missing, non-zero exit, missing property) yields `unknown` for
+//! the affected fields instead of an error; an empty property value is reported as `unknown`.
+//! `active_services` lists with `systemctl list-units --type=service --state=active` and
+//! returns nothing when that fails. `reload` asks one named unit to re-read its
+//! configuration (the unit's own `ExecReload`); it is only called for a syslog-ng unit after
+//! this tool's former snippet was removed from its configuration.
+//! Must not: start, stop, restart or enable anything.
 
 use std::time::Duration;
 
 use serde::Serialize;
 
+use crate::error::KernelError;
 use crate::exec;
 use crate::programs::Programs;
 
@@ -74,6 +81,48 @@ pub fn unit_states(programs: &Programs, names: &[&str]) -> Vec<UnitState> {
         .collect()
 }
 
+/// Unit names of `systemctl list-units --plain --no-legend` output (pure): the first word of
+/// each line that names a service.
+pub(crate) fn parse_units(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .filter(|name| name.ends_with(".service"))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The active service units matching `patterns` (systemd glob patterns), in listing order;
+/// empty when the listing fails.
+#[must_use]
+pub fn active_services(programs: &Programs, patterns: &[&str]) -> Vec<String> {
+    let mut args = vec![
+        "list-units",
+        "--type=service",
+        "--state=active",
+        "--plain",
+        "--no-legend",
+    ];
+    args.extend_from_slice(patterns);
+    match exec::run(&programs.systemctl, &args, None, SYSTEMCTL_TIMEOUT) {
+        Ok(output) if output.success() => parse_units(&String::from_utf8_lossy(&output.stdout)),
+        _ => Vec::new(),
+    }
+}
+
+/// Ask `unit` to re-read its configuration (`systemctl reload <unit>`).
+///
+/// # Errors
+/// `ProgramMissing`, `ProgramFailed` (systemctl's trimmed stderr), `Timeout`.
+pub fn reload(programs: &Programs, unit: &str) -> Result<(), KernelError> {
+    exec::run_checked(
+        &programs.systemctl,
+        &["reload", unit],
+        None,
+        SYSTEMCTL_TIMEOUT,
+    )
+    .map(drop)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -98,6 +147,29 @@ mod tests {
         assert_eq!(state.load_state, "not-found");
         assert_eq!(state.unit_file_state, UNKNOWN);
         assert_eq!(parse_show("y", "garbage").active_state, UNKNOWN);
+    }
+
+    #[test]
+    fn unit_listings_keep_the_service_names() {
+        let text = "syslog-ng@default.service loaded active running System Logger Daemon\n\
+                    \u{25cf} broken.service loaded failed failed x\n\
+                    syslog-ng.service loaded active running y\n\nsome.socket loaded active z\n";
+        assert_eq!(
+            parse_units(text),
+            ["syslog-ng@default.service", "syslog-ng.service"]
+        );
+        assert!(parse_units("").is_empty());
+    }
+
+    #[test]
+    fn a_missing_systemctl_lists_nothing_and_fails_a_reload() {
+        let mut programs = Programs::from_map(&std::collections::BTreeMap::new()).unwrap();
+        programs.systemctl = "/nonexistent/systemctl".into();
+        assert!(active_services(&programs, &["syslog-ng.service"]).is_empty());
+        assert!(matches!(
+            reload(&programs, "syslog-ng.service"),
+            Err(KernelError::ProgramMissing { .. })
+        ));
     }
 
     #[test]
