@@ -4,7 +4,7 @@
 //! real TCP connections from the peer namespace; nft writes are counted through the shim.
 
 use geoblock_core::canon::Sha256Hex;
-use geoblock_core::country::{BlockableCountry, CountryCode};
+use geoblock_core::country::CountryCode;
 use geoblock_core::duration::DurationSpec;
 use geoblock_kernel::foreign::ForeignView;
 use geoblock_kernel::nft;
@@ -51,7 +51,7 @@ fn request(
     now: i64,
 ) -> Result<geoblock_ops::MutationReport, OpsError> {
     let mut log = env.oplog("request");
-    let result = apply_request(&env.ctx, &mut log, &req, at(now));
+    let result = apply_request(&env.ctx, &mut log, &req, false, at(now));
     log.finish(result.is_ok(), None);
     result
 }
@@ -99,7 +99,7 @@ fn allow(code: &str, duration: Option<u64>) -> PolicyRequest {
 fn forced_deep() -> ReconcileOptions {
     ReconcileOptions {
         deep: true,
-        force_full: false,
+        ..ReconcileOptions::default()
     }
 }
 
@@ -389,7 +389,7 @@ fn tiers_drills_and_failures() {
     let before = fingerprint(ctx);
     env.set_nft_failing(true);
     let block = PolicyRequest::Block {
-        country: BlockableCountry::new(cc("US")).unwrap(),
+        country: cc("US"),
         duration: None,
         reason: String::new(),
     };
@@ -516,8 +516,8 @@ fn interleaved_commits() {
     let before = proof(ctx);
     env.hook(Hook::OnOwnedList, &commit("ngbt_listing"));
     let force = ReconcileOptions {
-        deep: false,
         force_full: true,
+        ..ReconcileOptions::default()
     };
     let error = reconcile_result(&env, force, t).unwrap_err();
     env.unhook(Hook::OnOwnedList);

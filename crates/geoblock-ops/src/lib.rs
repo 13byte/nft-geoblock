@@ -1,6 +1,6 @@
 //! Contract: crate root of `geoblock-ops`, the orchestration layer (PLAN.md sections 2.4, 2.5, 4):
-//! desired state, apply (full, policy, rescue), reconcile tiers, mutate-and-apply, status,
-//! doctor, boot restore and update. Every operation returns data
+//! desired state, apply (full, policy, rescue), reconcile tiers, mutate-and-apply, the SSH
+//! pre-check, status, doctor, the effective configuration, boot restore and update. Every operation returns data
 //! (`Serialize` reports) or `OpsError`.
 //! Inputs: `Ctx` (settings + program paths), an `OpLog` for writers, `now`.
 //! Invariants: writers take the writer lock themselves; the kernel is written only through
@@ -11,6 +11,7 @@
 
 mod apply;
 mod boot;
+mod config;
 mod ctx;
 mod decide;
 mod deep;
@@ -26,6 +27,7 @@ mod record;
 mod recover;
 mod render;
 mod report;
+mod sshguard;
 mod status;
 mod steplog;
 #[cfg(test)]
@@ -33,12 +35,13 @@ mod unit_limits;
 mod update;
 
 pub use boot::{BootReport, boot_restore};
-pub use ctx::Ctx;
+pub use config::{ConfigEntry, ConfigReport, config_report};
+pub use ctx::{Ctx, Origin};
 pub use doctor::{
-    DatabaseSection, DatasetSection, DeepSummary, DoctorReport, FileFacts, ForeignTableEntry,
-    ForeignTablesSection, HooksSection, KernelSection, LockSection, LogPipelineSection,
-    OperationsSection, PathEntry, PathsSection, PerFamily, PolicySection, SshSection, UNITS,
-    UnitsSection, VersionSection, doctor,
+    ConfigSection, DatabaseSection, DatasetSection, DeepSummary, DoctorReport, FileFacts,
+    ForeignTableEntry, ForeignTablesSection, HooksSection, KernelSection, LockSection,
+    LogPipelineSection, OperationsSection, PathEntry, PathsSection, PerFamily, PolicySection,
+    SshSection, UNITS, UnitsSection, VersionSection, doctor,
 };
 pub use error::{Code, ErrorClass, OpsError};
 pub use explain::{Explanation, MatchedRule, explain};
@@ -51,5 +54,6 @@ pub use report::{
     ApplyMode, ApplyReport, DeepReport, Problem, ReconcileOptions, ReconcileReport, Severity,
     StepReport, VerifyTier,
 };
+pub use sshguard::{LockedOutSession, SessionVerdict};
 pub use status::{DatasetStatus, KernelStatus, StatusReport, status};
 pub use update::{Publication, UpdateReport, update};

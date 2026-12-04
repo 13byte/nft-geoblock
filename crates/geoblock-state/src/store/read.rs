@@ -126,6 +126,16 @@ fn overrides(conn: &Connection) -> Result<Vec<OverrideRow>, StateError> {
     Ok(out)
 }
 
+/// The snapshot as `conn` sees it (inside the caller's transaction).
+pub(super) fn snapshot(conn: &Connection) -> Result<PolicySnapshot, StateError> {
+    Ok(PolicySnapshot {
+        revision: revision(conn)?,
+        catalog: catalog(conn)?,
+        policies: policies(conn)?,
+        overrides: overrides(conn)?,
+    })
+}
+
 impl Store {
     /// The current policy revision.
     pub fn revision(&self) -> Result<u64, StateError> {
@@ -152,12 +162,7 @@ impl Store {
     /// Revision, catalog, policies and overrides from one read transaction.
     pub fn snapshot(&self) -> Result<PolicySnapshot, StateError> {
         let tx = self.conn.unchecked_transaction()?;
-        let snapshot = PolicySnapshot {
-            revision: revision(&tx)?,
-            catalog: catalog(&tx)?,
-            policies: policies(&tx)?,
-            overrides: overrides(&tx)?,
-        };
+        let snapshot = snapshot(&tx)?;
         tx.commit()?;
         Ok(snapshot)
     }

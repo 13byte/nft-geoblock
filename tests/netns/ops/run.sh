@@ -39,7 +39,8 @@ results=()
 for name in \
     reconcile::tiers_drills_and_failures \
     reconcile::interleaved_commits \
-    boot::rescue_when_absent_and_untouched_when_present; do
+    boot::rescue_when_absent_and_untouched_when_present \
+    boot::a_first_boot_is_not_forced_past_a_live_session; do
     started=$(date +%s)
     log="${work}/${name//::/-}.log"
     if tests/netns/run-in-netns.sh tests/netns/ops/scenario.sh "${bin}" "${name}" \

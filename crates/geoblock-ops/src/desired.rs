@@ -1,8 +1,10 @@
 //! Contract: the desired firewall state from one store snapshot and the active bundle metadata.
 //! Inputs: `Settings`, an open `Store`, `now`; under the writer lock also the lock and a step
 //! recorder (`bound_desired`).
-//! Outputs: `PolicyView` (store-only: revision, effective rules over the STORE catalog, counts)
-//! and `Desired` (plus the bundle catalog/metadata, shape and the oracle's policy hash).
+//! Outputs: `PolicyView` (store-only: revision, effective rules over the STORE catalog, counts;
+//! `view_of` builds it from a snapshot, which may be one a transaction has not committed yet)
+//! and `Desired` (plus the bundle catalog/metadata, shape and the oracle's policy hash). The
+//! protected countries are `Settings::protected` throughout.
 //! Invariants: the 27 MB dataset is never parsed here (only `dataset-meta.json`); `bound` is
 //! true exactly when the store's `catalog_identity` equals the bundle's; `bound_desired`
 //! returns only a bound `Desired`, running `recover_publication` first when a journal exists
@@ -15,7 +17,7 @@ use std::time::Instant;
 
 use geoblock_core::action::{Action, Verdict};
 use geoblock_core::canon::Sha256Hex;
-use geoblock_core::country::CountryCode;
+use geoblock_core::country::{CountryCode, ProtectedCountries};
 use geoblock_core::dataset::CatalogCounts;
 use geoblock_core::policy::effective::{EffectiveRule, OverrideInput, actions, effective_rules};
 use geoblock_core::policy::hash::shape_hash;
@@ -24,7 +26,7 @@ use geoblock_core::script::LAYOUT_VERSION;
 use geoblock_core::time::UtcSecond;
 use geoblock_dataset::{BundleMeta, load_active_catalog, recover_publication};
 use geoblock_kernel::verify::Expected;
-use geoblock_state::{Settings, Store, WriterLock};
+use geoblock_state::{PolicySnapshot, Settings, Store, WriterLock};
 
 use crate::error::OpsError;
 use crate::report::Steps;
@@ -40,6 +42,7 @@ pub(crate) struct PolicyView {
     pub policies: u64,
     pub overrides: u64,
     pub overrides_active: u64,
+    pub protected: ProtectedCountries,
 }
 
 impl PolicyView {
@@ -63,7 +66,7 @@ impl PolicyView {
 
     /// Default verdict of the shape over the store catalog, if it can be computed.
     pub(crate) fn default_verdict(&self) -> Option<Verdict> {
-        policy_shape(&self.actions, &self.catalog)
+        policy_shape(&self.actions, &self.catalog, &self.protected)
             .ok()
             .map(|shape| shape.default)
     }
@@ -100,8 +103,20 @@ pub(crate) fn count(n: usize) -> u64 {
 }
 
 /// Effective rules from one store snapshot.
-pub(crate) fn policy_view(store: &Store, now: UtcSecond) -> Result<PolicyView, OpsError> {
-    let snapshot = store.snapshot()?;
+pub(crate) fn policy_view(
+    store: &Store,
+    protected: &ProtectedCountries,
+    now: UtcSecond,
+) -> Result<PolicyView, OpsError> {
+    Ok(view_of(store.snapshot()?, protected, now))
+}
+
+/// Effective rules of `snapshot`.
+pub(crate) fn view_of(
+    snapshot: PolicySnapshot,
+    protected: &ProtectedCountries,
+    now: UtcSecond,
+) -> PolicyView {
     let codes: BTreeSet<CountryCode> = snapshot.catalog.counts.keys().copied().collect();
     let overrides: Vec<OverrideInput> = snapshot
         .overrides
@@ -113,8 +128,8 @@ pub(crate) fn policy_view(store: &Store, now: UtcSecond) -> Result<PolicyView, O
             expires_at: row.expires_at,
         })
         .collect();
-    let rules = effective_rules(&codes, &snapshot.policies, &overrides, now);
-    Ok(PolicyView {
+    let rules = effective_rules(&codes, &snapshot.policies, &overrides, protected, now);
+    PolicyView {
         revision: snapshot.revision,
         actions: actions(&rules),
         rules,
@@ -128,7 +143,8 @@ pub(crate) fn policy_view(store: &Store, now: UtcSecond) -> Result<PolicyView, O
                 .count(),
         ),
         catalog: snapshot.catalog,
-    })
+        protected: protected.clone(),
+    }
 }
 
 /// Desired state; `bound` tells whether the store catalog belongs to the active bundle.
@@ -137,10 +153,10 @@ pub(crate) fn desired(
     store: &Store,
     now: UtcSecond,
 ) -> Result<Desired, OpsError> {
-    let view = policy_view(store, now)?;
+    let view = policy_view(store, &settings.protected, now)?;
     let (catalog, meta) = load_active_catalog(settings)?;
     let bound = store.catalog_identity()?.as_deref() == Some(meta.catalog_identity.as_str());
-    let shape = policy_shape(&view.actions, &catalog)?;
+    let shape = policy_shape(&view.actions, &catalog, &settings.protected)?;
     let policy_hash = shape_hash(&shape, &meta.dataset_sha256);
     Ok(Desired {
         view,

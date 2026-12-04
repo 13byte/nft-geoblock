@@ -59,6 +59,7 @@ pub fn render(ctx: &Ctx, kind: RenderKind, now: UtcSecond) -> Result<NftScript, 
             Ok(render_full(&compile(
                 &dataset,
                 &desired.view.actions,
+                &ctx.settings.protected,
                 rate,
             )?)?)
         }
@@ -67,6 +68,7 @@ pub fn render(ctx: &Ctx, kind: RenderKind, now: UtcSecond) -> Result<NftScript, 
                 desired.dataset_sha256(),
                 &desired.catalog,
                 &desired.view.actions,
+                &ctx.settings.protected,
                 rate,
             )?;
             Ok(render_policy(&plan)?)

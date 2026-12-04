@@ -102,6 +102,6 @@ pub fn explain(ctx: &Ctx, address: &str, now: UtcSecond) -> Result<Explanation, 
 }
 
 /// The kernel log prefix of a log token (`DROP-US` -> `GEOBLOCK-DROP-US: `).
-fn log_prefix(token: &str) -> String {
+pub(crate) fn log_prefix(token: &str) -> String {
     format!("GEOBLOCK-{token}: ")
 }

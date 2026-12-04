@@ -1,0 +1,46 @@
+# nft-geoblock configuration.
+#
+# Installed as /etc/nft-geoblock/config.toml (root:root 0644). Every key is optional: a line
+# left commented out keeps the built-in default it shows. A GEOBLOCK_* variable of the same
+# setting overrides this file (the variable names are in the README; `nft-geoblock config`
+# prints every effective value and whether it comes from the default, this file or the
+# environment). An unknown key or an invalid value is an error: no command runs until the
+# file is fixed.
+
+# The countries that are always accepted and can never be blocked (ISO 3166 alpha-2, upper
+# case). At least one; each needs IPv4 and IPv6 ranges in the dataset. A change is applied by
+# the next reconcile, which replaces the whole table.
+# protected_countries = ["KR"]
+
+# Sanity limits of a new dataset, one table per protected country: the dataset is refused
+# when the country has fewer IPv4 ranges than `min_ipv4_ranges` or covers more IPv4 addresses
+# than `max_ipv4_addresses`. KR has the limits below built in; any other country has none
+# until they are set here.
+# [dataset.sanity.KR]
+# min_ipv4_ranges = 1000
+# max_ipv4_addresses = 268435456
+
+# [logging]
+# Rate limit of the accept log rules: N/sec, N/min, N/hour or N/day.
+# accept_log_rate = "1/min"
+
+# [reconcile]
+# Seconds between two full element comparisons of the kernel maps.
+# deep_interval = 86400
+# Seconds to wait for the writer lock (inf = wait forever).
+# lock_timeout = 30
+
+# [update]
+# lock_timeout = 300
+
+# Paths. The units pin the state and log directories (their sandbox may write nowhere else):
+# to move them, change the units' Environment=, ReadWritePaths= and LogsDirectory= as well.
+# [paths]
+# var_dir = "/var/lib/nft-geoblock"
+# log_dir = "/var/log/nft-geoblock"
+# syslog_ng_config = "/etc/syslog-ng/conf.d/10-nft-geoblock.conf"
+
+# [programs]
+# nft = "/usr/sbin/nft"
+# sshd = "/usr/sbin/sshd"
+# systemctl = "/usr/bin/systemctl"

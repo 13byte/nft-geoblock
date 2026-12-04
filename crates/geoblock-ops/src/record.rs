@@ -171,6 +171,7 @@ mod tests {
             layout: 1,
             overlap_free: true,
             accept_log_rate: Some("1/min".to_owned()),
+            protected: None,
         };
         success(&mut store, Some(&proof), "ok", &sha('a'), 0, now).unwrap();
         assert_eq!(read_proof(&store), Some(proof));

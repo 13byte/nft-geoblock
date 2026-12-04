@@ -48,6 +48,8 @@ pub enum StateError {
     Io { path: PathBuf, message: String },
     /// A `GEOBLOCK_*` setting has a value the oracle would also reject.
     InvalidSetting { name: String, value: String },
+    /// The configuration file cannot be read, trusted or parsed, or holds an invalid value.
+    InvalidConfig { path: PathBuf, message: String },
 }
 
 /// The stable machine-readable identity of a `StateError` (one per variant).
@@ -68,11 +70,12 @@ pub enum Code {
     InstallTransactionPending,
     Io,
     InvalidSetting,
+    InvalidConfig,
 }
 
 impl Code {
     /// Every code, in declaration order.
-    pub const ALL: [Code; 15] = [
+    pub const ALL: [Code; 16] = [
         Self::DatabaseUnavailable,
         Self::DatabaseNeedsMigration,
         Self::InvalidPersistedExpiry,
@@ -88,6 +91,7 @@ impl Code {
         Self::InstallTransactionPending,
         Self::Io,
         Self::InvalidSetting,
+        Self::InvalidConfig,
     ];
 
     /// Lower snake case text, listed by `nft-geoblock schema`; never changes once published.
@@ -109,6 +113,7 @@ impl Code {
             Self::InstallTransactionPending => "install_transaction_pending",
             Self::Io => "io_error",
             Self::InvalidSetting => "invalid_setting",
+            Self::InvalidConfig => "invalid_config",
         }
     }
 }
@@ -139,6 +144,7 @@ impl StateError {
             Self::InstallTransactionPending { .. } => Code::InstallTransactionPending,
             Self::Io { .. } => Code::Io,
             Self::InvalidSetting { .. } => Code::InvalidSetting,
+            Self::InvalidConfig { .. } => Code::InvalidConfig,
         }
     }
 
@@ -235,6 +241,9 @@ impl fmt::Display for StateError {
             ),
             Self::Io { path, message } => write!(f, "{}: {message}", path.display()),
             Self::InvalidSetting { name, value } => write!(f, "invalid setting {name}={value:?}"),
+            Self::InvalidConfig { path, message } => {
+                write!(f, "configuration file {}: {message}", path.display())
+            }
         }
     }
 }

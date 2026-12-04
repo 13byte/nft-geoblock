@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Contract: assertion and lock-holder helper of the CLI namespace suite (stdlib only).
+"""Contract: assertion, lock-holder and session helper of the CLI namespace suite (stdlib only).
 
 Modes:
   expect  NAME WANT_EXIT GOT_EXIT FILE [EXPR...]: FILE holds one command's stdout (a geoblock.v1
@@ -14,6 +14,10 @@ Modes:
           compact: pid, proc_start_time, boot_id, executable, cgroup, acquired_monotonic_ns,
           lock_dev, lock_ino); print {"held":true,"pid":N}, hold it until stdin reaches EOF,
           release.
+  sessions --address ADDR --port PORT: listen on ADDR:PORT (print {"listening":true}) and
+          keep every accepted TCP connection open, printing one line
+          {"client","client_port","server","server_port"} per connection (the four values sshd would put in SSH_CONNECTION); until stdin
+          reaches EOF.
   complete --scenario NAME --steps N [-- STEP...]: append the closing line of a scenario,
           {"check": "scenario-complete:NAME", "ok", "foreign_steps": N,
           "foreign_changed_after": [STEP...]}: ok when N > 0 and no step changed the foreign
@@ -23,7 +27,7 @@ Modes:
           (FILE) lists, and flags that command or the global flags accept; prints one result
           line per unit in the expect format (to --results).
 
-Must not: change kernel state; touch any path outside --var-dir.
+Must not: change kernel state (a listening socket aside); touch any path outside --var-dir.
 """
 
 from __future__ import annotations
@@ -33,7 +37,9 @@ import fcntl
 import json
 import os
 import shlex
+import socket
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -112,6 +118,31 @@ def hold_lock(args: argparse.Namespace) -> int:
     return 0
 
 
+def sessions(args: argparse.Namespace) -> int:
+    family = socket.AF_INET6 if ":" in args.address else socket.AF_INET
+    listener = socket.socket(family, socket.SOCK_STREAM)
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind((args.address, args.port))
+    listener.listen(8)
+    print(json.dumps({"listening": True}), flush=True)
+    held: list[socket.socket] = []
+
+    def accept() -> None:
+        while True:
+            try:
+                connection, peer = listener.accept()
+            except OSError:
+                return
+            held.append(connection)
+            print(json.dumps({"client": peer[0], "client_port": peer[1],
+                              "server": args.address, "server_port": args.port}), flush=True)
+
+    threading.Thread(target=accept, daemon=True).start()
+    sys.stdin.read()
+    listener.close()
+    return 0
+
+
 def complete(args: argparse.Namespace) -> int:
     changed = [step for step in args.changed if step != "--"]
     failed = [f"foreign view changed after: {', '.join(changed)}"] if changed else []
@@ -167,6 +198,9 @@ def main() -> int:
     units_parser.add_argument("--results", type=Path, required=True)
     units_parser.add_argument("--schema", type=Path, required=True)
     units_parser.add_argument("--units", type=Path, required=True)
+    sessions_parser = sub.add_parser("sessions")
+    sessions_parser.add_argument("--address", required=True)
+    sessions_parser.add_argument("--port", type=int, required=True)
     complete_parser = sub.add_parser("complete")
     complete_parser.add_argument("--results", type=Path, required=True)
     complete_parser.add_argument("--scenario", required=True)
@@ -177,6 +211,8 @@ def main() -> int:
         return expect(args)
     if args.mode == "hold-lock":
         return hold_lock(args)
+    if args.mode == "sessions":
+        return sessions(args)
     if args.mode == "complete":
         return complete(args)
     return units(args)

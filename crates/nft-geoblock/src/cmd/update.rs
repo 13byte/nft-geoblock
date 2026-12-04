@@ -15,13 +15,14 @@ pub fn run(
     ctx: &Ctx,
     out: Out,
     apply: bool,
+    allow_lockout: bool,
     url: Option<&str>,
     now: UtcSecond,
 ) -> Result<Reply, CliError> {
     write(
         ctx,
         out,
-        |log| geoblock_ops::update(ctx, log, apply, url, now),
+        |log| geoblock_ops::update(ctx, log, apply, allow_lockout, url, now),
         |report| out.plain(report, ExitStatus::Success),
     )
 }

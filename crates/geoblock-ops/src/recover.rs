@@ -93,7 +93,7 @@ pub fn migrate_db(
         &StepDetail::Empty {},
     );
     repaired?;
-    let protected_added = store.ensure_protected_policies()?;
+    let protected_added = store.ensure_protected_policies(&ctx.settings.protected)?;
     oplog.step(
         "protected_policies",
         true,

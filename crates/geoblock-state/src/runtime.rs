@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 
 use geoblock_core::canon::{Sha256Hex, canonical_json_unicode};
 use geoblock_core::compile::plan::MapName;
+use geoblock_core::country::{CountryCode, ProtectedCountries};
 use geoblock_core::mapdigest::MapDigest;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -77,6 +78,28 @@ pub struct NftProof {
     /// proofs written before it was recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accept_log_rate: Option<String>,
+    /// The protected countries the table was compiled for, ascending. Absent for the default
+    /// set (`KR`), which is what every proof written before the set was configurable describes,
+    /// so those proofs, and the proofs of a default configuration, keep their exact form.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protected: Option<Vec<CountryCode>>,
+}
+
+impl NftProof {
+    /// The `protected` field for a table compiled for `set`.
+    #[must_use]
+    pub fn protected_field(set: &ProtectedCountries) -> Option<Vec<CountryCode>> {
+        (*set != ProtectedCountries::default()).then(|| set.as_slice().to_vec())
+    }
+
+    /// True when the proved table was compiled for `set`.
+    #[must_use]
+    pub fn protects(&self, set: &ProtectedCountries) -> bool {
+        match &self.protected {
+            Some(codes) => codes.as_slice() == set.as_slice(),
+            None => *set == ProtectedCountries::default(),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -116,7 +139,36 @@ mod tests {
             layout: 1,
             overlap_free: true,
             accept_log_rate: None,
+            protected: None,
         }
+    }
+
+    #[test]
+    fn the_protected_set_is_recorded_only_when_it_is_not_the_default() {
+        use geoblock_core::country::{CountryCode, ProtectedCountries};
+        let kr = ProtectedCountries::default();
+        let us = ProtectedCountries::new(CountryCode::from_canonical("US")).unwrap();
+        // A default configuration writes the proof exactly as 3.0 did.
+        assert_eq!(NftProof::protected_field(&kr), None);
+        let default = sample_proof();
+        assert!(default.protects(&kr) && !default.protects(&us));
+        assert!(
+            serde_json::to_value(&default)
+                .unwrap()
+                .get("protected")
+                .is_none()
+        );
+        let configured = NftProof {
+            protected: NftProof::protected_field(&us),
+            ..sample_proof()
+        };
+        assert!(configured.protects(&us) && !configured.protects(&kr));
+        let stored = serde_json::to_value(&configured).unwrap();
+        assert_eq!(stored["protected"], json!(["US"]));
+        assert_eq!(
+            serde_json::from_value::<NftProof>(stored).unwrap(),
+            configured
+        );
     }
 
     #[test]

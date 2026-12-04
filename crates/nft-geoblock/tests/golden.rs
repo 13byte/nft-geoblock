@@ -195,6 +195,54 @@ fn status(healthy: bool) -> StatusReport {
     }
 }
 
+/// A host that protects two countries: one from the file, limits from every source.
+fn config_report() -> geoblock_ops::ConfigReport {
+    use geoblock_state::config::Source;
+    let entry =
+        |key: &str, env: &str, value: serde_json::Value, source| geoblock_ops::ConfigEntry {
+            key: key.into(),
+            env: env.into(),
+            value,
+            source,
+        };
+    geoblock_ops::ConfigReport {
+        file: Some("/etc/nft-geoblock/config.toml".into()),
+        file_present: true,
+        entries: vec![
+            entry(
+                "protected_countries",
+                "GEOBLOCK_PROTECTED_COUNTRIES",
+                serde_json::json!(["KR", "US"]),
+                Source::File,
+            ),
+            entry(
+                "dataset.sanity.KR.min_ipv4_ranges",
+                "GEOBLOCK_KR_MIN_IPV4_THRESHOLD",
+                serde_json::json!(1000),
+                Source::Default,
+            ),
+            entry(
+                "dataset.sanity.US.max_ipv4_addresses",
+                "GEOBLOCK_US_MAX_IPV4_ADDRESSES",
+                serde_json::Value::Null,
+                Source::Default,
+            ),
+            entry(
+                "reconcile.lock_timeout",
+                "GEOBLOCK_RECONCILE_LOCK_TIMEOUT",
+                serde_json::json!("inf"),
+                Source::File,
+            ),
+            entry(
+                "paths.var_dir",
+                "GEOBLOCK_VAR_DIR",
+                serde_json::json!("/var/lib/nft-geoblock"),
+                Source::Env,
+            ),
+        ],
+    }
+}
+
 fn policy_cases(seen: &mut BTreeSet<&'static str>) {
     case(seen, "allow", "allow", 0, |out| {
         out.plain(&mutation(&["US"], Some(1_790_007_200)), ExitStatus::Success)
@@ -256,6 +304,9 @@ fn read_cases(seen: &mut BTreeSet<&'static str>) {
                 countries: rows.clone(),
             },
         )
+    });
+    case(seen, "config", "config", 0, |out| {
+        cmd::config::reply(out, &config_report())
     });
     case(seen, "explain", "explain", 0, |out| {
         out.plain(
@@ -467,11 +518,28 @@ fn error_envelopes_match_their_goldens() {
         cause_code: geoblock_ops::Code::Kernel(geoblock_kernel::error::Code::ProgramFailed),
         cause: "nft exited with status 1".into(),
     });
+    let lockout = CliError::Ops(geoblock_ops::OpsError::SshLockout {
+        sessions: vec![geoblock_ops::LockedOutSession {
+            address: "203.0.113.5".into(),
+            country: Some(cc("US")),
+            log_prefix: Some("GEOBLOCK-DROP-US: ".into()),
+        }],
+    });
+    let config = CliError::Ops(geoblock_ops::OpsError::State(
+        geoblock_state::StateError::InvalidConfig {
+            path: "/etc/nft-geoblock/config.toml".into(),
+            message: "protected_countries[0]: \"kr\" is not a country code (two upper-case \
+                      letters, such as \"KR\")"
+                .into(),
+        },
+    ));
     let mut text = String::new();
     for (command, error, exit) in [
         ("status", &usage, 2),
         ("allow", &busy, 4),
         ("block", &saved, 5),
+        ("block-all", &lockout, 6),
+        ("status", &config, 1),
     ] {
         assert_eq!(error.exit().code(), exit);
         text.push_str(&output::failure(command, error));
@@ -491,9 +559,10 @@ fn doctor_case(seen: &mut BTreeSet<&'static str>) {
 
 fn doctor_report() -> geoblock_ops::DoctorReport {
     use geoblock_ops::{
-        DatabaseSection, DatasetSection, DoctorReport, FileFacts, ForeignTablesSection,
-        HooksSection, KernelSection, LockSection, LogPipelineSection, OperationsSection, PathEntry,
-        PathsSection, PerFamily, PolicySection, SshSection, UnitsSection, VersionSection,
+        ConfigSection, DatabaseSection, DatasetSection, DoctorReport, FileFacts,
+        ForeignTablesSection, HooksSection, KernelSection, LockSection, LogPipelineSection,
+        OperationsSection, PathEntry, PathsSection, PerFamily, PolicySection, SessionVerdict,
+        SshSection, UnitsSection, VersionSection,
     };
     let file = |name: &str, path: &str| FileFacts {
         name: name.into(),
@@ -504,17 +573,32 @@ fn doctor_report() -> geoblock_ops::DoctorReport {
     };
     DoctorReport {
         ok: false,
-        problems: vec![Problem {
-            code: "kernel_drift".into(),
-            severity: Severity::Error,
-            message: "the owned table differs from the recorded fingerprint".into(),
-        }],
+        problems: vec![
+            Problem {
+                code: "kernel_drift".into(),
+                severity: Severity::Error,
+                message: "the owned table differs from the recorded fingerprint".into(),
+            },
+            Problem {
+                code: "ssh_session_blocked".into(),
+                severity: Severity::Warning,
+                message: "a live SSH session comes from 203.0.113.5 (US); the policy drops new \
+                          connections from there"
+                    .into(),
+            },
+        ],
         version: VersionSection {
             ok: true,
             error: None,
             version: "3.0.1".into(),
             layout: 1,
             toolchain: "1.100.1".into(),
+        },
+        config: ConfigSection {
+            ok: true,
+            error: None,
+            file: Some("/etc/nft-geoblock/config.toml".into()),
+            protected_countries: vec![cc("KR")],
         },
         paths: PathsSection {
             ok: true,
@@ -605,6 +689,18 @@ fn doctor_report() -> geoblock_ops::DoctorReport {
             ok: true,
             error: None,
             ports: vec![22],
+            sessions: vec![
+                SessionVerdict {
+                    address: "192.0.2.57".into(),
+                    country: Some(cc("KR")),
+                    verdict: Verdict::Accept,
+                },
+                SessionVerdict {
+                    address: "203.0.113.5".into(),
+                    country: Some(cc("US")),
+                    verdict: Verdict::Drop,
+                },
+            ],
         },
         log_pipeline: LogPipelineSection {
             ok: true,
