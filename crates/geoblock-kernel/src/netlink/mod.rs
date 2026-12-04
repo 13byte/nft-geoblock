@@ -17,7 +17,7 @@
 //! Must not: send a request that changes kernel state; use `unsafe`.
 
 mod intervals;
-mod wire;
+pub(crate) mod wire;
 
 use std::collections::BTreeMap;
 use std::time::Duration;

@@ -1,5 +1,6 @@
 //! Contract: crate root of `geoblock-kernel`: process runner, the `nft` wrapper bound to the owned
-//! table, netlink reads, verification, foreign view, sshd ports, live SSH sessions, systemd unit
+//! table, netlink reads, the nflog listener, verification, foreign view, sshd ports, live SSH
+//! sessions, systemd unit
 //! states, TCP probe and namespace checks. See PLAN.md sections 2 and 5.
 //! Inputs: `Programs` (paths of external tools), typed scripts and names from `geoblock-core`.
 //! Outputs: typed kernel observations and `KernelError`.
@@ -13,6 +14,7 @@ pub mod exec;
 pub mod foreign;
 pub mod netlink;
 pub mod netns;
+pub mod nflog;
 pub mod nft;
 pub mod probe;
 pub mod programs;
