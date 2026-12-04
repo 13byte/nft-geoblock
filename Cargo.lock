@@ -232,7 +232,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "geoblock-core"
-version = "3.0.1"
+version = "4.0.0"
 dependencies = [
  "proptest",
  "serde",
@@ -242,7 +242,7 @@ dependencies = [
 
 [[package]]
 name = "geoblock-dataset"
-version = "3.0.1"
+version = "4.0.0"
 dependencies = [
  "flate2",
  "geoblock-core",
@@ -258,7 +258,7 @@ dependencies = [
 
 [[package]]
 name = "geoblock-kernel"
-version = "3.0.1"
+version = "4.0.0"
 dependencies = [
  "geoblock-core",
  "netlink-sys",
@@ -271,7 +271,7 @@ dependencies = [
 
 [[package]]
 name = "geoblock-ops"
-version = "3.0.1"
+version = "4.0.0"
 dependencies = [
  "flate2",
  "geoblock-core",
@@ -285,7 +285,7 @@ dependencies = [
 
 [[package]]
 name = "geoblock-state"
-version = "3.0.1"
+version = "4.0.0"
 dependencies = [
  "geoblock-core",
  "jiff",
@@ -497,7 +497,7 @@ dependencies = [
 
 [[package]]
 name = "nft-geoblock"
-version = "3.0.1"
+version = "4.0.0"
 dependencies = [
  "geoblock-core",
  "geoblock-dataset",
