@@ -26,17 +26,13 @@ const LISTING: u64 = secs(READ_TIMEOUT);
 const COUNTS: u64 = 4 * secs(RECV_TIMEOUT);
 const APPLY: u64 = secs(APPLY_TIMEOUT);
 /// Generation id, listing, counts, generation id.
-const READ_BACK_FULL: u64 = GENID + LISTING + COUNTS + GENID;
-/// Generation id, listing, generation id.
-const READ_BACK_POLICY: u64 = GENID + LISTING + GENID;
+const READ_BACK: u64 = GENID + LISTING + COUNTS + GENID;
 const SHALLOW: u64 = LISTING + COUNTS;
 /// The observation listing a failed phase 1 ends with.
 const OBSERVATION: u64 = LISTING;
-/// Phase 1 after its lock: generation id, shallow check, a policy apply and its read-back, a
-/// full apply after an interleaved commit and its read-back; both read-backs repeated because
-/// the generation moved; then failing.
-const PHASE1: u64 =
-    GENID + SHALLOW + APPLY + 2 * READ_BACK_POLICY + APPLY + 2 * READ_BACK_FULL + OBSERVATION;
+/// Phase 1 after its lock: generation id, shallow check, the apply and its read-back, repeated
+/// because the generation moved; then failing.
+const PHASE1: u64 = GENID + SHALLOW + APPLY + 2 * READ_BACK + OBSERVATION;
 
 /// Boot with the table present: presence listing, lock, phase 1.
 const BOOT_PRESENT: u64 = LISTING + secs(MUTATION_LOCK_TIMEOUT) + PHASE1;
@@ -62,7 +58,7 @@ const RECONCILE: u64 = secs(RECONCILE_LOCK_TIMEOUT)
     + secs(RECONCILE_LOCK_TIMEOUT)
     + GENID
     + APPLY
-    + 2 * READ_BACK_FULL
+    + 2 * READ_BACK
     + secs(RECONCILE_LOCK_TIMEOUT);
 /// Update: recovery lock, HEAD, GET, publication lock, the fallback phase 1 after a failed
 /// publication.
@@ -90,7 +86,7 @@ fn timeout_start(unit: &str) -> u64 {
 fn the_sums_are_the_documented_ones() {
     assert_eq!(
         (PHASE1, BOOT_PRESENT, BOOT_RESCUE, RECONCILE, UPDATE),
-        (630, 690, 380, 1000, 1560)
+        (410, 470, 380, 780, 1340)
     );
 }
 

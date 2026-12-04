@@ -2,7 +2,8 @@ address: 198.51.100.7
 country: CN
 dataset_sha256: dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
 family: 4
-log_prefix: GEOBLOCK-DROP-CN: 
+log_cc: CN
+log_prefix: GEOBLOCK-DROP
 matched: country
 policy_hash: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 verdict: drop

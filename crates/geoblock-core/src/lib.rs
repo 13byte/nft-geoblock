@@ -5,6 +5,7 @@
 
 pub mod action;
 pub mod canon;
+pub mod ccindex;
 pub mod compile;
 pub mod country;
 pub mod dataset;
@@ -14,6 +15,7 @@ pub mod logline;
 pub mod mapdigest;
 pub mod names;
 pub mod net;
+pub mod packet;
 pub mod policy;
 pub mod rate;
 pub mod script;

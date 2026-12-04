@@ -1,0 +1,1 @@
+{"schema":"geoblock.v1","command":"admin remove-legacy-logging","ok":true,"data":{"files":[{"path":"/etc/syslog-ng/conf.d/10-nft-geoblock.conf","outcome":"removed","reason":null},{"path":"/etc/logrotate.d/nft-geoblock","outcome":"kept","reason":"not a file nft-geoblock installed (no contract header)"}],"reloaded":["syslog-ng@default.service"],"reload_errors":[]}}

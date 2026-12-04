@@ -2,7 +2,7 @@ apply.dataset_sha256: dddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
 apply.detail: -
 apply.duration_ms: 160
 apply.kernel_state: healthy
-apply.mode: policy
+apply.mode: full
 apply.policy_hash: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 apply.steps.0.duration_ms: 1
 apply.steps.0.name: lock
@@ -10,7 +10,7 @@ apply.steps.0.ok: true
 apply.steps.1.duration_ms: 150
 apply.steps.1.name: apply
 apply.steps.1.ok: true
-apply.tier: shallow
+apply.tier: none
 deep.duration_ms: 0
 deep.error: timed out acquiring /tmp/state/locks/maintenance.lock: held by pid 4242
 deep.error_code: lock_busy

@@ -173,12 +173,12 @@ fn tiers_drills_and_failures() {
         "the quick tier must not run nft"
     );
 
-    // Policy change: policy apply, verdict flips.
+    // Policy change: the maps hold other ranges, so the table is replaced; verdict flips.
     let changed = request(&env, allow("US", None), t0).unwrap();
     assert!(changed.changed);
     assert_eq!(
         (changed.apply.tier, changed.apply.mode),
-        (VerifyTier::Shallow, ApplyMode::Policy)
+        (VerifyTier::None, ApplyMode::Full)
     );
     assert_eq!(writes(&env), 1);
     assert!(reachable("198.18.32.10") && reachable("2001:db8:20::10"));
@@ -187,23 +187,23 @@ fn tiers_drills_and_failures() {
 
     // Temporary allow of DE, then expiry flips it back on the next reconcile.
     let temporary = request(&env, allow("DE", Some(60)), t0).unwrap();
-    assert_eq!(temporary.apply.mode, ApplyMode::Policy);
+    assert_eq!(temporary.apply.mode, ApplyMode::Full);
     assert_eq!(temporary.expires_at, Some(at(t0 + 60)));
     assert!(reachable("198.18.80.10"));
     let expired = run(&env, ReconcileOptions::default(), t0 + 120);
     assert_eq!(expired.expired_overrides, 1);
-    assert_tier(&expired, VerifyTier::Shallow, ApplyMode::Policy);
+    assert_tier(&expired, VerifyTier::None, ApplyMode::Full);
     assert!(!reachable("198.18.80.10"));
     let t = t0 + 120;
     same_foreign(ctx, &foreign);
     let _ = env.take_nft_calls();
 
-    // Drift drills.
+    // Drift drills (allowed now: KR, JP, US; the default is drop).
     let handle = sh(
-        "nft -a -s list chain inet geoblock c4_CN | sed -n 's/.* drop # handle \\([0-9]*\\)$/\\1/p'",
+        "nft -a -s list chain inet geoblock allow4 | sed -n 's/.* accept # handle \\([0-9]*\\)$/\\1/p'",
     );
     owned(&format!(
-        "delete rule inet geoblock c4_CN handle {}",
+        "delete rule inet geoblock allow4 handle {}",
         handle.trim()
     ));
     assert_tier(
@@ -211,7 +211,7 @@ fn tiers_drills_and_failures() {
         VerifyTier::Shallow,
         ApplyMode::Full,
     );
-    owned("flush chain inet geoblock c4_CN");
+    owned("flush chain inet geoblock allow4");
     assert_tier(
         &run(&env, ReconcileOptions::default(), t),
         VerifyTier::Shallow,
@@ -223,7 +223,7 @@ fn tiers_drills_and_failures() {
         VerifyTier::Shallow,
         ApplyMode::Full,
     );
-    owned("delete element inet geoblock src4 '{ 203.0.113.0/24 }'");
+    owned("delete element inet geoblock src4 '{ 198.18.64.0/24 }'");
     assert_tier(
         &run(&env, ReconcileOptions::default(), t),
         VerifyTier::Shallow,
@@ -234,9 +234,10 @@ fn tiers_drills_and_failures() {
     let _ = run(&env, ReconcileOptions::default(), t); // deep stamp of the last full apply
     let _ = env.take_nft_calls();
 
-    // Element swapped keeping the count: invisible to the shallow tier, found by --deep.
-    owned("delete element inet geoblock src4 '{ 203.0.113.0/24 }'");
-    owned("add element inet geoblock src4 '{ 203.0.113.0/24 : goto c4_JP }'");
+    // Element swapped keeping the count (JP's range out, blocked AU's in): invisible to the
+    // shallow tier, found by --deep.
+    owned("delete element inet geoblock src4 '{ 198.18.64.0/24 }'");
+    owned("add element inet geoblock src4 '{ 203.0.113.0/24 : goto allow4 }'");
     assert!(reachable("203.0.113.10"));
     let blind = run(&env, ReconcileOptions::default(), t);
     assert_tier(&blind, VerifyTier::Shallow, ApplyMode::None);
@@ -261,8 +262,8 @@ fn tiers_drills_and_failures() {
     );
 
     // The same mismatch with a failing repair: the drift record stays, status is not healthy.
-    owned("delete element inet geoblock src4 '{ 203.0.113.0/24 }'");
-    owned("add element inet geoblock src4 '{ 203.0.113.0/24 : goto c4_JP }'");
+    owned("delete element inet geoblock src4 '{ 198.18.64.0/24 }'");
+    owned("add element inet geoblock src4 '{ 203.0.113.0/24 : goto allow4 }'");
     env.set_nft_failing(true);
     let unrepaired = run(&env, forced_deep(), t);
     env.set_nft_failing(false);
@@ -299,7 +300,7 @@ fn tiers_drills_and_failures() {
     // A repair that does not hold (something swaps the element again after every apply):
     // drift is recorded and the run fails as unhealthy instead of reporting success.
     let swap = format!(
-        "{nft} -f - <<'X'\ndelete element inet geoblock src4 {{ 203.0.113.0/24 }}\nadd element inet geoblock src4 {{ 203.0.113.0/24 : goto c4_JP }}\nX\n",
+        "{nft} -f - <<'X'\ndelete element inet geoblock src4 {{ 198.18.64.0/24 }}\nadd element inet geoblock src4 {{ 203.0.113.0/24 : goto allow4 }}\nX\n",
         nft = env.real_nft
     );
     sh(&swap);
@@ -412,7 +413,7 @@ fn tiers_drills_and_failures() {
     assert_eq!(recorded, Some(serde_json::json!("drift")));
     env.set_nft_failing(false);
     let healed = run(&env, ReconcileOptions::default(), t);
-    assert_tier(&healed, VerifyTier::Shallow, ApplyMode::Policy);
+    assert_tier(&healed, VerifyTier::None, ApplyMode::Full);
     assert!(!reachable("198.18.32.10"));
     let fine = status(&env.ctx, at(t)).unwrap();
     assert!(fine.healthy && fine.last_error.is_none(), "{fine:#?}");
@@ -477,19 +478,19 @@ fn interleaved_commits() {
         )
     };
 
-    // A foreign commit BEFORE the run moves the generation away from the proof; the policy
-    // apply is still the only commit after the generation read before the shallow check.
+    // A foreign commit BEFORE the run moves the generation away from the proof; a policy
+    // change replaces the table whatever the generation.
     sh(&commit("ngbt_before"));
     let policy = request(&env, allow("US", None), t).unwrap();
     assert_eq!(
         (policy.apply.tier, policy.apply.mode),
-        (VerifyTier::Shallow, ApplyMode::Policy),
+        (VerifyTier::None, ApplyMode::Full),
         "{policy:#?}"
     );
     assert_eq!(writes(&env), 1);
 
-    // Another commit lands between the shallow check and the policy apply (the shim commits to
-    // a foreign table first, once): the policy listing cannot be trusted, a full apply follows.
+    // Another commit lands right before the apply (the shim commits to a foreign table first,
+    // once): the replace is one transaction of its own, verified by its read-back.
     env.hook(
         Hook::BeforeApply,
         &format!("{}rm -f \"$0\"\n", commit("ngbt_interleaved")),
@@ -497,18 +498,10 @@ fn interleaved_commits() {
     let interleaved = request(&env, allow("DE", None), t).unwrap();
     assert_eq!(
         (interleaved.apply.tier, interleaved.apply.mode),
-        (VerifyTier::Shallow, ApplyMode::Full),
+        (VerifyTier::None, ApplyMode::Full),
         "{interleaved:#?}"
     );
-    assert!(
-        interleaved
-            .apply
-            .detail
-            .contains("another commit during the policy apply"),
-        "{}",
-        interleaved.apply.detail
-    );
-    assert_eq!(writes(&env), 2);
+    assert_eq!(writes(&env), 1);
     healthy(&env, t);
     same_foreign(ctx, &foreign);
 

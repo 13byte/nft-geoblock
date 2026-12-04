@@ -1,6 +1,8 @@
 //! Contract: hand-written expected decisions for a small readable fixture; documents the
-//! verdict semantics (PLAN 2.3) and checks both the reference model (`verdict::decide`) and
-//! the compiled plan (`common::lookup`) against them.
+//! verdict semantics (PLAN 2.3) and checks the reference model (`verdict::decide`: verdict,
+//! the oracle's log token, the deciding rule), the compiled plan (`common::lookup`: verdict and
+//! whether a log rule fires) and the country index (the `cc` a record of the packet carries)
+//! against them.
 //! Inputs: the fixture below (documentation addresses, Cloudflare and private constants).
 //! Outputs: test failures naming the row.
 //! Must not: derive an expectation from either implementation.
@@ -9,11 +11,12 @@ mod common;
 
 use common::{cc, dataset, packet, rules};
 use geoblock_core::action::{Action, Verdict};
+use geoblock_core::ccindex::CountryIndex;
 use geoblock_core::compile::plan::compile;
 use geoblock_core::country::{KR, ProtectedCountries};
 use geoblock_core::dataset::DatasetRanges;
 use geoblock_core::policy::shape::policy_shape;
-use geoblock_core::rate::AcceptLogRate;
+use geoblock_core::rate::LogSettings;
 use geoblock_core::verdict::{CtState, Matched, Packet, decide};
 
 /// KR has a Cloudflare /24; US has another one. CA/GB and DE/FR overlap.
@@ -64,8 +67,11 @@ struct Row {
     what: &'static str,
     packet: Packet,
     verdict: Verdict,
+    /// The oracle's log token (`None`: no log rule fires).
     token: Option<&'static str>,
     matched: Matched,
+    /// The `cc` of the packet's record, when it is not the code in `token`.
+    cc: Option<&'static str>,
 }
 
 fn row(what: &'static str, packet: Packet, token: Option<&'static str>, matched: Matched) -> Row {
@@ -80,6 +86,21 @@ fn row(what: &'static str, packet: Packet, token: Option<&'static str>, matched:
         verdict,
         token,
         matched,
+        cc: None,
+    }
+}
+
+/// `row` whose record carries `cc` where the oracle's token said something else.
+fn row_cc(
+    what: &'static str,
+    packet: Packet,
+    token: Option<&'static str>,
+    matched: Matched,
+    cc: &'static str,
+) -> Row {
+    Row {
+        cc: Some(cc),
+        ..row(what, packet, token, matched)
     }
 }
 
@@ -145,11 +166,13 @@ fn common_rows() -> Vec<Row> {
             Some("ACCEPT-STATIC"),
             Matched::Static,
         ),
-        row(
+        // The kernel accepts it as a protected source; the record names the static network.
+        row_cc(
             "Cloudflare under KR",
             packet("104.16.0.9", New),
             Some("ACCEPT-KR"),
             Matched::Protected(KR),
+            "STATIC",
         ),
         row(
             "Cloudflare under blocked US",
@@ -235,11 +258,12 @@ fn drop_rows() -> Vec<Row> {
 fn accept_rows() -> Vec<Row> {
     use CtState::New;
     vec![
-        row(
+        row_cc(
             "unknown source",
             packet("198.19.0.1", New),
             Some("ACCEPT-OTHER"),
             Matched::Default,
+            "UNKNOWN",
         ),
         row(
             "unknown multicast",
@@ -247,31 +271,37 @@ fn accept_rows() -> Vec<Row> {
             None,
             Matched::Default,
         ),
-        row(
+        // The oracle logged a country without a set of its own as OTHER; the record names it.
+        row_cc(
             "allowed non-exception JP",
             packet("198.51.100.5", New),
             Some("ACCEPT-OTHER"),
             Matched::Default,
+            "JP",
         ),
-        row(
+        row_cc(
             "allowed non-exception FR v6",
             packet("2001:db8:4::1", New),
             Some("ACCEPT-OTHER"),
             Matched::Default,
+            "FR",
         ),
         // CA is allowed in both shapes, but under an accept default it has no set of its own,
-        // so the blocked GB set catches the shared address (oracle first match).
-        row(
+        // so the blocked GB set catches the shared address (oracle first match). The index
+        // does not know the policy: the record names the first country that lists the address.
+        row_cc(
             "CA/GB overlap: GB wins",
             packet("198.18.0.200", New),
             Some("DROP-GB"),
             Matched::Country(cc("GB")),
+            "CA",
         ),
-        row(
+        row_cc(
             "CA alone",
             packet("198.18.0.1", New),
             Some("ACCEPT-OTHER"),
             Matched::Default,
+            "CA",
         ),
     ]
 }
@@ -291,27 +321,38 @@ fn check(
         dataset,
         rule_map,
         &ProtectedCountries::default(),
-        AcceptLogRate::DEFAULT,
+        LogSettings::default(),
     );
     let plan = plan.unwrap_or_else(|e| unreachable_plan(&e));
-    assert!(
-        !plan.overlap_free(),
-        "{name}: the fixture overlaps on purpose"
-    );
+    let index = CountryIndex::build(dataset);
     for r in rows {
         let model = decide(dataset, &shape, &r.packet);
+        assert_eq!(model.verdict, r.verdict, "{name} model: {}", r.what);
+        assert_eq!(
+            model.log_token.as_deref(),
+            r.token,
+            "{name} model: {}",
+            r.what
+        );
+        assert_eq!(model.matched, r.matched, "{name} model: {}", r.what);
         let compiled = common::lookup(&plan, &r.packet);
-        for (side, got) in [("model", &model), ("plan", &compiled)] {
-            assert_eq!(got.verdict, r.verdict, "{name} {side}: {}", r.what);
+        assert_eq!(compiled.verdict, r.verdict, "{name} plan: {}", r.what);
+        assert_eq!(
+            compiled.logged,
+            r.token.is_some(),
+            "{name} plan: {}",
+            r.what
+        );
+        // The record's country: the code of the oracle's token unless the row says otherwise.
+        if let Some(token) = r.token {
+            let code = token.split_once('-').map_or(token, |(_, code)| code);
             assert_eq!(
-                got.log_token.as_deref(),
-                r.token,
-                "{name} {side}: {}",
+                index.token(r.packet.src),
+                r.cc.unwrap_or(code),
+                "{name} index: {}",
                 r.what
             );
         }
-        assert_eq!(model.matched, r.matched, "{name} model: {}", r.what);
-        assert_eq!(compiled.matched, r.matched, "{name} plan: {}", r.what);
     }
 }
 
@@ -349,7 +390,7 @@ fn accept_default_table() {
 
 /// The only place the two orders differ: the oracle's KR accept rule precedes the
 /// established rule, the kernel table checks established first. Verdict and log are equal;
-/// only the deciding rule (and so which counter moves) differs.
+/// only the deciding rule differs.
 #[test]
 fn established_from_kr_is_decided_by_different_rules() {
     let data = fixture();
@@ -360,7 +401,7 @@ fn established_from_kr_is_decided_by_different_rules() {
         &data,
         &rule_map,
         &ProtectedCountries::default(),
-        AcceptLogRate::DEFAULT,
+        LogSettings::default(),
     )
     .unwrap_or_else(|e| unreachable_plan(&e));
     let p = packet("203.0.113.7", CtState::Established);
@@ -371,9 +412,56 @@ fn established_from_kr_is_decided_by_different_rules() {
         (Verdict::Accept, None)
     );
     assert_eq!(
-        (compiled.verdict, compiled.log_token),
-        (Verdict::Accept, None)
+        (compiled.verdict, compiled.logged),
+        (Verdict::Accept, false)
     );
     assert_eq!(model.matched, Matched::Protected(KR));
-    assert_eq!(compiled.matched, Matched::Established);
+}
+
+/// Under a drop default nothing a blocked country owns is in the kernel; under an accept
+/// default nothing an allowed country owns is.
+#[test]
+fn only_the_exceptions_to_the_default_are_compiled() {
+    use geoblock_core::compile::plan::ChainKind;
+    let data = fixture();
+    let kr = ProtectedCountries::default();
+    let dropping = compile(&data, &drop_rules(), &kr, LogSettings::default())
+        .unwrap_or_else(|e| unreachable_plan(&e));
+    assert!(
+        dropping
+            .src4()
+            .iter()
+            .all(|(_, kind)| *kind == ChainKind::Allow)
+    );
+    assert!(
+        dropping
+            .src6()
+            .iter()
+            .all(|(_, kind)| *kind == ChainKind::Allow)
+    );
+    assert!(dropping.chains().iter().all(|c| c.kind != ChainKind::Deny));
+    let accepting = compile(&data, &accept_rules(), &kr, LogSettings::default())
+        .unwrap_or_else(|e| unreachable_plan(&e));
+    assert!(
+        accepting
+            .src4()
+            .iter()
+            .all(|(_, kind)| *kind == ChainKind::Deny)
+    );
+    assert!(
+        accepting
+            .src6()
+            .iter()
+            .all(|(_, kind)| *kind == ChainKind::Deny)
+    );
+    // DE and GB (192.0.2.0/24, 198.18.0.128/25) and US outside Cloudflare (198.51.100.128/25).
+    assert_eq!(accepting.src4().len(), 3);
+    for plan in [&dropping, &accepting] {
+        assert!(
+            plan.always4()
+                .iter()
+                .all(|(_, kind)| *kind == ChainKind::Allow)
+        );
+        assert_eq!(plan.always4().len(), 2);
+    }
 }

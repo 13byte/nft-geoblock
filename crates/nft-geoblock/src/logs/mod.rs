@@ -4,8 +4,8 @@
 //! stored with `--json`), history from `tail`, new lines from `follow`; files are opened by
 //! `open` (no symlinks, regular files only).
 //! Invariants: streams are always visited in the order drop, access, ops, update; every stream
-//! is JSON Lines and its history continues into `<file>.1` (logrotate's first rotation of the
-//! kernel logs, the self-rotation of the ops and update logs); kernel records are read as
+//! is JSON Lines and its history continues into `<file>.1` (the first rotated generation: the log
+//! daemon's of the packet logs, the self-rotation of the ops and update logs); kernel records are read as
 //! `geoblock_core::logline::LogRecord`; filters only select kernel records.
 //! Must not: write any file, read the database, or touch the kernel.
 

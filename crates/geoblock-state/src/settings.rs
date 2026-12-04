@@ -9,7 +9,12 @@
 //! variable of the oracle is read.
 //! Invariants: numbers are Rust `f64`/`i64`/`u64` text after trimming whitespace (`inf` and
 //! `nan` included); an unusable lock timeout, threshold, ceiling or protected-country list is
-//! `InvalidSetting`, an unusable deep interval or accept-log rate falls back to its default.
+//! `InvalidSetting`, an unusable deep interval falls back to its default. The log settings:
+//! `GEOBLOCK_ACCEPT_LOG_RATE` and `GEOBLOCK_DROP_LOG_RATE` are a rate (`N/sec|min|hour|day`) or
+//! `unlimited`, the default (anything else is `InvalidSetting`: a typo never becomes "no
+//! limit"); `GEOBLOCK_NFLOG_GROUP` is 0..=65535 (default 4237); `GEOBLOCK_LOG_MAX_BYTES`
+//! (4096 or more, default 64 MiB) and `GEOBLOCK_LOG_KEEP_FILES` (1..=1000, default 8) rotate the
+//! packet logs.
 //! `GEOBLOCK_PROTECTED_COUNTRIES` is a comma-separated list of country codes (two upper-case
 //! letters each, at least one, none twice; default `KR`). The dataset sanity limits are per
 //! protected country (`GEOBLOCK_<CC>_MIN_IPV4_THRESHOLD`, `GEOBLOCK_<CC>_MAX_IPV4_ADDRESSES`);
@@ -26,14 +31,27 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use geoblock_core::country::{CountryCode, KR, ProtectedCountries};
-use geoblock_core::rate::AcceptLogRate;
+use geoblock_core::rate::{LogRate, LogSettings};
 
 use crate::error::StateError;
 
 /// Default of `GEOBLOCK_VAR_DIR`.
 pub const DEFAULT_VAR_DIR: &str = "/var/lib/nft-geoblock";
-/// Default of `GEOBLOCK_SYSLOG_NG_CONFIG`.
-pub const DEFAULT_SYSLOG_NG_CONFIG: &str = "/etc/syslog-ng/conf.d/10-nft-geoblock.conf";
+/// What the 3.0 log pipeline installed outside this tool's directories: the syslog-ng snippet
+/// and the logrotate configuration. This tool neither reads nor writes them; doctor reports
+/// the ones still present so they get removed.
+pub const LEGACY_LOG_CONFIGS: [&str; 2] = [
+    "/etc/syslog-ng/conf.d/10-nft-geoblock.conf",
+    "/etc/logrotate.d/nft-geoblock",
+];
+/// Default of `GEOBLOCK_LOG_MAX_BYTES`: a packet log is rotated before it grows past 64 MiB.
+pub const DEFAULT_LOG_MAX_BYTES: u64 = 64 << 20;
+/// Smallest `GEOBLOCK_LOG_MAX_BYTES`.
+pub const MIN_LOG_MAX_BYTES: u64 = 4096;
+/// Default of `GEOBLOCK_LOG_KEEP_FILES`: rotated generations kept per packet log.
+pub const DEFAULT_LOG_KEEP_FILES: u32 = 8;
+/// Largest `GEOBLOCK_LOG_KEEP_FILES`.
+pub const MAX_LOG_KEEP_FILES: u32 = 1000;
 /// Default of `GEOBLOCK_LOG_DIR` when the state directory is `DEFAULT_VAR_DIR`.
 pub const DEFAULT_LOG_DIR: &str = "/var/log/nft-geoblock";
 /// Name of the log directory inside a state directory that is not `DEFAULT_VAR_DIR` (the
@@ -91,6 +109,24 @@ impl SanityLimits {
     }
 }
 
+/// How the log daemon rotates `access.jsonl` and `drop.jsonl`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LogRotation {
+    /// A file is rotated before it would grow beyond this many bytes.
+    pub max_bytes: u64,
+    /// Rotated generations kept (`<file>.1` .. `<file>.<keep>`), at least 1.
+    pub keep: u32,
+}
+
+impl Default for LogRotation {
+    fn default() -> Self {
+        Self {
+            max_bytes: DEFAULT_LOG_MAX_BYTES,
+            keep: DEFAULT_LOG_KEEP_FILES,
+        }
+    }
+}
+
 /// Resolved configuration. Built once per process and passed by reference.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
@@ -107,9 +143,9 @@ pub struct Settings {
     /// log and the update log. Default `/var/log/nft-geoblock` with the default state directory,
     /// else `<var_dir>/logs`.
     pub log_dir: PathBuf,
-    /// `<log_dir>/drop.jsonl`, written by syslog-ng.
+    /// `<log_dir>/drop.jsonl`, written by the log daemon.
     pub drop_log_file: PathBuf,
-    /// `<log_dir>/access.jsonl`, written by syslog-ng.
+    /// `<log_dir>/access.jsonl`, written by the log daemon.
     pub access_log_file: PathBuf,
     pub lock_dir: PathBuf,
     /// `<lock_dir>/maintenance.lock`.
@@ -120,7 +156,11 @@ pub struct Settings {
     /// `GEOBLOCK_UPDATE_LOG_FILE` (default `<log_dir>/update.jsonl`), written by this tool: the
     /// events of `update`.
     pub update_log_file: PathBuf,
-    pub accept_log_rate: AcceptLogRate,
+    /// `GEOBLOCK_NFLOG_GROUP`, `GEOBLOCK_ACCEPT_LOG_RATE`, `GEOBLOCK_DROP_LOG_RATE`: what the
+    /// table's log rules are rendered with (no rate limit unless one is set).
+    pub logging: LogSettings,
+    /// `GEOBLOCK_LOG_MAX_BYTES`, `GEOBLOCK_LOG_KEEP_FILES`: rotation of the packet logs.
+    pub log_rotation: LogRotation,
     /// Seconds a deep proof stays valid; may be `+inf` like Python's `float("inf")`.
     pub reconcile_deep_interval: f64,
     /// `None` waits forever (Python `float("inf")`).
@@ -131,8 +171,10 @@ pub struct Settings {
     pub protected: ProtectedCountries,
     /// The dataset sanity limits of every protected country (one entry each).
     pub sanity: BTreeMap<CountryCode, SanityLimits>,
-    /// `GEOBLOCK_SYSLOG_NG_CONFIG`: the installed syslog-ng snippet doctor reports on.
-    pub syslog_ng_config: PathBuf,
+    /// The files of the 3.0 log pipeline doctor looks for: `LEGACY_LOG_CONFIGS` with the
+    /// default state directory, none otherwise (a state directory pointed elsewhere never
+    /// reads the host's `/etc`).
+    pub legacy_log_configs: Vec<PathBuf>,
     /// `GEOBLOCK_PROC_DIR` (default `/proc`): where the SSH pre-check reads the live sessions.
     pub proc_dir: PathBuf,
 }
@@ -189,6 +231,35 @@ fn protected_countries(env: &BTreeMap<String, String>) -> Result<ProtectedCountr
     ProtectedCountries::new(codes.iter().copied())
         .filter(|set| set.as_slice().len() == codes.len())
         .ok_or_else(|| invalid(PROTECTED_COUNTRIES_VAR, raw))
+}
+
+/// An optional log rate: unset is no limit; set, it is a rate or `unlimited`.
+fn log_rate(env: &BTreeMap<String, String>, name: &str) -> Result<Option<LogRate>, StateError> {
+    match env.get(name) {
+        None => Ok(None),
+        Some(raw) => LogRate::parse_optional(raw).map_err(|_| invalid(name, raw)),
+    }
+}
+
+/// A whole number within `range`, or `default` when the variable is unset.
+fn bounded<T>(
+    env: &BTreeMap<String, String>,
+    name: &str,
+    default: T,
+    range: std::ops::RangeInclusive<T>,
+) -> Result<T, StateError>
+where
+    T: std::str::FromStr + PartialOrd,
+{
+    match env.get(name) {
+        None => Ok(default),
+        Some(raw) => raw
+            .trim()
+            .parse::<T>()
+            .ok()
+            .filter(|value| range.contains(value))
+            .ok_or_else(|| invalid(name, raw)),
+    }
 }
 
 fn number<T: std::str::FromStr>(
@@ -249,9 +320,30 @@ impl Settings {
             log_dir.join("update.jsonl")
         });
 
-        let accept_log_rate = AcceptLogRate::parse_or_default(
-            env.get("GEOBLOCK_ACCEPT_LOG_RATE").map(String::as_str),
-        );
+        let logging = LogSettings {
+            group: bounded(
+                env,
+                "GEOBLOCK_NFLOG_GROUP",
+                LogSettings::DEFAULT_GROUP,
+                0..=u16::MAX,
+            )?,
+            accept_rate: log_rate(env, "GEOBLOCK_ACCEPT_LOG_RATE")?,
+            drop_rate: log_rate(env, "GEOBLOCK_DROP_LOG_RATE")?,
+        };
+        let log_rotation = LogRotation {
+            max_bytes: bounded(
+                env,
+                "GEOBLOCK_LOG_MAX_BYTES",
+                DEFAULT_LOG_MAX_BYTES,
+                MIN_LOG_MAX_BYTES..=u64::MAX,
+            )?,
+            keep: bounded(
+                env,
+                "GEOBLOCK_LOG_KEEP_FILES",
+                DEFAULT_LOG_KEEP_FILES,
+                1..=MAX_LOG_KEEP_FILES,
+            )?,
+        };
         let reconcile_deep_interval = env
             .get("GEOBLOCK_RECONCILE_DEEP_INTERVAL")
             .map_or(Some(DEFAULT_DEEP_INTERVAL_SECONDS), |raw| {
@@ -289,10 +381,12 @@ impl Settings {
             drop_log_file: log_dir.join("drop.jsonl"),
             access_log_file: log_dir.join("access.jsonl"),
             lock_file: lock_dir.join(LOCK_FILE_NAME),
-            syslog_ng_config: path_or(env, "GEOBLOCK_SYSLOG_NG_CONFIG", || {
-                PathBuf::from(DEFAULT_SYSLOG_NG_CONFIG)
-            }),
             proc_dir: path_or(env, "GEOBLOCK_PROC_DIR", || PathBuf::from(DEFAULT_PROC_DIR)),
+            legacy_log_configs: if var_dir == std::path::Path::new(DEFAULT_VAR_DIR) {
+                LEGACY_LOG_CONFIGS.iter().map(PathBuf::from).collect()
+            } else {
+                Vec::new()
+            },
             var_dir,
             candidates_dir,
             db_path,
@@ -306,7 +400,8 @@ impl Settings {
             lock_dir,
             ops_log_file,
             update_log_file,
-            accept_log_rate,
+            logging,
+            log_rotation,
             reconcile_deep_interval,
             reconcile_lock_timeout,
             update_lock_timeout,
@@ -332,9 +427,10 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
-    use super::{SanityLimits, Settings};
+    use super::{LogRotation, SanityLimits, Settings};
     use crate::error::Code;
     use geoblock_core::country::{CountryCode, KR};
+    use geoblock_core::rate::LogSettings;
     use std::collections::BTreeMap;
     use std::path::PathBuf;
     use std::time::Duration;
@@ -432,13 +528,11 @@ mod tests {
             ("GEOBLOCK_DB_PATH", "/d/rules.db"),
             ("GEOBLOCK_OPS_LOG_FILE", "/o.jsonl"),
             ("GEOBLOCK_UPDATE_LOG_FILE", "/u.jsonl"),
-            ("GEOBLOCK_SYSLOG_NG_CONFIG", "/s.conf"),
         ]))
         .unwrap();
         assert_eq!(settings.db_path, path("/d/rules.db"));
         assert_eq!(settings.ops_log_file, path("/o.jsonl"));
         assert_eq!(settings.update_log_file, path("/u.jsonl"));
-        assert_eq!(settings.syslog_ng_config, path("/s.conf"));
         assert_eq!(settings.lock_dir, path("/v/locks"));
     }
 
@@ -592,13 +686,84 @@ mod tests {
     }
 
     #[test]
-    fn accept_log_rate_is_normalised_or_defaulted() {
-        let settings =
-            Settings::from_map(&map(&[("GEOBLOCK_ACCEPT_LOG_RATE", "2/ hours")])).unwrap();
-        assert_eq!(settings.accept_log_rate.as_nft(), "2/hour");
-        let settings =
-            Settings::from_map(&map(&[("GEOBLOCK_ACCEPT_LOG_RATE", "garbage")])).unwrap();
-        assert_eq!(settings.accept_log_rate.as_nft(), "1/minute");
+    fn log_rates_are_unlimited_unless_set_and_a_bad_rate_is_refused() {
+        let settings = Settings::from_map(&map(&[])).unwrap();
+        assert_eq!(settings.logging, LogSettings::default());
+        assert_eq!(
+            settings.logging.identity(),
+            "group=4237 accept=unlimited drop=unlimited"
+        );
+        let settings = Settings::from_map(&map(&[
+            ("GEOBLOCK_ACCEPT_LOG_RATE", "2/ hours"),
+            ("GEOBLOCK_DROP_LOG_RATE", "30/min"),
+            ("GEOBLOCK_NFLOG_GROUP", " 7 "),
+        ]))
+        .unwrap();
+        assert_eq!(
+            settings.logging.identity(),
+            "group=7 accept=2/hour drop=30/min"
+        );
+        let settings = Settings::from_map(&map(&[
+            ("GEOBLOCK_ACCEPT_LOG_RATE", "unlimited"),
+            ("GEOBLOCK_DROP_LOG_RATE", "Unlimited"),
+        ]))
+        .unwrap();
+        assert_eq!(settings.logging, LogSettings::default());
+        for (name, value) in [
+            ("GEOBLOCK_ACCEPT_LOG_RATE", "garbage"),
+            ("GEOBLOCK_ACCEPT_LOG_RATE", ""),
+            ("GEOBLOCK_DROP_LOG_RATE", "0/min"),
+            ("GEOBLOCK_NFLOG_GROUP", "65536"),
+            ("GEOBLOCK_NFLOG_GROUP", "-1"),
+            ("GEOBLOCK_NFLOG_GROUP", "x"),
+        ] {
+            let error = Settings::from_map(&map(&[(name, value)])).unwrap_err();
+            assert_eq!(error.code(), Code::InvalidSetting, "{name}={value}");
+        }
+    }
+
+    #[test]
+    fn the_legacy_log_configuration_is_looked_for_only_with_the_default_state_directory() {
+        let settings = Settings::from_map(&map(&[])).unwrap();
+        assert_eq!(
+            settings.legacy_log_configs,
+            [
+                path("/etc/syslog-ng/conf.d/10-nft-geoblock.conf"),
+                path("/etc/logrotate.d/nft-geoblock")
+            ]
+        );
+        let settings = Settings::from_map(&map(&[("GEOBLOCK_VAR_DIR", "/tmp/v")])).unwrap();
+        assert!(settings.legacy_log_configs.is_empty());
+        let settings = Settings::for_var_dir(std::path::Path::new("/var/lib/nft-geoblock"));
+        assert!(!settings.unwrap().legacy_log_configs.is_empty());
+    }
+
+    #[test]
+    fn log_rotation_has_bounds() {
+        let settings = Settings::from_map(&map(&[])).unwrap();
+        assert_eq!(settings.log_rotation, LogRotation::default());
+        assert_eq!(
+            (settings.log_rotation.max_bytes, settings.log_rotation.keep),
+            (64 << 20, 8)
+        );
+        let settings = Settings::from_map(&map(&[
+            ("GEOBLOCK_LOG_MAX_BYTES", "4096"),
+            ("GEOBLOCK_LOG_KEEP_FILES", "1000"),
+        ]))
+        .unwrap();
+        assert_eq!(
+            (settings.log_rotation.max_bytes, settings.log_rotation.keep),
+            (4096, 1000)
+        );
+        for (name, value) in [
+            ("GEOBLOCK_LOG_MAX_BYTES", "4095"),
+            ("GEOBLOCK_LOG_MAX_BYTES", "1e6"),
+            ("GEOBLOCK_LOG_KEEP_FILES", "0"),
+            ("GEOBLOCK_LOG_KEEP_FILES", "1001"),
+        ] {
+            let error = Settings::from_map(&map(&[(name, value)])).unwrap_err();
+            assert_eq!(error.code(), Code::InvalidSetting, "{name}={value}");
+        }
     }
 
     #[test]

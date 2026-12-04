@@ -13,9 +13,8 @@
 //! the kernel is touched, when the table would drop new connections from the source of a live
 //! SSH session that the table in force (the stored policy under the protected countries of
 //! the proof; nothing, on a first apply) accepts. Every other apply (an expired rule, a new dataset, drift, a reboot) is never
-//! held back by who is logged in. (a policy apply that was not the only commit since the generation id
-//! read before the shallow check is followed by a full apply); every failure records the observed kernel state, its detail and
-//! `last_error`, then returns the error. Phase 2 runs when `options.deep`, when the proof has
+//! held back by who is logged in. Every failure records the observed kernel state, its detail
+//! and `last_error`, then returns the error. Phase 2 runs when `options.deep`, when the proof has
 //! no `deep_at`, or when it is older than `reconcile_deep_interval`; a phase-2 failure is
 //! reported in `deep` (`error_code`, `error`) and never discards phase 1; its result is recorded
 //! only if, after re-taking the lock, the proof still describes the same apply; a mismatch
@@ -36,7 +35,7 @@ use geoblock_state::runtime::{ACTIVE_POLICY_HASH, NftProof};
 use geoblock_state::{OpLog, Store, WriterLock};
 use serde_json::Value;
 
-use crate::apply::{self, PolicyApplied};
+use crate::apply;
 use crate::ctx::Ctx;
 use crate::decide::{self, Observed, Plan, Repair};
 use crate::deep;
@@ -242,7 +241,7 @@ fn phase1(
         decide::plan(
             proof.as_ref(),
             &expected,
-            ctx.settings.accept_log_rate,
+            ctx.settings.logging,
             &ctx.settings.protected,
             &observed,
             options.force_full,
@@ -286,10 +285,8 @@ fn phase1(
                     tier: VerifyTier::Shallow,
                 },
             );
-            let same = proof.policy_hash == desired.policy_hash;
-            let repair = decide::after_shallow(status.state, same, proof.overlap_free);
             (
-                repair,
+                decide::after_shallow(status.state),
                 VerifyTier::Shallow,
                 format!("{}: {}", status.state.as_str(), status.detail),
             )
@@ -301,7 +298,7 @@ fn phase1(
             reason.text().to_owned(),
         ),
     };
-    if matches!(repair, Repair::PolicyApply | Repair::FullApply)
+    if repair == Repair::FullApply
         && !options.allow_lockout
         && first_apply_of_protected(ctx, store, proof.as_ref())
     {
@@ -327,28 +324,7 @@ fn phase1(
             let detail = format!("verified shallow, policy {short}");
             (ApplyMode::None, changed.then_some(proof), detail)
         }
-        (Repair::PolicyApply, Some(proof)) => {
-            match apply::policy(ctx, desired, &proof, observed.genid, steps)? {
-                PolicyApplied::Verified(next) => (
-                    ApplyMode::Policy,
-                    Some(*next),
-                    format!("policy apply verified ({why}), policy {short}"),
-                ),
-                PolicyApplied::Interleaved { before, after } => {
-                    let next = apply::full(ctx, desired, steps)?;
-                    let before = before.map_or_else(|| "unread".to_owned(), |g| g.to_string());
-                    (
-                        ApplyMode::Full,
-                        Some(next),
-                        format!(
-                            "full apply verified (another commit during the policy apply: \
-                             generation {before} -> {after}), policy {short}"
-                        ),
-                    )
-                }
-            }
-        }
-        (Repair::None | Repair::RefreshGenid | Repair::PolicyApply, _) => (
+        (Repair::None | Repair::RefreshGenid, _) => (
             ApplyMode::None,
             None,
             format!("verified quick, policy {short}"),

@@ -19,7 +19,9 @@ mod desired;
 mod doctor;
 mod error;
 mod explain;
+mod legacy;
 mod list;
+mod logd;
 mod mutate;
 mod observe;
 mod reconcile;
@@ -45,11 +47,13 @@ pub use doctor::{
 };
 pub use error::{Code, ErrorClass, OpsError};
 pub use explain::{Explanation, MatchedRule, explain};
+pub use legacy::{LegacyFile, LegacyLoggingReport, LegacyOutcome, remove_legacy_logging};
 pub use list::{CountryRow, list};
+pub use logd::{LOGD_COMMAND, LogdReport, Tally, logd};
 pub use mutate::{MutationReport, PolicyRequest, apply_request};
 pub use reconcile::reconcile;
 pub use recover::{MigrateDbReport, RecoverReport, migrate_db, recover_publication};
-pub use render::{CheckReport, RenderKind, check, counters, foreign_view, render};
+pub use render::{CheckReport, check, counters, foreign_view, render};
 pub use report::{
     ApplyMode, ApplyReport, DeepReport, Problem, ReconcileOptions, ReconcileReport, Severity,
     StepReport, VerifyTier,

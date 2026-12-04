@@ -1,0 +1,348 @@
+//! Contract: `logd`, the log daemon: receive the packets of the table's `log group N` rules
+//! over nflog and write them to `access.jsonl` and `drop.jsonl`.
+//! Inputs: `Ctx` (log directory, dataset paths, the nflog group, the rotation settings), a
+//! `stop` predicate asked about once a second (the unit never stops it this way; tests do).
+//! Outputs: the two packet logs (record schema: `geoblock_core::logline`; rotation:
+//! `files`); events of command `logd` in the operation log: `listen` (group, socket buffer),
+//! `index` whenever a country index is taken into use (its dataset SHA-256, where it came from,
+//! interval counts; `ok:false` with the error when the active dataset gives none), `lost`
+//! (`ok:false`, at most every `LOST_REPORT_INTERVAL`, only when something was lost since the
+//! last one: packets by sequence gap, overrun signals, failed writes, malformed datagrams);
+//! `LogdReport` when `stop` ends the run.
+//! Invariants:
+//! - one datagram is one write per stream, so a line is never interleaved or cut by this
+//!   process; the time of a record is the wall clock at receipt;
+//! - the country of a source comes from the index of the ACTIVE dataset: the pointer is read
+//!   about once a second and a new bundle's index is loaded before the next datagram is
+//!   recorded; until a dataset exists every source is `UNKNOWN`; when a new index cannot be
+//!   loaded the previous one stays in use;
+//! - a failed write loses those records and is counted, it never ends the daemon; only a
+//!   failure of the listening socket does;
+//! - nothing here changes the kernel's tables: with no listener bound the kernel skips the log
+//!   rules, so a stopped daemon costs the host nothing and records nothing.
+//!
+//! Must not: take the writer lock, open the database, or write below the state directory.
+
+mod files;
+mod record;
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use geoblock_core::canon::Sha256Hex;
+use geoblock_core::ccindex::CountryIndex;
+use geoblock_dataset::{DatasetError, IndexOrigin, load_active_index};
+use geoblock_kernel::nflog::{Batching, InterfaceNames, Listener, Received};
+use geoblock_state::oplog::Detail;
+use geoblock_state::{OpLog, StateError, clock};
+use serde::Serialize;
+
+use crate::ctx::Ctx;
+use crate::error::OpsError;
+use files::LogFile;
+pub use record::Tally;
+use record::{Batch, Recorder};
+
+/// Operation-log command name of the daemon.
+pub const LOGD_COMMAND: &str = "logd";
+/// How the kernel batches packets for the daemon: the first 160 bytes of each packet (an IPv6
+/// header, 100 bytes of extension headers and a TCP header), up to 64 packets or 100 ms per
+/// batch, in the largest batch buffer the kernel accepts.
+pub const BATCHING: Batching = Batching {
+    copy_range: 160,
+    buffer_bytes: 131_072,
+    timeout_centiseconds: 10,
+    queue_threshold: 64,
+};
+/// Socket receive buffer asked for (the kernel reports twice the value).
+pub const RECEIVE_BUFFER: usize = 8 << 20;
+/// Longest wait for a datagram, and so the housekeeping period when the logs are quiet.
+const IDLE: Duration = Duration::from_secs(1);
+/// Least time between two `lost` events.
+pub const LOST_REPORT_INTERVAL: Duration = Duration::from_secs(10);
+
+/// What a run did, returned when `stop` ended it.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize)]
+pub struct LogdReport {
+    pub group: u16,
+    pub receive_buffer: usize,
+    pub tally: Tally,
+}
+
+/// The `detail` of the daemon's own events.
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+enum LogdDetail<'a> {
+    Failed {
+        error: String,
+        error_code: &'static str,
+    },
+    Listening {
+        group: u16,
+        receive_buffer: usize,
+    },
+    Index {
+        dataset_sha256: &'a Sha256Hex,
+        origin: IndexOrigin,
+        v4_intervals: usize,
+        v6_intervals: usize,
+    },
+    Lost {
+        lost: u64,
+        malformed: u64,
+        overruns: u64,
+        write_errors: u64,
+    },
+}
+
+impl Detail for LogdDetail<'_> {}
+
+fn failed(error: &OpsError) -> LogdDetail<'static> {
+    LogdDetail::Failed {
+        error: error.to_string(),
+        error_code: error.code().as_str(),
+    }
+}
+
+fn io_error(path: &std::path::Path, error: &std::io::Error) -> OpsError {
+    OpsError::State(StateError::Io {
+        path: path.to_path_buf(),
+        message: error.to_string(),
+    })
+}
+
+/// The country index in use and the pointer text it was loaded for.
+#[derive(Default)]
+struct ActiveIndex {
+    index: Option<CountryIndex>,
+    /// Target of `dataset-current` when the index was last (re)loaded or found unusable.
+    pointer: Option<PathBuf>,
+}
+
+impl ActiveIndex {
+    /// Load the index of the active dataset when the pointer changed since the last call.
+    fn refresh(&mut self, ctx: &Ctx, oplog: &mut OpLog, first: bool) {
+        let pointer = std::fs::read_link(&ctx.settings.dataset_current).ok();
+        if !first && pointer == self.pointer {
+            return;
+        }
+        self.pointer = pointer;
+        let started = Instant::now();
+        match load_active_index(&ctx.settings) {
+            Ok(loaded) => {
+                let (v4_intervals, v6_intervals) = loaded.index.interval_counts();
+                let detail = LogdDetail::Index {
+                    dataset_sha256: loaded.index.dataset_sha256(),
+                    origin: loaded.origin,
+                    v4_intervals,
+                    v6_intervals,
+                };
+                oplog.step("index", true, started.elapsed(), &detail);
+                self.index = Some(loaded.index);
+            }
+            // Nothing published yet: not a failure, and nothing to look up in.
+            Err(DatasetError::DatasetMissing) => {}
+            Err(error) => {
+                let detail = failed(&OpsError::from(error));
+                oplog.step("index", false, started.elapsed(), &detail);
+            }
+        }
+    }
+}
+
+/// The losses of `now` that `reported` does not hold yet, as an event detail.
+fn unreported(now: &Tally, reported: &Tally) -> Option<LogdDetail<'static>> {
+    let lost = now.lost.saturating_sub(reported.lost);
+    let malformed = now.malformed.saturating_sub(reported.malformed);
+    let overruns = now.overruns.saturating_sub(reported.overruns);
+    let write_errors = now.write_errors.saturating_sub(reported.write_errors);
+    (lost + malformed + overruns + write_errors > 0).then_some(LogdDetail::Lost {
+        lost,
+        malformed,
+        overruns,
+        write_errors,
+    })
+}
+
+struct Daemon<'a> {
+    ctx: &'a Ctx,
+    oplog: OpLog,
+    access: LogFile,
+    drop: LogFile,
+    index: ActiveIndex,
+    recorder: Recorder,
+    reported: Tally,
+    reported_at: Instant,
+}
+
+impl Daemon<'_> {
+    fn write(&mut self, batch: &mut Batch) {
+        for (file, bytes) in [
+            (&mut self.access, &mut batch.access),
+            (&mut self.drop, &mut batch.drop),
+        ] {
+            if !bytes.is_empty() && file.append(bytes).is_err() {
+                self.recorder.tally.write_errors =
+                    self.recorder.tally.write_errors.saturating_add(1);
+            }
+            bytes.clear();
+        }
+    }
+
+    fn report_losses(&mut self, force: bool) {
+        if !force && self.reported_at.elapsed() < LOST_REPORT_INTERVAL {
+            return;
+        }
+        let now = self.recorder.tally;
+        if let Some(detail) = unreported(&now, &self.reported) {
+            self.oplog
+                .step("lost", false, self.reported_at.elapsed(), &detail);
+        }
+        self.reported = now;
+        self.reported_at = Instant::now();
+    }
+
+    fn housekeeping(&mut self) {
+        for file in [&mut self.access, &mut self.drop] {
+            if file.check().is_err() {
+                self.recorder.tally.write_errors =
+                    self.recorder.tally.write_errors.saturating_add(1);
+            }
+        }
+        self.index.refresh(self.ctx, &mut self.oplog, false);
+        self.report_losses(false);
+    }
+}
+
+/// Run the daemon until `stop` returns true (see the module contract).
+///
+/// # Errors
+/// `State` (`Io`) when a packet log cannot be opened; `Kernel` (`Netlink`) when the group
+/// cannot be bound (`EPERM`: no `CAP_NET_ADMIN`, or another listener holds the group) or the
+/// socket fails later. The error is also the `end` event of the operation.
+pub fn logd(ctx: &Ctx, stop: &dyn Fn() -> bool) -> Result<LogdReport, OpsError> {
+    let group = ctx.settings.logging.group;
+    let rotation = ctx.settings.log_rotation;
+    let mut oplog = OpLog::start(&ctx.settings, LOGD_COMMAND);
+    let opened = (|| {
+        let access = LogFile::open(&ctx.settings.access_log_file, rotation)
+            .map_err(|error| io_error(&ctx.settings.access_log_file, &error))?;
+        let drop = LogFile::open(&ctx.settings.drop_log_file, rotation)
+            .map_err(|error| io_error(&ctx.settings.drop_log_file, &error))?;
+        let listener = Listener::open(group, &BATCHING, RECEIVE_BUFFER, IDLE)?;
+        Ok::<_, OpsError>((access, drop, listener))
+    })();
+    let (access, drop, mut listener) = match opened {
+        Ok(parts) => parts,
+        Err(error) => {
+            oplog.step("listen", false, Duration::ZERO, &failed(&error));
+            oplog.finish(false, Some(error.code().as_str()));
+            return Err(error);
+        }
+    };
+    let receive_buffer = listener.receive_buffer();
+    let listening = LogdDetail::Listening {
+        group,
+        receive_buffer,
+    };
+    oplog.step("listen", true, Duration::ZERO, &listening);
+    let mut daemon = Daemon {
+        ctx,
+        oplog,
+        access,
+        drop,
+        index: ActiveIndex::default(),
+        recorder: Recorder::default(),
+        reported: Tally::default(),
+        reported_at: Instant::now(),
+    };
+    daemon.index.refresh(ctx, &mut daemon.oplog, true);
+
+    let mut names = InterfaceNames::new();
+    let mut batch = Batch::default();
+    let mut second = clock::now();
+    let mut ts = clock::local_rfc3339(second);
+    let mut kept = Instant::now();
+    let failure = loop {
+        match listener.receive() {
+            Ok(Received::Datagram(datagram)) => {
+                let now = clock::now();
+                if now != second {
+                    second = now;
+                    ts = clock::local_rfc3339(now);
+                }
+                daemon.recorder.record(
+                    datagram,
+                    &ts,
+                    daemon.index.index.as_ref(),
+                    &mut names,
+                    &mut batch,
+                );
+                daemon.write(&mut batch);
+            }
+            Ok(Received::Overrun) => {
+                daemon.recorder.tally.overruns = daemon.recorder.tally.overruns.saturating_add(1);
+            }
+            Ok(Received::Idle) => {}
+            Err(error) => break Some(OpsError::from(error)),
+        }
+        if kept.elapsed() >= IDLE {
+            kept = Instant::now();
+            daemon.housekeeping();
+            if stop() {
+                break None;
+            }
+        }
+    };
+    daemon.report_losses(true);
+    match failure {
+        Some(error) => {
+            daemon.oplog.finish(false, Some(error.code().as_str()));
+            Err(error)
+        }
+        None => {
+            daemon.oplog.finish(true, None);
+            Ok(LogdReport {
+                group,
+                receive_buffer,
+                tally: daemon.recorder.tally,
+            })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LogdDetail, Tally, unreported};
+
+    #[test]
+    fn only_new_losses_are_reported() {
+        let mut now = Tally {
+            access: 10,
+            drop: 20,
+            foreign: 3,
+            unparsed: 1,
+            ..Tally::default()
+        };
+        // Records, foreign and unparsed packets are not losses.
+        assert!(unreported(&now, &Tally::default()).is_none());
+        now.lost = 7;
+        now.overruns = 2;
+        let detail = unreported(&now, &Tally::default()).unwrap();
+        assert_eq!(
+            serde_json::to_string(&detail).unwrap(),
+            r#"{"lost":7,"malformed":0,"overruns":2,"write_errors":0}"#
+        );
+        let reported = now;
+        assert!(unreported(&now, &reported).is_none());
+        now.write_errors = 1;
+        assert!(matches!(
+            unreported(&now, &reported),
+            Some(LogdDetail::Lost {
+                lost: 0,
+                write_errors: 1,
+                ..
+            })
+        ));
+    }
+}

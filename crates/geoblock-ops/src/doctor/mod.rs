@@ -53,8 +53,9 @@ pub struct DoctorReport {
 }
 
 /// Units whose state doctor reports.
-pub const UNITS: [&str; 5] = [
+pub const UNITS: [&str; 6] = [
     "nft-geoblock.service",
+    "nft-geoblock-logd.service",
     "nft-geoblock-reconcile.service",
     "nft-geoblock-reconcile.timer",
     "nft-geoblock-update.service",

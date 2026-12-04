@@ -1,24 +1,20 @@
 //! Contract: the reconcile tier decision as two pure functions (PLAN section 2.5).
-//! Inputs: the stored `NftProof` (optional), the `Expected` table identity, the desired
-//! accept-log rate and the configured protected countries, the observed boot id, netns inode and generation id, `force_full`; after a shallow check its
-//! state, whether the proof's policy hash equals the desired one and `overlap_free`.
+//! Inputs: the stored `NftProof` (optional), the `Expected` table identity, the desired log
+//! settings and the configured protected countries, the observed boot id, netns inode and
+//! generation id, `force_full`; after a shallow check its state.
 //! Outputs: `Plan` (`TrustQuick`, `Shallow`, `Full(reason)`) and `Repair` (`None`,
-//! `RefreshGenid`, `PolicyApply`, `FullApply`); `sole_commit` (was a policy apply the only
-//! commit since the generation id read before the shallow check).
-//! Invariants: a proof is usable only if layout, boot id, netns inode, dataset, protected
-//! countries and accept-log rate match (a proof without a recorded rate does not match; one
-//! without recorded protected countries describes the default set): the protected countries
-//! decide which ranges are in which map, which a policy apply never rewrites;
-//! quick = usable AND same genid AND same policy hash; otherwise a usable proof is checked
-//! shallowly against ITS OWN policy hash, fingerprint and counts; healthy + same policy hash
-//! refreshes the genid, healthy + different policy hash is a policy apply only for an
-//! overlap-free proof; anything else is a full apply; a policy apply is trusted only when the
-//! generation id after it is exactly one more than the one read before the shallow check
-//! (otherwise another commit interleaved and the caller applies in full).
+//! `RefreshGenid`, `FullApply`).
+//! Invariants: a proof describes the desired table only if layout, boot id, netns inode,
+//! dataset, protected countries, log settings and policy hash match (a proof without recorded
+//! protected countries describes the default set); anything else is a full apply, the only
+//! transaction there is: the policy decides which ranges are in the maps, so no change can be
+//! applied by rewriting chains. With a matching proof, quick = same generation id; otherwise
+//! the kernel is checked shallowly against the proof's fingerprint and counts, and a healthy
+//! table only refreshes the generation id.
 //! Must not: do I/O.
 
 use geoblock_core::country::ProtectedCountries;
-use geoblock_core::rate::AcceptLogRate;
+use geoblock_core::rate::LogSettings;
 use geoblock_kernel::verify::{Expected, KernelState};
 use geoblock_state::runtime::NftProof;
 
@@ -40,7 +36,8 @@ pub(crate) enum FullReason {
     Netns,
     Dataset,
     Protected,
-    AcceptLogRate,
+    Logging,
+    Policy,
 }
 
 impl FullReason {
@@ -53,7 +50,8 @@ impl FullReason {
             Self::Netns => "network namespace changed since the last apply",
             Self::Dataset => "dataset changed",
             Self::Protected => "protected countries changed",
-            Self::AcceptLogRate => "accept-log rate changed",
+            Self::Logging => "log settings changed",
+            Self::Policy => "policy changed",
         }
     }
 }
@@ -69,7 +67,6 @@ pub(crate) enum Plan {
 pub(crate) enum Repair {
     None,
     RefreshGenid,
-    PolicyApply,
     FullApply,
 }
 
@@ -77,7 +74,7 @@ pub(crate) enum Repair {
 pub(crate) fn plan(
     proof: Option<&NftProof>,
     expected: &Expected,
-    accept_log_rate: AcceptLogRate,
+    logging: LogSettings,
     protected: &ProtectedCountries,
     observed: &Observed,
     force_full: bool,
@@ -103,14 +100,13 @@ pub(crate) fn plan(
     if !proof.protects(protected) {
         return Plan::Full(FullReason::Protected);
     }
-    let proof_rate = proof
-        .accept_log_rate
-        .as_deref()
-        .and_then(|text| AcceptLogRate::parse(text).ok());
-    if proof_rate != Some(accept_log_rate) {
-        return Plan::Full(FullReason::AcceptLogRate);
+    if proof.logging != logging.identity() {
+        return Plan::Full(FullReason::Logging);
     }
-    if observed.genid == Some(proof.genid) && proof.policy_hash == expected.policy_hash {
+    if proof.policy_hash != expected.policy_hash {
+        return Plan::Full(FullReason::Policy);
+    }
+    if observed.genid == Some(proof.genid) {
         Plan::TrustQuick
     } else {
         Plan::Shallow
@@ -118,18 +114,14 @@ pub(crate) fn plan(
 }
 
 /// Second decision, after a shallow check of the kernel against the proof.
-pub(crate) fn after_shallow(state: KernelState, same_policy: bool, overlap_free: bool) -> Repair {
-    match (state, same_policy) {
-        (KernelState::Healthy, true) => Repair::RefreshGenid,
-        (KernelState::Healthy, false) if overlap_free => Repair::PolicyApply,
-        _ => Repair::FullApply,
+pub(crate) fn after_shallow(state: KernelState) -> Repair {
+    match state {
+        KernelState::Healthy => Repair::RefreshGenid,
+        KernelState::Drift
+        | KernelState::Unattached
+        | KernelState::Rescue
+        | KernelState::Unknown => Repair::FullApply,
     }
-}
-
-/// Whether the policy apply was the only commit between the generation id read before the
-/// shallow check (`before`) and the one read after the apply (`after`).
-pub(crate) fn sole_commit(before: Option<u32>, after: u32) -> bool {
-    before.and_then(|genid| genid.checked_add(1)) == Some(after)
 }
 
 #[cfg(test)]
@@ -138,13 +130,13 @@ mod tests {
 
     use geoblock_core::canon::Sha256Hex;
     use geoblock_core::country::{CountryCode, ProtectedCountries};
-    use geoblock_core::rate::AcceptLogRate;
+    use geoblock_core::rate::{LogRate, LogSettings};
     use geoblock_kernel::verify::KernelState;
     use geoblock_state::runtime::NftProof;
 
     use geoblock_kernel::verify::Expected;
 
-    use super::{FullReason, Observed, Plan, Repair, after_shallow, plan, sole_commit};
+    use super::{FullReason, Observed, Plan, Repair, after_shallow, plan};
 
     fn sha(c: char) -> Sha256Hex {
         Sha256Hex::parse(&c.to_string().repeat(64)).unwrap()
@@ -162,10 +154,17 @@ mod tests {
             elements: BTreeMap::new(),
             kernel_counts: BTreeMap::new(),
             deep_at: None,
-            layout: 1,
-            overlap_free: true,
-            accept_log_rate: Some("1/min".to_owned()),
+            layout: 2,
+            logging: LogSettings::default().identity(),
             protected: None,
+        }
+    }
+
+    fn want() -> Expected {
+        Expected {
+            policy_hash: sha('a'),
+            dataset_sha256: sha('d'),
+            layout: 2,
         }
     }
 
@@ -183,28 +182,24 @@ mod tests {
 
     #[test]
     fn plan_covers_every_branch() {
-        let want = Expected {
-            policy_hash: sha('a'),
-            dataset_sha256: sha('d'),
-            layout: 1,
-        };
-        let rate = AcceptLogRate::DEFAULT;
+        let want = want();
+        let logging = LogSettings::default();
         let proof = proof();
         assert_eq!(
-            plan(Some(&proof), &want, rate, &kr(), &seen(7), false),
+            plan(Some(&proof), &want, logging, &kr(), &seen(7), false),
             Plan::TrustQuick
         );
         assert_eq!(
-            plan(Some(&proof), &want, rate, &kr(), &seen(7), true),
+            plan(Some(&proof), &want, logging, &kr(), &seen(7), true),
             Plan::Full(FullReason::Forced)
         );
         assert_eq!(
-            plan(None, &want, rate, &kr(), &seen(7), false),
+            plan(None, &want, logging, &kr(), &seen(7), false),
             Plan::Full(FullReason::NoProof)
         );
         // Generation moved: shallow.
         assert_eq!(
-            plan(Some(&proof), &want, rate, &kr(), &seen(8), false),
+            plan(Some(&proof), &want, logging, &kr(), &seen(8), false),
             Plan::Shallow
         );
         // Unreadable generation: shallow, never quick.
@@ -213,24 +208,26 @@ mod tests {
             ..seen(7)
         };
         assert_eq!(
-            plan(Some(&proof), &want, rate, &kr(), &unread, false),
+            plan(Some(&proof), &want, logging, &kr(), &unread, false),
             Plan::Shallow
         );
-        // Same generation, other policy: shallow (against the proof's policy).
+        // Another policy: the maps differ, whatever the generation.
         let other = Expected {
             policy_hash: sha('b'),
             ..want.clone()
         };
-        assert_eq!(
-            plan(Some(&proof), &other, rate, &kr(), &seen(7), false),
-            Plan::Shallow
-        );
+        for genid in [7, 8] {
+            assert_eq!(
+                plan(Some(&proof), &other, logging, &kr(), &seen(genid), false),
+                Plan::Full(FullReason::Policy)
+            );
+        }
         let layout = Expected {
-            layout: 2,
+            layout: 3,
             ..want.clone()
         };
         assert_eq!(
-            plan(Some(&proof), &layout, rate, &kr(), &seen(7), false),
+            plan(Some(&proof), &layout, logging, &kr(), &seen(7), false),
             Plan::Full(FullReason::Layout)
         );
         let boot = Observed {
@@ -238,7 +235,7 @@ mod tests {
             ..seen(7)
         };
         assert_eq!(
-            plan(Some(&proof), &want, rate, &kr(), &boot, false),
+            plan(Some(&proof), &want, logging, &kr(), &boot, false),
             Plan::Full(FullReason::Boot)
         );
         let no_boot = Observed {
@@ -246,7 +243,7 @@ mod tests {
             ..seen(7)
         };
         assert_eq!(
-            plan(Some(&proof), &want, rate, &kr(), &no_boot, false),
+            plan(Some(&proof), &want, logging, &kr(), &no_boot, false),
             Plan::Full(FullReason::Boot)
         );
         let netns = Observed {
@@ -254,7 +251,7 @@ mod tests {
             ..seen(7)
         };
         assert_eq!(
-            plan(Some(&proof), &want, rate, &kr(), &netns, false),
+            plan(Some(&proof), &want, logging, &kr(), &netns, false),
             Plan::Full(FullReason::Netns)
         );
         let no_netns = Observed {
@@ -262,7 +259,7 @@ mod tests {
             ..seen(7)
         };
         assert_eq!(
-            plan(Some(&proof), &want, rate, &kr(), &no_netns, false),
+            plan(Some(&proof), &want, logging, &kr(), &no_netns, false),
             Plan::Full(FullReason::Netns)
         );
         let dataset = Expected {
@@ -270,53 +267,77 @@ mod tests {
             ..want.clone()
         };
         assert_eq!(
-            plan(Some(&proof), &dataset, rate, &kr(), &seen(7), false),
+            plan(Some(&proof), &dataset, logging, &kr(), &seen(7), false),
             Plan::Full(FullReason::Dataset)
-        );
-        let hourly = AcceptLogRate::parse("1/hour").unwrap();
-        assert_eq!(
-            plan(Some(&proof), &want, hourly, &kr(), &seen(7), false),
-            Plan::Full(FullReason::AcceptLogRate)
         );
     }
 
     #[test]
-    fn a_proof_without_a_recorded_rate_reads_back_and_forces_one_full_apply() {
-        let want = Expected {
-            policy_hash: sha('a'),
-            dataset_sha256: sha('d'),
-            layout: 1,
-        };
-        let rate = AcceptLogRate::DEFAULT;
+    fn every_log_setting_is_part_of_the_table() {
+        let want = want();
+        let proof = proof();
+        for changed in [
+            LogSettings {
+                group: 7,
+                ..LogSettings::default()
+            },
+            LogSettings {
+                accept_rate: LogRate::parse("1/min").ok(),
+                ..LogSettings::default()
+            },
+            LogSettings {
+                drop_rate: LogRate::parse("30/min").ok(),
+                ..LogSettings::default()
+            },
+        ] {
+            assert_eq!(
+                plan(Some(&proof), &want, changed, &kr(), &seen(7), false),
+                Plan::Full(FullReason::Logging),
+                "{changed:?}"
+            );
+            let recorded = NftProof {
+                logging: changed.identity(),
+                ..proof.clone()
+            };
+            assert_eq!(
+                plan(Some(&recorded), &want, changed, &kr(), &seen(7), false),
+                Plan::TrustQuick
+            );
+        }
+    }
+
+    /// The proof 3.0 stored (layout 1) has other keys: it does not parse, so the first
+    /// reconcile after the upgrade sees no proof and replaces the table.
+    #[test]
+    fn a_proof_of_layout_1_reads_as_no_proof() {
         let mut value = serde_json::to_value(proof()).unwrap();
-        assert_eq!(value["accept_log_rate"], "1/min");
         let old = value.as_object_mut().unwrap();
-        old.remove("accept_log_rate");
-        let old: NftProof = serde_json::from_value(value).unwrap();
-        assert_eq!(old.accept_log_rate, None);
+        old.remove("logging");
+        old.insert("layout".to_owned(), 1.into());
+        old.insert("overlap_free".to_owned(), true.into());
+        old.insert("accept_log_rate".to_owned(), "1/min".into());
+        assert!(serde_json::from_value::<NftProof>(value).is_err());
         assert_eq!(
-            plan(Some(&old), &want, rate, &kr(), &seen(7), false),
-            Plan::Full(FullReason::AcceptLogRate)
-        );
-        let recorded = proof();
-        assert_eq!(
-            plan(Some(&recorded), &want, rate, &kr(), &seen(7), false),
-            Plan::TrustQuick
+            plan(
+                None,
+                &want(),
+                LogSettings::default(),
+                &kr(),
+                &seen(7),
+                false
+            ),
+            Plan::Full(FullReason::NoProof)
         );
     }
 
     #[test]
     fn another_protected_set_needs_a_full_apply() {
-        let want = Expected {
-            policy_hash: sha('a'),
-            dataset_sha256: sha('d'),
-            layout: 1,
-        };
-        let rate = AcceptLogRate::DEFAULT;
+        let want = want();
+        let logging = LogSettings::default();
         let us = ProtectedCountries::new(CountryCode::from_canonical("US")).unwrap();
         // A proof from before the set was recorded describes the default set.
         assert_eq!(
-            plan(Some(&proof()), &want, rate, &us, &seen(7), false),
+            plan(Some(&proof()), &want, logging, &us, &seen(7), false),
             Plan::Full(FullReason::Protected)
         );
         let recorded = NftProof {
@@ -324,55 +345,25 @@ mod tests {
             ..proof()
         };
         assert_eq!(
-            plan(Some(&recorded), &want, rate, &us, &seen(7), false),
+            plan(Some(&recorded), &want, logging, &us, &seen(7), false),
             Plan::TrustQuick
         );
-        // Also when only the policy hash would differ: the maps must be rebuilt, which a
-        // policy apply cannot do.
         assert_eq!(
-            plan(Some(&recorded), &want, rate, &kr(), &seen(8), false),
+            plan(Some(&recorded), &want, logging, &kr(), &seen(8), false),
             Plan::Full(FullReason::Protected)
         );
     }
 
     #[test]
-    fn a_policy_apply_is_trusted_only_as_the_single_next_commit() {
-        assert!(sole_commit(Some(7), 8));
-        assert!(!sole_commit(Some(7), 9), "a foreign commit interleaved");
-        assert!(!sole_commit(Some(7), 7));
-        assert!(!sole_commit(None, 8), "unread generation");
-        assert!(!sole_commit(Some(u32::MAX), 0));
-    }
-
-    #[test]
     fn after_shallow_covers_every_state() {
-        assert_eq!(
-            after_shallow(KernelState::Healthy, true, true),
-            Repair::RefreshGenid
-        );
-        assert_eq!(
-            after_shallow(KernelState::Healthy, true, false),
-            Repair::RefreshGenid
-        );
-        assert_eq!(
-            after_shallow(KernelState::Healthy, false, true),
-            Repair::PolicyApply
-        );
-        assert_eq!(
-            after_shallow(KernelState::Healthy, false, false),
-            Repair::FullApply
-        );
+        assert_eq!(after_shallow(KernelState::Healthy), Repair::RefreshGenid);
         for state in [
             KernelState::Drift,
             KernelState::Unattached,
             KernelState::Rescue,
             KernelState::Unknown,
         ] {
-            for same in [true, false] {
-                for overlap_free in [true, false] {
-                    assert_eq!(after_shallow(state, same, overlap_free), Repair::FullApply);
-                }
-            }
+            assert_eq!(after_shallow(state), Repair::FullApply);
         }
     }
 }

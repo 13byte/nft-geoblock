@@ -11,6 +11,7 @@ pub mod encode;
 pub mod error;
 pub mod fetch;
 mod fsutil;
+pub mod index;
 mod journal;
 pub mod meta;
 pub mod mmdb;
@@ -31,6 +32,9 @@ pub use bundle::{
 pub use encode::{EncodedDataset, RawCountry, encode_dataset};
 pub use error::{DatasetError, FetchedBytes, HttpMethod};
 pub use fetch::USER_AGENT;
+pub use index::{
+    IndexOrigin, LoadedIndex, ensure_active_index, ensure_active_index_from, load_active_index,
+};
 pub use meta::{BundleMeta, Validators};
 pub use mmdb::convert_mmdb;
 pub use publish::{PublishOutcome, SourceInfo, publish};

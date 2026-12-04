@@ -1,13 +1,16 @@
-//! Contract: nft script text for the four transactions of PLAN 2.4, as `NftScript` values.
-//! Inputs: `TablePlan`, `PolicyPlan`, `ManagementPorts` (never empty, so a rescue table always
-//! accepts a management port). Outputs: `NftScript` (validated by
-//! `script::validate_owned_only`).
-//! Invariants: rule lines use the form nft 1.1.7 lists back (`nft -s list`); log prefixes are
-//! exactly `GEOBLOCK-<ACCEPT|DROP>-<TOKEN>: `; accept logs at level info, drop logs at the
-//! default level; the dataset marker sits on the first `input` rule, the policy marker on the
-//! verdict rule of `dflt4`/`dflt6`; map elements are one per line `<range> : goto <chain>` in
-//! ascending order and an empty map has no `elements` clause; the full script is built in one
-//! pre-sized `String`; same input, same bytes.
+//! Contract: nft script text for the three transactions of PLAN 2.4, as `NftScript` values.
+//! Inputs: `TablePlan`, `ManagementPorts` (never empty, so a rescue table always accepts a
+//! management port). Outputs: `NftScript` (validated by `script::validate_owned_only`).
+//! Invariants: rule lines use the form nft 1.1.7 lists back (`nft -s list`); every log rule
+//! sends to the plan's nflog group with the prefix `logline::NFLOG_PREFIX_ACCEPT` or
+//! `NFLOG_PREFIX_DROP` and nothing else (no text reaches the kernel log); an accept log fires
+//! for `ct state new` packets to a non-multicast destination, limited per source address and
+//! source port only when an accept rate is set (the `acc4`/`acc6` sets exist only then); a
+//! drop log fires for every packet, limited per chain only when a drop rate is set; the
+//! dataset marker sits on the first `input` rule, the policy marker on the verdict rule of
+//! `dflt4`/`dflt6`; map elements are one per line `<range> : goto <chain>` in ascending order
+//! and an empty map has no `elements` clause; the full script is built in one pre-sized
+//! `String`; same input, same bytes.
 //! Must not: name another table, emit `flush ruleset`, or log in the rescue table.
 
 use core::fmt;
@@ -17,12 +20,12 @@ use crate::action::Verdict;
 use crate::canon::Sha256Hex;
 use crate::compile::intervals::{MapTarget, flatten4, flatten6};
 use crate::compile::plan::{
-    ChainBody, ChainKind, ChainPlan, MapName, PolicyPlan, TablePlan, chain_name, target_kind,
-    write_chain_name,
+    ChainKind, ChainPlan, MapName, TablePlan, chain_name, write_chain_name,
 };
 use crate::error::CoreError;
+use crate::logline::{NFLOG_PREFIX_ACCEPT, NFLOG_PREFIX_DROP};
 use crate::net::{Family, Range4, Range6, format_range4_nft, format_range6_nft};
-use crate::rate::{AcceptLogRate, RateUnit};
+use crate::rate::{LogRate, LogSettings, RateUnit};
 use crate::script::{LAYOUT_VERSION, NftScript, OWNED_TABLE_FAMILY, OWNED_TABLE_NAME, ScriptKind};
 use crate::statics::{MULTICAST4, MULTICAST6, static_ranges4, static_ranges6};
 
@@ -38,8 +41,8 @@ impl fmt::Display for OwnedTable {
 const TABLE: OwnedTable = OwnedTable;
 /// Size of the accept-log dedup sets (oracle `--hashlimit-htable-max`).
 const ACC_SET_SIZE: u32 = 65_536;
-/// Drop-log limit (oracle `-m limit --limit 30/min --limit-burst 10`).
-const DROP_LOG_LIMIT: &str = "limit rate 30/minute burst 10 packets";
+/// Burst of a limited drop log (oracle `--limit-burst 10`).
+const DROP_LOG_BURST: u32 = 10;
 /// Comment marking a rescue table.
 pub const RESCUE_MARKER: &str = "nft-geoblock:rescue";
 
@@ -51,7 +54,7 @@ fn ip_keyword(family: Family) -> &'static str {
 }
 
 /// nft time spelling of one rate period (the dedup entry timeout).
-fn period(rate: AcceptLogRate) -> &'static str {
+fn period(rate: LogRate) -> &'static str {
     match rate.unit() {
         RateUnit::Second => "1s",
         RateUnit::Minute => "1m",
@@ -61,26 +64,38 @@ fn period(rate: AcceptLogRate) -> &'static str {
 }
 
 /// The two rules of a policy chain: log, then verdict (with the policy marker on `dflt<f>`).
-fn chain_rules(chain: &ChainPlan, rate: AcceptLogRate, policy_hash: &Sha256Hex) -> [String; 2] {
+fn chain_rules(chain: &ChainPlan, logging: LogSettings, policy_hash: &Sha256Hex) -> [String; 2] {
     let family = chain.family;
     let ip = ip_keyword(family);
     let digit = family.digit();
-    let log = match &chain.body {
-        ChainBody::AcceptLog { token } => {
+    let group = logging.group;
+    let log = match chain.verdict {
+        Verdict::Accept => {
             let multicast = match family {
                 Family::V4 => MULTICAST4,
                 Family::V6 => MULTICAST6,
             };
+            let limit = logging.accept_rate.map_or_else(String::new, |rate| {
+                format!(
+                    " update @acc{digit} {{ {ip} saddr . th sport limit rate {} burst 1 packets }}",
+                    rate.as_nft()
+                )
+            });
             format!(
-                "{ip} daddr != {multicast} ct state new update @acc{digit} {{ {ip} saddr . th sport limit rate {} burst 1 packets }} counter log prefix \"GEOBLOCK-ACCEPT-{token}: \" level info",
-                rate.as_nft()
+                "{ip} daddr != {multicast} ct state new{limit} counter log prefix \"{NFLOG_PREFIX_ACCEPT}\" group {group}"
             )
         }
-        ChainBody::DropLog { token } => {
-            format!("{DROP_LOG_LIMIT} counter log prefix \"GEOBLOCK-DROP-{token}: \"")
+        Verdict::Drop => {
+            let limit = logging.drop_rate.map_or_else(String::new, |rate| {
+                format!(
+                    "limit rate {} burst {DROP_LOG_BURST} packets ",
+                    rate.as_nft()
+                )
+            });
+            format!("{limit}counter log prefix \"{NFLOG_PREFIX_DROP}\" group {group}")
         }
     };
-    let verdict = chain.body.verdict().as_nft();
+    let verdict = chain.verdict.as_nft();
     let decide = if chain.kind == ChainKind::Default {
         format!("counter {verdict} comment \"nft-geoblock:policy={policy_hash} family={digit}\"")
     } else {
@@ -89,7 +104,7 @@ fn chain_rules(chain: &ChainPlan, rate: AcceptLogRate, policy_hash: &Sha256Hex) 
     [log, decide]
 }
 
-fn push_acc_set(out: &mut String, family: Family, rate: AcceptLogRate) {
+fn push_acc_set(out: &mut String, family: Family, rate: LogRate) {
     let addr = match family {
         Family::V4 => "ipv4_addr",
         Family::V6 => "ipv6_addr",
@@ -113,7 +128,7 @@ fn push_map_head(out: &mut String, name: &str, family: Family) {
     );
 }
 
-fn push_element(out: &mut String, index: usize, range: &str, family: Family, target: MapTarget) {
+fn push_element(out: &mut String, index: usize, range: &str, family: Family, target: ChainKind) {
     out.push_str(if index == 0 {
         "\t\telements = {\n\t\t\t"
     } else {
@@ -121,14 +136,14 @@ fn push_element(out: &mut String, index: usize, range: &str, family: Family, tar
     });
     out.push_str(range);
     out.push_str(" : goto ");
-    write_chain_name(out, family, target_kind(target));
+    write_chain_name(out, family, target);
 }
 
 fn push_map_tail(out: &mut String, empty: bool) {
     out.push_str(if empty { "\t}\n\n" } else { "\n\t\t}\n\t}\n\n" });
 }
 
-fn push_map4(out: &mut String, name: &str, map: &[(Range4, MapTarget)]) {
+fn push_map4(out: &mut String, name: &str, map: &[(Range4, ChainKind)]) {
     push_map_head(out, name, Family::V4);
     for (index, (range, target)) in map.iter().enumerate() {
         push_element(out, index, &format_range4_nft(*range), Family::V4, *target);
@@ -136,7 +151,7 @@ fn push_map4(out: &mut String, name: &str, map: &[(Range4, MapTarget)]) {
     push_map_tail(out, map.is_empty());
 }
 
-fn push_map6(out: &mut String, name: &str, map: &[(Range6, MapTarget)]) {
+fn push_map6(out: &mut String, name: &str, map: &[(Range6, ChainKind)]) {
     push_map_head(out, name, Family::V6);
     for (index, (range, target)) in map.iter().enumerate() {
         push_element(out, index, &format_range6_nft(*range), Family::V6, *target);
@@ -161,15 +176,18 @@ fn estimate(plan: &TablePlan) -> usize {
 /// The full atomic replace (PLAN 2.4 `full`).
 pub fn render_full(plan: &TablePlan) -> Result<NftScript, CoreError> {
     let mut out = String::with_capacity(estimate(plan));
+    let logging = plan.logging();
     push_replace_head(&mut out);
-    push_acc_set(&mut out, Family::V4, plan.rate());
-    push_acc_set(&mut out, Family::V6, plan.rate());
+    if let Some(rate) = logging.accept_rate {
+        push_acc_set(&mut out, Family::V4, rate);
+        push_acc_set(&mut out, Family::V6, rate);
+    }
     push_map4(&mut out, MapName::Always4.as_str(), plan.always4());
     push_map6(&mut out, MapName::Always6.as_str(), plan.always6());
     push_map4(&mut out, MapName::Src4.as_str(), plan.src4());
     push_map6(&mut out, MapName::Src6.as_str(), plan.src6());
     for chain in plan.chains() {
-        let [log, decide] = chain_rules(chain, plan.rate(), plan.policy_hash());
+        let [log, decide] = chain_rules(chain, logging, plan.policy_hash());
         let _ = write!(
             out,
             "\tchain {} {{\n\t\t{log}\n\t\t{decide}\n\t}}\n\n",
@@ -194,19 +212,6 @@ pub fn render_full(plan: &TablePlan) -> Result<NftScript, CoreError> {
         chain_name(Family::V6, ChainKind::Default),
     );
     NftScript::new(ScriptKind::Full, out)
-}
-
-/// Rewrite every policy chain in one transaction (PLAN 2.4 `policy`); maps are untouched.
-pub fn render_policy(plan: &PolicyPlan) -> Result<NftScript, CoreError> {
-    let mut out = String::with_capacity(plan.chains().len() * 480);
-    for chain in plan.chains() {
-        let name = &chain.name;
-        let _ = writeln!(out, "flush chain {TABLE} {name}");
-        for rule in chain_rules(chain, plan.rate(), plan.policy_hash()) {
-            let _ = writeln!(out, "add rule {TABLE} {name} {rule}");
-        }
-    }
-    NftScript::new(ScriptKind::Policy, out)
 }
 
 /// Anonymous-set text of the static networks, sorted and merged as nft lists it back.
