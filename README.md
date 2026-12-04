@@ -174,3 +174,8 @@ unfiltered rather than unreachable.
 - `scripts/check.sh --netns` adds the namespace suites (root; they never touch the host's
   network namespace). Like the unit, property, golden and compatibility-vector tests of
   `scripts/check.sh`, they need nothing outside this repository.
+
+## Licence
+
+MIT, see [LICENSE](LICENSE). The DB-IP dataset the tool downloads is not part of this
+repository and comes under DB-IP's own terms.
