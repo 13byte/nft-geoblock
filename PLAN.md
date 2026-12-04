@@ -43,18 +43,23 @@ table in a write.
 
 ### 2.2 Table layout
 
+Layout 2 (section 13 records why it replaced layout 1, which had one chain per country and
+every range of the dataset in the maps):
+
 ```
 table inet geoblock {
-  set acc4 { type ipv4_addr . inet_service; flags dynamic,timeout; timeout 1m; size 65536; }
-  set acc6 { type ipv6_addr . inet_service; flags dynamic,timeout; timeout 1m; size 65536; }
-  map always4 { type ipv4_addr : verdict; flags interval; elements = { <KR ranges> : goto c4_KR } }
+  set acc4 { type ipv4_addr . inet_service; flags dynamic,timeout; timeout <period>; size 65536; }   # only with an accept-log rate
+  set acc6 { ... }
+  map always4 { type ipv4_addr : verdict; flags interval; elements = { <protected ranges> : goto allow4 } }
   map always6 { ... }
-  map src4 { type ipv4_addr : verdict; flags interval; elements = { <range> : goto c4_<TARGET>, ... } }
+  map src4 { type ipv4_addr : verdict; flags interval; elements = { <exception> : goto allow4 | goto deny4, ... } }
   map src6 { ... }
-  chain c4_<CC> / c6_<CC> / c4_STATIC / c6_STATIC / dflt4 / dflt6 { <log rule>; <verdict rule> }
+  chain allow4 / allow6 { <accept log rule>; counter accept }
+  chain deny4 / deny6 { <drop log rule>; counter drop }          # only under an accept default
+  chain dflt4 / dflt6 { <log rule of the default>; <default verdict> }
   chain input {
     type filter hook input priority filter - 5; policy accept;
-    ct state established,related accept comment "nft-geoblock:dataset=<sha256> layout=1"
+    ct state established,related accept comment "nft-geoblock:dataset=<sha256> layout=2"
     ip saddr vmap @always4
     ip6 saddr vmap @always6
     iifname "lo" accept
@@ -66,16 +71,24 @@ table inet geoblock {
 }
 ```
 
+`src4`/`src6` hold only the addresses whose verdict is not the default one: under a drop
+default the static networks and the allowed countries' ranges (`goto allow<f>`), under an
+accept default the ranges that are dropped (`goto deny<f>`), in both cases merged where they
+touch. Everything else, addresses outside the dataset included, falls through to `dflt<f>`.
+
 Rule bodies (family 4 shown; family 6 uses `ip6 daddr != ff00::/8`, `ip6 saddr`, `acc6`):
 
-- accept chain (`c4_KR`, `c4_STATIC`, an allowed country, or `dflt4` when the default is accept):
-  `ip daddr != 224.0.0.0/4 ct state new update @acc4 { ip saddr . th sport limit rate <ACCEPT_LOG_RATE> burst 1 packets } counter log prefix "GEOBLOCK-ACCEPT-<TOKEN>: " level info`
-  then `counter accept`
-- drop chain (a blocked country, or `dflt4` when the default is drop):
-  `limit rate 30/minute burst 10 packets counter log prefix "GEOBLOCK-DROP-<TOKEN>: "` then `counter drop`
+- accept (`allow4`, or `dflt4` when the default is accept):
+  `ip daddr != 224.0.0.0/4 ct state new counter log prefix "GEOBLOCK-ACCEPT" group <N>` then
+  `counter accept`; with `logging.accept_log_rate` the log is preceded by
+  `update @acc4 { ip saddr . th sport limit rate <rate> burst 1 packets }`.
+- drop (`deny4`, or `dflt4` when the default is drop):
+  `counter log prefix "GEOBLOCK-DROP" group <N>` then `counter drop`; with
+  `logging.drop_log_rate` the log is preceded by `limit rate <rate> burst 10 packets`.
 - the verdict rule of `dflt4`/`dflt6` carries `comment "nft-geoblock:policy=<64hex> family=<4|6>"`.
 
-Tokens: the country code, `STATIC`, `OTHER` (default accept), `UNKNOWN` (default drop).
+The log is nflog (`log group`), not the kernel log: the prefix only tells the log daemon the
+verdict. The country of a record is looked up by the daemon (section 13).
 
 ### 2.3 Mapping from the Python rule list (why verdicts are equal)
 
@@ -85,24 +98,28 @@ static networks (private then Cloudflare) log+accept, country sets sorted by cod
 - Established/related first: the KR accept-log requires `ct state new`, so an established packet
   from KR is accepted without a log in both orders. Verdict and log are unchanged.
 - `always` maps before `lo`, `lo` before `src` maps: identical to Python.
-- `src` maps are a flattened, disjoint, merged interval map with precedence
-  `STATIC > participating countries by ascending code`, which is first-match over Python's order.
+- The verdict of an address is computed by the compiler as a flattened, disjoint interval
+  map with precedence `STATIC > participating countries by ascending code`, which is
+  first-match over Python's order; an address that matches nothing gets the default. The `src`
+  maps then keep only the intervals whose verdict differs from the default (section 2.2), so
+  the kernel gives every address the verdict of that full map.
 - Shape: `allowed = protected ∪ {allow rules}`, `blocked = catalog − allowed`; if
   `|allowed| <= |blocked|` the default is drop and every catalog country participates, otherwise
-  the default is accept and only protected + blocked countries participate. A non-participating
-  country logs as `OTHER`, as in Python.
-- When no two countries overlap (always true for MMDB-derived data) the `src` maps contain every
-  country and do not depend on the policy; a non-participant's chain is rendered with the default
-  (`OTHER`) body. When countries overlap, only participants are in the map and every policy change
-  is a full apply (`TablePlan::map_depends_on_policy`).
+  the default is accept and only protected + blocked countries participate.
+- Overlapping countries (never the case for MMDB-derived data) need nothing special: the
+  first-match map above already decides every address, and only verdicts reach the kernel.
   Considered and rejected: making cross-country overlap a dataset validation error. It is
   simpler, but the oracle accepts such datasets (first matching rule wins), so refusing them
   would break premise 8; the participant rule plus the linear reference model reproduces it.
-- A country with no range in a family has no chain and no element in that family.
-- Per-family chains keep Python's per-family rate-limit buckets. `acc4`/`acc6` reproduce the
-  hashlimit tables `gfwacc4`/`gfwacc6` (key source address + source port, 1 per minute, burst 1,
-  65536 entries, idle expiry equal to the rate period).
+- A country with no range in a family has no element in that family.
+- Log rate limits are optional (section 13): unset, every accepted new connection and every
+  dropped packet is logged, which Python never did. When set, `acc4`/`acc6` reproduce the
+  hashlimit tables `gfwacc4`/`gfwacc6` (key source address + source port, burst 1, 65536
+  entries, idle expiry equal to the rate period), and the drop limit is per family instead of
+  Python's per country and family.
 - Known, accepted differences (documented in AGENTS.md, covered by tests where observable):
+  the log record names the country from the dataset (`UNKNOWN` when no country lists the
+  source), where Python and layout 1 named the rule (`OTHER` for a non-participating country);
   for port-less protocols the dedup key uses the first two transport bytes instead of zero;
   rules carry counters; the hook is a separate base chain at `filter - 5` instead of a jump at
   INPUT position 1; a full apply resets `acc4`/`acc6`; when `acc4`/`acc6` is full the accept
@@ -115,11 +132,11 @@ static networks (private then Cloudflare) log+accept, country sets sorted by cod
 All writes go through `nft -f -` with a script produced by `geoblock-core::compile::render`:
 
 - full: `add table inet geoblock` / `delete table inet geoblock` / `table inet geoblock { ... }`
-  in one file, hence one atomic kernel transaction. Used for first apply, dataset change,
-  drift, layout change, a changed accept-log rate (`GEOBLOCK_ACCEPT_LOG_RATE`), overlapping
-  datasets, and after a policy apply that was not the only commit since the generation id was
-  read.
-- policy: for every policy chain `flush chain` + `add rule` in one transaction. Maps untouched.
+  in one file, hence one atomic kernel transaction. It is the only way the policy table is
+  written: first apply, dataset change, policy change, drift, layout change, changed protected
+  countries, changed log settings. Layout 1 had a second, policy-only transaction that
+  rewrote the target chains; with only the exceptions in the kernel a policy change moves
+  map elements, and replacing the table is cheap enough (section 13) to be the one path.
 - rescue (boot only, when no policy can be built): the same table with one chain: established,
   `lo`, private + Cloudflare sources, `tcp dport { <sshd ports> }`, counter drop. No logs.
   It is installed only when the sshd ports are known; when they are not, boot installs nothing
@@ -149,8 +166,10 @@ which a protected country lacks ranges in either family.
   The shallow tier also compares the element count the kernel reports for each map with the
   count recorded after the apply (the analogue of the oracle's `ipset list -t` check).
 - deep: netlink dump of `always4/6` and `src4/6`, reconstructed to intervals and compared (count and
-  SHA-256) with the compiled plan. A dump of the full maps costs about 18 s of kernel CPU
-  (measured with merged intervals: 7.4 s for 363 k IPv4 and 11.1 s for 370 k IPv6), so it
+  SHA-256) with the compiled plan. A dump costs kernel CPU in proportion to the elements:
+  about 18 s for the 733 k merged intervals of layout 1 (7.4 s for 363 k IPv4 and 11.1 s for
+  370 k IPv6), a fraction of a second for the maps of a usual policy under layout 2 (the whole
+  `reconcile --deep` took 0.26 s with 95 k elements). It still
   runs without the writer lock, once after a full apply and then when the last deep proof is
   older than `GEOBLOCK_RECONCILE_DEEP_INTERVAL` (default 86400 s), or on `doctor --deep` /
   `reconcile --deep`. A generation change during the dump only marks it interrupted: a dump
@@ -184,21 +203,22 @@ with `not_root` (exit 6) before anything is opened.
 | Command | Purpose |
 |---|---|
 | `status` | policy counts, revision, dataset, shallow kernel state |
-| `doctor [--deep]` | one document: version, table fingerprint, drift, dataset age, lock holder, unit states, foreign tables, hook order, sshd ports, log pipeline (the four log files and the syslog-ng snippet), last operations |
+| `doctor [--deep]` | one document: version, table fingerprint, drift, dataset age, lock holder, unit states, foreign tables, hook order, sshd ports, log pipeline (the four log files, the nflog group and log rates, files left from the 3.0 pipeline), last operations |
 | `list [--filter TEXT] [--action allow\|block] [--kind default\|permanent\|override]` | countries with effective action, kind, expiry, counts, names; filter matches code or name |
 | `allow CC [--duration D] [--reason T]`, `block CC [--duration D] [--reason T]` | permanent, or temporary with `--duration` (`Nm|Nh|Nd|Nw`); `--reason` needs `--duration` |
 | `remove CC [--keep-overrides]` | drop the permanent rule and, unless kept, overrides |
 | `allow-all`, `block-all [--except CC]...` | bulk policies; protected countries stay allowed |
-| `explain IP` | country, matched rule, verdict and log prefix for a source address (pure) |
-| `counters [--nonzero]` | per-chain packet counters from the kernel |
-| `render [--full\|--policy] [--include-script]`, `check` | print the nft script; validate it with `nft -c` (a rejected script is `data.ok=false` with nft's stderr, exit 3) |
+| `explain IP` | country, matched rule, verdict, and the prefix and `cc` of the log record for a source address (pure) |
+| `counters [--nonzero]` | per-chain packet counters from the kernel (layout 2 has no chain per country) |
+| `render [--include-script]`, `check` | print the nft script; validate it with `nft -c` (a rejected script is `data.ok=false` with nft's stderr, exit 3) |
 | `reconcile [--deep] [--force-full]` | expire overrides, verify, apply what is needed; exit 3 when the deep check stopped on an error (`deep.error_code`) |
 | `update [--no-apply] [--url URL]` | fetch, validate and publish a dataset, then reconcile |
 | `logs [--stream drop\|access\|ops\|update\|all] [--lines N] [--follow] [--country CC] [--verdict V] [--src PREFIX] [--since-start]` | kernel log records and operation events, one human line each; `--json`: the stored JSON objects |
 | `schema` | machine-readable list of commands, flags, error codes, exit codes, schema versions |
 | `version` | version, toolchain, layout version |
 | `help [COMMAND]...` | help for `nft-geoblock` or one command (also `--help`, `-h`) |
-| `admin boot-restore`, `admin recover-publication`, `admin migrate-db`, `admin probe-tcp`, `admin foreign-view` | boot path and support commands |
+| `logd` | the log daemon of `nft-geoblock-logd.service`: nflog to `access.jsonl` and `drop.jsonl` (section 13) |
+| `admin boot-restore`, `admin recover-publication`, `admin migrate-db`, `admin probe-tcp`, `admin foreign-view`, `admin remove-legacy-logging` | boot path and support commands; the last removes the 3.0 log pipeline's files on an upgraded host |
 
 Envelope (`--json`, one document on stdout; `logs` emits the stored objects, one per line, instead):
 
@@ -238,8 +258,10 @@ default `/var/lib/nft-geoblock`; the Python implementation keeps `GEOIP_VAR_DIR`
   Keys written by Rust: `firewall_status`, `firewall_detail`, `active_policy_hash`,
   `expired_overrides`, `last_error`, `catalog_identity`, `dataset_freshness` (Python meanings),
   and the new `nft_proof` `{at, genid, boot_id, netns_inode, dataset_sha256, policy_hash, fingerprint, elements {always4,
-  always6, src4, src6: {count, sha256}}, kernel_counts, deep_at, layout, overlap_free,
-  accept_log_rate}`. Python's `deep_proof`,
+  always6, src4, src6: {count, sha256}}, kernel_counts, deep_at, layout, logging}`
+  (`logging` is the identity of the log settings the table was rendered with; a layout-1 proof
+  has other keys, does not parse and reads as no proof, so the first reconcile after an
+  upgrade replaces the table). Python's `deep_proof`,
   `active_chains`, `active_sets` are left untouched.
 - `datasets/<sha256>/country-ranges.json` and `dataset-meta.json`, `dataset-current` symlink
   (relative target), `dataset-publication.json` journal: byte-compatible, including the canonical
@@ -262,21 +284,20 @@ default `/var/lib/nft-geoblock`; the Python implementation keeps `GEOIP_VAR_DIR`
   aliases included) and 6,000,000 networks with data (`mmdb_too_many_networks`). A publish is
   refused (`dataset_kr_ceiling`) when the protected country's distinct IPv4 address count exceeds
   `GEOBLOCK_KR_MAX_IPV4_ADDRESSES` (default 268435456).
-- Kernel log lines: prefix `GEOBLOCK-(ACCEPT|DROP)-<TOKEN>: ` (the Python implementation's
-  `GEOIP-` word replaced; tokens, levels and rate limits unchanged), plain `log` (printk), no log
-  flags, accept at level info, drop at the default level. Unit names are new (section 11).
+- Packet logging: nflog (`log prefix "GEOBLOCK-ACCEPT"|"GEOBLOCK-DROP" group N`), received
+  by the log daemon; nothing is written to the kernel log. 3.0 used printk lines with the
+  prefix `GEOBLOCK-(ACCEPT|DROP)-<TOKEN>: ` (the Python implementation's `GEOIP-` word
+  replaced), parsed by syslog-ng. Unit names are new (section 11).
 - Log layout (new in 3.0; the Python paths are neither reused nor removed): every log lives in one directory,
   `GEOBLOCK_LOG_DIR` (default `/var/log/nft-geoblock` when the state directory is the default
   one, `<state dir>/logs` for any other state directory, so a test or harness that only moves
   the state directory never writes under the host's `/var/log`; the units set both
   explicitly), root:root 0750, created by the units
-  (`LogsDirectory=nft-geoblock`, `LogsDirectoryMode=0750`), by syslog-ng (`create-dirs`,
-  `dir-perm(0750)`) or by the tool when missing. Every file is JSON Lines with `ts` in RFC 3339
+  (`LogsDirectory=nft-geoblock`, `LogsDirectoryMode=0750`) or by the tool when missing. Every file is JSON Lines with `ts` in RFC 3339
   local time with numeric offset (record schema: AGENTS.md, "Log records"):
-  `access.jsonl` and `drop.jsonl` (root:root 0640, one object per kernel log line, built by
-  syslog-ng's own parsers and `format-json` in `config/syslog-ng-nft-geoblock.conf`, tested
-  against a private syslog-ng by `tests/syslog-ng/run.sh`, rotated daily to `<file>.1` then
-  `<file>.N.gz` by `config/logrotate-nft-geoblock`), `ops.jsonl` (+ `.1`, 0600,
+  `access.jsonl` and `drop.jsonl` (root:root 0640, one object per logged packet, written
+  and rotated by size by the log daemon: `<file>.1`, then `<file>.N.gz`; the same record
+  schema as the files syslog-ng wrote in 3.0, pinned by vectors), `ops.jsonl` (+ `.1`, 0600,
   `GEOBLOCK_OPS_LOG_FILE`, self-rotated at 8 MiB: every command except `update`) and
   `update.jsonl` (+ `.1`, 0600, `GEOBLOCK_UPDATE_LOG_FILE`, self-rotated at 8 MiB: the update's
   steps, check, download, convert, encode, publish, and the reconcile it triggers). The local
@@ -296,11 +317,11 @@ Crate boundaries are the layering rules; the compiler enforces them.
 
 | Crate | Owns | May not |
 |---|---|---|
-| `crates/geoblock-core` | domain types, time, duration, country names, canonical JSON, policy shape and hash, reference verdict model, interval compiler, nft script renderer, kernel log record type | do I/O, read the clock or the environment |
+| `crates/geoblock-core` | domain types, time, duration, country names, canonical JSON, policy shape and hash, reference verdict model, interval compiler, nft script renderer, packet log record (reader and writer), packet header facts, country index | do I/O, read the clock or the environment |
 | `crates/geoblock-state` | `Settings` (every path and knob from env), SQLite store, writer lock, runtime-state keys, operation log | spawn processes, touch the kernel |
-| `crates/geoblock-dataset` | bundle load/validate, canonical encode, publication journal and pointer swap, recovery, MMDB conversion, HTTP fetch | touch the kernel |
-| `crates/geoblock-kernel` | program paths (`Programs`, from `GEOBLOCK_NFT` etc.), process runner, `nft` wrapper bound to the owned table, netlink (generation id, element dump), verification, foreign view, `sshd -T`, systemd unit state (read only), namespace check | open the database |
-| `crates/geoblock-ops` | orchestration over the crates above: desired state, apply (full, policy, rescue), reconcile tiers, mutate-and-apply, status, doctor, boot restore, update | parse arguments, print, or exit |
+| `crates/geoblock-dataset` | bundle load/validate, canonical encode, publication journal and pointer swap, recovery, MMDB conversion, HTTP fetch, the country index file of a bundle | touch the kernel |
+| `crates/geoblock-kernel` | program paths (`Programs`, from `GEOBLOCK_NFT` etc.), process runner, `nft` wrapper bound to the owned table, netlink (generation id, element dump), verification, foreign view, `sshd -T`, systemd unit state (read; one reload, of syslog-ng, for the upgrade from 3.0), namespace check, the nflog listener | open the database |
+| `crates/geoblock-ops` | orchestration over the crates above: desired state, apply (full, rescue), reconcile tiers, mutate-and-apply, status, doctor, boot restore, update, the log daemon, removal of the 3.0 log pipeline | parse arguments, print, or exit |
 | `crates/nft-geoblock` (bin `nft-geoblock`) | argument parser, JSON envelope, exit codes, one module per command, log following, schema | contain policy, kernel or orchestration logic of its own |
 
 Rules for every source file:
@@ -356,8 +377,7 @@ Invariants as types:
 `scripts/check.sh` runs, in order, and prints one JSON summary line
 (`{"check":"nft-geoblock","ok":bool,"steps":[{"name","ok","seconds"}]}`), exit non-zero on any failure:
 `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
-`cargo test --workspace`, the syslog-ng snippet against a private syslog-ng
-(`tests/syslog-ng/run.sh`), golden freshness, docs/schema consistency, secret/host-data scan of the
+`cargo test --workspace`, golden freshness, docs/schema consistency, secret/host-data scan of the
 tree. `scripts/check.sh --netns` adds the namespace suites (root required).
 
 - unit tests per module; property tests (`proptest`): interval flatten/merge equals the linear
@@ -432,42 +452,42 @@ fixes, PR, merge.
 
 ## 10. Open risks
 
-- The element dump is slow in the kernel (about 18 s for the full maps) and is therefore a daily
+- The element dump costs kernel time in proportion to the maps (section 2.5) and stays a daily
   tier; the per-minute tier relies on the listing fingerprint and the kernel's element counts.
 - The MMDB conversion reproduces Python's output byte for byte: converting the month file behind
   the deployed dataset gave the same dataset hash (`crates/geoblock-dataset/examples/parity.rs`).
-- A full apply takes several seconds and several hundred MB in the `nft` process: a unit's
-  cgroup peaks at about 930 MB with the full dataset (the tool, `nft` and the new table's
-  kernel memory; `tests/systemd/run.sh --dataset <bundle>`), against `MemoryMax=2G`. A unit
-  that reaches the limit loses its `nft` before the transaction commits: the table stays the
-  old one (at boot: the rescue path).
+- A full apply costs time and memory in proportion to the elements (section 13): about 0.7 s
+  and 160 MB for the full dataset with a few countries allowed, about 3 s and 340 MB with
+  half of the countries on each side (the tool, `nft` and the new table's kernel memory;
+  `tests/systemd/run.sh --dataset <bundle>`), against `MemoryMax=2G`. Layout 1 needed about
+  930 MB and several seconds for every full apply. A unit that reaches the limit loses its
+  `nft` before the transaction commits: the table stays the old one (at boot: the rescue path).
+- Unlimited logging is the default. A flood is written as fast as it arrives until the
+  rotation discards the oldest file; the kernel drops log messages, not packets, when the
+  daemon cannot keep up, and the daemon reports what was lost. Rates are the remedy (README,
+  "Logs").
 - Unit limits (`TimeoutStartSec`) against the worst-case sum of the tool's own timeouts (nft apply 120 s,
   rescue apply 30 s, nft listing 30 s, `sshd -T` 30 s, one netlink request 10 s, writer lock
   30 s, 300 s for update, HTTP HEAD 30 s and GET 300 s; an element dump has only the 10 s
-  silence bound per receive and takes about 18 s, so dumps are not in the sums, nor are the
-  dataset load, compile and conversion or SQLite busy waits. A read-back after a full apply is
-  generation id, listing, four element counts, generation id = 90 s, after a policy apply
-  (no counts) 50 s, and each runs once more when the generation moved; the shallow check is a
-  listing and four counts = 70 s; a failed phase 1 ends with one observation listing, 30 s).
-  Phase 1 after its lock, on its longest path (generation id 10 + shallow check 70 + policy
-  apply 120 + read-back 50 + full apply after an interleaved commit 120 + read-back 90), is
-  460 s, 600 s with both read-backs repeated, 630 s when it then fails:
-  - boot, 780 s: the rescue path after a full apply that did not commit is presence listing
-    30 + lock 30 + generation id 10 + apply 120 + observation 30 + presence 30 + `sshd -T` 30 +
-    rescue apply 30 + rescue listing 30 = 340 s, plus loading and compiling the dataset, so it
-    fits. A committed apply reaches the rescue only when something else deletes the table
-    before its read-back (generation id and listing, +40 s = 380 s). With
-    the table absent, a committed apply whose read-back runs twice is 30 + 30 + 10 + 120 + 180
-    = 370 s (430 s when it then fails: observation and presence); with the table present, boot
-    is presence 30 + lock 30 + phase 1 = 520 s (660 s, 690 s).
-  - reconcile, 1200 s: lock 30 + phase 1 = 490 s (630 s with both read-backs repeated, 660 s
-    when it then fails). A deep mismatch adds lock 30 + the repair's
-    generation id 10 + full apply 120 + read-back 90 + lock 30 = 770 s, plus two element dumps;
-    with every read-back repeated (or a repair that fails after them) up to 1000 s.
+  silence bound per receive, so dumps are not in the sums, nor are the
+  dataset load, compile and conversion or SQLite busy waits. A read-back after an apply is
+  generation id, listing, four element counts, generation id = 90 s, and runs once more when
+  the generation moved; the shallow check is a listing and four counts = 70 s; a failed
+  phase 1 ends with one observation listing, 30 s).
+  Phase 1 after its lock, on its longest path (generation id 10 + shallow check 70 + full
+  apply 120 + read-back 90, repeated 90, then failing with the observation 30), is 410 s:
+  - boot, 780 s: with the table present, presence listing 30 + lock 30 + phase 1 = 470 s.
+    The rescue path after a committed apply whose table something else deleted is presence
+    30 + lock 30 + generation id 10 + apply 120 + generation id and listing of the read-back
+    40 + observation 30 + presence 30 + `sshd -T` 30 + rescue apply 30 + rescue listing 30 =
+    380 s, plus loading and compiling the dataset.
+  - reconcile, 1200 s: lock 30 + a phase 1 that succeeds 380 + the deep repair (lock 30 +
+    generation id 10 + full apply 120 + read-back 90, repeated 90 + lock 30) = 780 s, plus two
+    element dumps.
   - update, 1800 s: recovery lock 300 + HEAD 30 + GET 300 + publication lock 300 + the
-    fallback phase 1 under that lock after a failed publication 460 = 1390 s (1530 s with
-    read-back reruns, 1560 s when it then fails). A busy lock or a pending install transaction
-    ends the run at once (exit 4 or 6), without a fallback reconcile.
+    fallback phase 1 under that lock after a failed publication 410 = 1340 s. A busy lock or a
+    pending install transaction ends the run at once (exit 4 or 6), without a fallback
+    reconcile.
   Every limit is above the worst-case sum of its command plus an allowance for the work no
   timeout bounds (60 s; 120 s more for the two dumps of a deep repair): the test
   `geoblock_ops::unit_limits` computes the sums from the constants and reads the unit files, so
@@ -490,12 +510,12 @@ It is now nft-geoblock, so both can be named on one host without ambiguity. Map,
 | state directory `/var/lib/geoip-firewall`, database `geoip-rules.db` | `/var/lib/nft-geoblock`, `rules.db` (same format) |
 | install prefix `/usr/local/geoip-firewall`, link `/usr/local/bin/geoip` | `/usr/local/nft-geoblock`, `/usr/local/bin/nft-geoblock` |
 | `table inet geoip_firewall`, markers `geoip-firewall:{dataset,policy,rescue}` | `table inet geoblock`, `nft-geoblock:{dataset,policy,rescue}` (layout 1) |
-| log prefixes `GEOIP-ACCEPT-<TOKEN>: `, `GEOIP-DROP-<TOKEN>: ` | `GEOBLOCK-ACCEPT-<TOKEN>: `, `GEOBLOCK-DROP-<TOKEN>: ` |
+| log prefixes `GEOIP-ACCEPT-<TOKEN>: `, `GEOIP-DROP-<TOKEN>: ` (kernel log) | nflog prefixes `GEOBLOCK-ACCEPT`, `GEOBLOCK-DROP`; the token is the record's `cc` (3.0: `GEOBLOCK-ACCEPT-<TOKEN>: `, `GEOBLOCK-DROP-<TOKEN>: ` in the kernel log) |
 | schemas `geoip.v1`, `geoip.log.v1`, `geoip.op.v1` | `geoblock.v1`, `geoblock.op.v1`; no log wrapper schema (`logs --json` emits the stored objects as they are) |
 | logs `$GEOIP_LOG_DIR/geoip-firewall` (`GEOIP_FIREWALL_LOG_DIR`) | one directory `GEOBLOCK_LOG_DIR`, default `/var/log/nft-geoblock`, `<state dir>/logs` for any other state directory |
 | Python log files `/var/log/iptables/access.log`, `drop.log` (syslog text), `<var>/logs/geoip-update.log` | `access.jsonl`, `drop.jsonl`, `ops.jsonl`, `update.jsonl` in `GEOBLOCK_LOG_DIR` (JSON Lines, section 4); the Python files stay and are not read |
-| units `geoip-firewall.service`, `geoip-reconcile.*`, `geoip-update.*` | `nft-geoblock.service`, `nft-geoblock-reconcile.*`, `nft-geoblock-update.*` |
-| `config/syslog-ng-geoip.conf`, `config/logrotate-geoip` | `config/syslog-ng-nft-geoblock.conf`, `config/logrotate-nft-geoblock` |
+| units `geoip-firewall.service`, `geoip-reconcile.*`, `geoip-update.*` | `nft-geoblock.service`, `nft-geoblock-reconcile.*`, `nft-geoblock-update.*`, and `nft-geoblock-logd.service` (no counterpart) |
+| `config/syslog-ng-geoip.conf`, `config/logrotate-geoip` | none: the log daemon writes and rotates the packet logs (3.0 shipped `config/syslog-ng-nft-geoblock.conf` and `config/logrotate-nft-geoblock`; `admin remove-legacy-logging` removes their installed copies) |
 | test artifacts `gfwt*`, `GFWT_*` (veth links, tmpfs mounts, temp directories), helpers `gfwr`, `gfwk` | `ngbt*`, `NGBT_*`, `ngbr`, `ngbk` |
 
 Keep-list rule: a name that belongs to the Python implementation keeps its old spelling forever,
@@ -523,9 +543,8 @@ unchanged.
   into "nobody is safe by construction"; an operator who wants no country always accepted
   still has to name the one they manage the host from. Several countries are allowed.
 - *A change of the set is a full apply.* The set decides which ranges are in `always4/6` and
-  which in `src4/6`; a policy apply rewrites chains only. The proof records the set it was
-  compiled for (`NftProof::protected`, absent for the default so a default proof keeps its
-  3.0 form and an upgraded host does not re-apply), and `decide::plan` answers
+  which in `src4/6`. The proof records the set it was
+  compiled for (`NftProof::protected`, absent for the default), and `decide::plan` answers
   `Full(Protected)` for any other set.
 - *Sanity limits belong to a country.* The oracle's "KR has at least 1000 IPv4 ranges" and the
   3.0 ceiling of 2^28 addresses describe one country's address space: the United States alone
@@ -571,3 +590,121 @@ or applied (`geoblock_ops::sshguard`), with `--allow-lockout` as the explicit wa
   units cannot read other processes' environments, so an apply by a unit is unchecked: the
   README enables the units after the first command. A login without any process (`ssh -N`)
   is not seen.
+
+## 13. Allow-only layout and the log daemon (layout 2, after 3.0.1)
+
+Decided on 2026-12-04 from measurements on the deployed dataset (251 countries, 365,610 IPv4
+and 341,895 IPv6 intervals after merging; `KR` protected, one more country allowed).
+
+### 13.1 What was wrong
+
+- Layout 1 put every range of the dataset into `src4/6` and gave every country a chain, so
+  that a policy change only rewrote chains. The price was paid on every full apply: 5.4 to
+  5.8 s in `nft`, 617 MB in the `nft` process, 125 MB of kernel memory for the table, about
+  930 MB at the peak of a unit, on a host whose policy allows two countries.
+- Packet logs went kernel log -> syslog-ng -> files. On a test guest with 6 cores that path
+  saturated near 40,000 lines per second and lost the rest without a trace (1.3 % at 50,000
+  packets per second, 59 % at 100,000, 90 % at 400,000); it needed syslog-ng, a snippet with
+  a host-specific source name, and logrotate.
+
+### 13.2 The table: only exceptions to the default
+
+A verdict is binary, so one map per family is enough for every policy: the elements are the
+addresses whose verdict differs from the default, and the default chain takes the rest
+(section 2.2). Nothing about the handling of an address changes: the compiler still computes
+the first-match map of section 2.3 for the whole dataset and then drops the intervals that
+agree with the default, and the property tests compare the kernel-order evaluation of the
+result with `verdict::decide` for every class of address (protected, static, allowed, blocked,
+overlapping, outside the dataset) under both defaults. Protected countries keep their own
+maps, consulted first.
+
+Measured with the real binary and the deployed dataset (whole command, cgroup peak: the tool,
+`nft` and the kernel memory of the new table):
+
+| Policy | Elements v4 / v6 | Full apply | Peak | Table in the kernel |
+|---|---|---|---|---|
+| layout 1, any policy | 365,610 / 341,895 | 5.4-5.8 s (`nft` alone) | about 930 MB | 125 MB |
+| `KR` + one country allowed | 13,904 / 11,299 | 0.7-0.8 s | 157 MB | 4.7 MB |
+| `KR` + two countries (one of them large) | 69,285 / 29,246 | 1.2 s | 211 MB | 17.8 MB |
+| half of the countries allowed (worst case tried) | 98,313 / 118,869 | 2.0-3.1 s | 339 MB | 41.8 MB |
+| all allowed but two | 18,070 / 11,535 | 0.5 s | 137 MB | 5.5 MB |
+
+(elements include the protected maps.) Packets were sent through the hook during repeated
+replaces of each layout: none was lost, a replace being one generation switch.
+
+Consequences, accepted:
+
+- Every policy change replaces the table. The policy-only transaction of layout 1 is gone
+  (`render --policy`, `ApplyMode::Policy`, `flush chain` in scripts); one code path, and a
+  policy change costs what the table above shows.
+- No chain per country, hence no kernel counter per country. `counters` shows the default
+  and exception chains; per-country numbers come from the packet logs.
+- Considered and rejected: a three-way map (allowed, blocked, unknown country as separate
+  targets, 27,208 / 22,404 elements, 0.35-0.39 s, 45 MB). It keeps the country class in the
+  kernel, which only the log needed; the daemon's index gives the exact country instead, and
+  the two-way map is half the size.
+
+### 13.3 Logging: nflog and a daemon of our own
+
+The log rules are `log prefix "GEOBLOCK-ACCEPT"|"GEOBLOCK-DROP" group N` (default group 4237).
+`nft-geoblock logd`, started by `nft-geoblock-logd.service`, binds the group over netlink
+(`nfnetlink_log`), takes the verdict from the prefix, reads the packet's addresses, ports,
+protocol, flags, length and TTL from the copied header bytes, looks the source up in a country
+index and appends the record to `access.jsonl` or `drop.jsonl`, in the schema the 3.0 files
+have (`crates/geoblock-core/tests/vectors/logrecords` are records syslog-ng wrote; the writer
+must reproduce them from the same packets).
+
+- The listener is this repository's own code over `netlink-sys`: the wire format of
+  `nfnetlink_log` is small, and the alternatives were a C library binding (unsafe, forbidden
+  by the workspace lints) or a crate that covers only part of the protocol. No new dependency.
+- The country index (`geoblock_core::ccindex`) is two sorted interval arrays built from the
+  bundle: `STATIC`, else the first country in ascending order that lists the address, else
+  `UNKNOWN`. It is written next to the bundle at publication as `country-index.bin` (15 MB for
+  the deployed dataset; a lookup is a binary search, tens of nanoseconds) and is not part of
+  the bundle's identity: the daemon rebuilds it from the ranges when the file is missing or
+  does not belong to the bundle. The daemon follows `dataset-current` and loads the new index
+  within about a second of a publication.
+- `cc` therefore means "the country of the source address" for every record. Layout 1 logged
+  the rule's token, which was `OTHER` for a country without a rule of its own under an accept
+  default; that token is no longer written, and old files that hold it stay readable.
+- The daemon rotates by size (`logging.max_file_bytes`, default 64 MiB; `logging.keep_files`,
+  default 8): `<file>.1` plain, older generations gzip-compressed in a background thread. No
+  logrotate, no reopen signal.
+- Loss is observable. The kernel numbers the messages of a group; a gap, or `ENOBUFS` on the
+  socket, is counted and reported as a `lost` event in `ops.jsonl` at most every 10 s, and by
+  `doctor` (`log_records_lost`). The socket buffer is raised to 8 MiB (`SO_RCVBUFFORCE`): with
+  the default buffer a prototype lost 22 % at 700,000 packets per second, with 8 MiB nothing.
+- Measured with the real daemon behind the real table: no record missing at 10,000, 100,000,
+  400,000 and 766,000 logged packets per second (the most the sender reached; 73 % of one
+  core, 35 MB resident), and none at 400,000 per second with the default rotation and
+  compression running.
+- Sandbox: the unit has `CAP_NET_ADMIN` only, `IPAddressDeny=any`, a read-only state
+  directory and a writable log directory (`tests/systemd/run.sh` runs it that way). It takes
+  no lock and never opens the database. With no listener bound the kernel skips the log
+  rules, so the table filters the same with the daemon stopped.
+- The daemon has no shutdown handling: systemd's `SIGTERM` ends it, nothing is buffered
+  beyond the batch being written (one `write` per stream and batch).
+
+### 13.4 Rate limits are optional
+
+`logging.accept_log_rate` and `logging.drop_log_rate` default to `unlimited`: the owner of the
+host decided to see every accepted connection and every dropped packet now that the path can
+carry them. The README ("Logs") and `doctor` (`log_rate_unlimited`, information) say what a
+flood costs. When set, the accept rate is per source address and source port (as the
+oracle's), the drop rate per address family with a burst of 10. An unreadable rate is an
+error from the file and from the environment, never "no limit". The rates and the group are
+part of the proof (`logging`), so changing them replaces the table at the next reconcile.
+
+### 13.5 Upgrade from 3.0
+
+- The proof of layout 1 does not parse as a proof of layout 2: the first reconcile (or boot)
+  of the new binary replaces the table.
+- `admin remove-legacy-logging` removes `/etc/syslog-ng/conf.d/10-nft-geoblock.conf` and
+  `/etc/logrotate.d/nft-geoblock`, each only when it is a regular file whose first line is
+  this tool's contract header, and reloads the active `syslog-ng.service` or
+  `syslog-ng@*.service` only when it removed the snippet. It touches nothing else of either
+  program. Until then `doctor` reports `legacy_log_config`. The paths are fixed and are only
+  looked at with the default state directory, so a test or a second instance never sees the
+  host's files. `tests/install/run.sh` runs the upgrade next to a real syslog-ng.
+- Existing `access.jsonl` and `drop.jsonl` continue; rotated files of logrotate have the names
+  the daemon uses and age out by `keep_files`.
