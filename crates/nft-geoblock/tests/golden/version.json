@@ -1,1 +1,1 @@
-{"schema":"geoblock.v1","command":"version","ok":true,"data":{"version":"3.0.1","toolchain":"1.100.1","layout":2,"schema_versions":{"envelope":"geoblock.v1","op":"geoblock.op.v1"}}}
+{"schema":"geoblock.v1","command":"version","ok":true,"data":{"version":"4.0.0","toolchain":"1.100.1","layout":2,"schema_versions":{"envelope":"geoblock.v1","op":"geoblock.op.v1"}}}
