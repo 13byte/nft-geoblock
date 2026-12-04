@@ -17,7 +17,7 @@ geoblock-dataset.workspace = true
 geoblock-kernel.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+flate2 = "1.1"
 
 [dev-dependencies]
-flate2 = "1.1"
 proptest.workspace = true
