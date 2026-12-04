@@ -1,9 +1,12 @@
 //! Contract: every policy write (oracle `compose_policy_operation`, `delete_expired_overrides`,
 //! `replace_countries`, and migrate-core's `KR=allow` materialisation).
-//! Inputs: typed mutations, `now`, an optional expected revision, catalogs.
+//! Inputs: typed mutations, `now`, an optional expected revision, catalogs, the protected
+//! countries.
 //! Outputs: committed changes and counts.
 //! Invariants: a block of a protected country cannot be expressed (`BlockableCountry`,
-//! `PolicyMap`); each call is one `BEGIN IMMEDIATE` transaction, rolled back on any error;
+//! `PolicyMap`); each call is one `BEGIN IMMEDIATE` transaction, rolled back on any error
+//! (`apply_checked` also on a refusal of its check, which sees the rows as they would be
+//! committed);
 //! revision rules are the oracle's: `apply` bumps exactly once per successful call (even when
 //! nothing changed) and never on failure; `delete_expired_overrides` bumps only when a row was
 //! removed; `replace_countries` bumps only when the stored catalog identity changes and leaves
@@ -13,14 +16,14 @@
 use std::collections::BTreeMap;
 
 use geoblock_core::action::Action;
-use geoblock_core::country::{BlockableCountry, CountryCode, PROTECTED_COUNTRIES};
+use geoblock_core::country::{BlockableCountry, CountryCode, ProtectedCountries};
 use geoblock_core::dataset::CatalogCounts;
 use geoblock_core::error::CoreError;
 use geoblock_core::time::UtcSecond;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 
 use super::Store;
-use super::read::revision;
+use super::read::{PolicySnapshot, revision, snapshot};
 use crate::clock;
 use crate::error::StateError;
 
@@ -29,11 +32,14 @@ use crate::error::StateError;
 pub struct PolicyMap(BTreeMap<CountryCode, Action>);
 
 impl PolicyMap {
-    /// Fails with `ProtectedCountry` if any protected country maps to `Block`.
-    pub fn new(map: BTreeMap<CountryCode, Action>) -> Result<Self, CoreError> {
+    /// Fails with `ProtectedCountry` if any country of `protected` maps to `Block`.
+    pub fn new(
+        map: BTreeMap<CountryCode, Action>,
+        protected: &ProtectedCountries,
+    ) -> Result<Self, CoreError> {
         match map
             .iter()
-            .find(|(code, action)| code.is_protected() && **action == Action::Block)
+            .find(|(code, action)| protected.contains(**code) && **action == Action::Block)
         {
             Some((code, _)) => Err(CoreError::ProtectedCountry(*code)),
             None => Ok(Self(map)),
@@ -225,6 +231,36 @@ fn apply_one(
     Ok(())
 }
 
+/// The mutations in order, then exactly one revision bump, inside the caller's transaction.
+fn mutate(
+    conn: &Connection,
+    mutations: &[Mutation],
+    now: UtcSecond,
+    expected_revision: Option<u64>,
+) -> Result<MutationOutcome, StateError> {
+    let current = revision(conn)?;
+    if let Some(expected) = expected_revision
+        && expected != current
+    {
+        return Err(StateError::RevisionConflict {
+            expected,
+            actual: current,
+        });
+    }
+    let mut outcome = MutationOutcome {
+        revision_old: current,
+        revision_new: current,
+        policies: 0,
+        overrides: 0,
+        expired_overrides: 0,
+    };
+    for mutation in mutations {
+        apply_one(conn, mutation, now, &mut outcome)?;
+    }
+    outcome.revision_new = bump_revision(conn)?;
+    Ok(outcome)
+}
+
 impl Store {
     /// Oracle `compose_policy_operation`: all mutations in order in one transaction, then exactly
     /// one revision bump. `expected_revision` is a compare-and-swap on the revision read inside
@@ -235,30 +271,36 @@ impl Store {
         now: UtcSecond,
         expected_revision: Option<u64>,
     ) -> Result<MutationOutcome, StateError> {
+        self.apply_with(mutations, now, expected_revision, |_| Ok(()))
+    }
+
+    /// `apply`, committed only when `check` accepts the snapshot the mutations lead to (read
+    /// inside the transaction, with the new revision). A refusal rolls everything back: the
+    /// store, and its revision, are as before the call.
+    pub fn apply_checked<E: From<StateError>>(
+        &mut self,
+        mutations: &[Mutation],
+        now: UtcSecond,
+        expected_revision: Option<u64>,
+        check: impl FnOnce(PolicySnapshot) -> Result<(), E>,
+    ) -> Result<MutationOutcome, E> {
+        self.apply_with(mutations, now, expected_revision, |tx| check(snapshot(tx)?))
+    }
+
+    fn apply_with<E: From<StateError>>(
+        &mut self,
+        mutations: &[Mutation],
+        now: UtcSecond,
+        expected_revision: Option<u64>,
+        check: impl FnOnce(&Connection) -> Result<(), E>,
+    ) -> Result<MutationOutcome, E> {
         let tx = self
             .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let current = revision(&tx)?;
-        if let Some(expected) = expected_revision
-            && expected != current
-        {
-            return Err(StateError::RevisionConflict {
-                expected,
-                actual: current,
-            });
-        }
-        let mut outcome = MutationOutcome {
-            revision_old: current,
-            revision_new: current,
-            policies: 0,
-            overrides: 0,
-            expired_overrides: 0,
-        };
-        for mutation in mutations {
-            apply_one(&tx, mutation, now, &mut outcome)?;
-        }
-        outcome.revision_new = bump_revision(&tx)?;
-        tx.commit()?;
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(StateError::from)?;
+        let outcome = mutate(&tx, mutations, now, expected_revision)?;
+        check(&tx)?;
+        tx.commit().map_err(StateError::from)?;
         Ok(outcome)
     }
 
@@ -324,9 +366,12 @@ impl Store {
     /// Migrate-core's materialisation: every protected country that is in the catalog and has no
     /// policy row gets `allow` exactly like oracle `set_policy` (its overrides are deleted and the
     /// revision is bumped). Returns the countries written.
-    pub fn ensure_protected_policies(&mut self) -> Result<Vec<CountryCode>, StateError> {
+    pub fn ensure_protected_policies(
+        &mut self,
+        protected: &ProtectedCountries,
+    ) -> Result<Vec<CountryCode>, StateError> {
         let mut written = Vec::new();
-        for code in PROTECTED_COUNTRIES {
+        for code in protected.iter() {
             let tx = self
                 .conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)?;

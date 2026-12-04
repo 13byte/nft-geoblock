@@ -16,7 +16,7 @@ use std::path::Path;
 
 use geoblock_core::action::Action;
 use geoblock_core::canon::{canonical_json, canonical_json_unicode, python_float_repr};
-use geoblock_core::country::{CountryCode, PROTECTED_COUNTRIES};
+use geoblock_core::country::{CountryCode, ProtectedCountries};
 use geoblock_core::duration::parse_duration;
 use geoblock_core::names::{COUNTRY_NAMES, country_name};
 use geoblock_core::net::{
@@ -282,9 +282,9 @@ fn static_networks_and_settings() {
     assert_eq!(list("private6"), statics::PRIVATE_NETWORKS_V6);
     assert_eq!(list("cloudflare4"), statics::CLOUDFLARE_NETWORKS_V4);
     assert_eq!(list("cloudflare6"), statics::CLOUDFLARE_NETWORKS_V6);
-    let protected: Vec<String> = PROTECTED_COUNTRIES
+    let protected: Vec<String> = ProtectedCountries::default()
         .iter()
-        .map(ToString::to_string)
+        .map(|code| code.to_string())
         .collect();
     assert_eq!(list("protected"), protected);
     assert_eq!(

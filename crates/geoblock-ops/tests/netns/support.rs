@@ -5,7 +5,8 @@
 //! fails `-f` while a flag file exists and runs the installed hooks: a bash script before an
 //! apply, after a successful apply, or before a listing of the owned table, each with its
 //! output discarded and without being logged; `sshd` that prints fixed ports), published
-//! datasets, TCP reachability probes from the peer namespace.
+//! datasets, TCP reachability probes from the peer namespace, a private proc directory
+//! (`<dir>/proc`, absent until a test writes live SSH sessions into it).
 //! Invariants: nothing kernel-changing runs before `enabled()` proved a private namespace.
 //! Must not: write outside /tmp; run in the host namespace.
 
@@ -123,6 +124,10 @@ impl Env {
                 var.join("logs").display().to_string(),
             ),
             ("GEOBLOCK_KR_MIN_IPV4_THRESHOLD".to_owned(), "1".to_owned()),
+            (
+                "GEOBLOCK_PROC_DIR".to_owned(),
+                dir.join("proc").display().to_string(),
+            ),
             ("GEOBLOCK_NFT".to_owned(), nft.display().to_string()),
             ("GEOBLOCK_SSHD".to_owned(), sshd.display().to_string()),
         ]);

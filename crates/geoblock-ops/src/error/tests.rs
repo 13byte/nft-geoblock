@@ -1,7 +1,7 @@
 //! Contract: error codes, classes, details and messages, and the inner-code unwrapping.
 use std::path::PathBuf;
 
-use geoblock_core::country::KR;
+use geoblock_core::country::{CountryCode, KR};
 use geoblock_core::error::{Code as CoreCode, CoreError};
 use geoblock_dataset::DatasetError;
 use geoblock_kernel::KernelError;
@@ -12,6 +12,7 @@ use geoblock_state::error::Code as StateCode;
 use serde_json::json;
 
 use super::{Code, ErrorClass, OpsError};
+use crate::sshguard::LockedOutSession;
 
 #[test]
 fn classes_follow_the_contract() {
@@ -85,10 +86,78 @@ fn classes_follow_the_contract() {
             ErrorClass::Unhealthy,
         ),
         (OpsError::from(KernelError::TableAbsent), ErrorClass::Failed),
+        (
+            OpsError::from(StateError::InvalidConfig {
+                path: PathBuf::new(),
+                message: String::new(),
+            }),
+            ErrorClass::Failed,
+        ),
+        (
+            OpsError::SshLockout {
+                sessions: Vec::new(),
+            },
+            ErrorClass::Precondition,
+        ),
     ];
     for (error, class) in cases {
         assert_eq!(error.class(), class, "{}", error.code().as_str());
     }
+}
+
+#[test]
+fn a_lockout_refusal_names_the_sessions_and_both_ways_out() {
+    let session = |address: &str, country: Option<&str>| LockedOutSession {
+        address: address.to_owned(),
+        country: country.map(|code| CountryCode::from_canonical(code).unwrap()),
+        log_prefix: Some("GEOBLOCK-DROP-US: ".to_owned()),
+    };
+    let error = OpsError::SshLockout {
+        sessions: vec![session("203.0.113.5", Some("US"))],
+    };
+    assert_eq!(error.code().as_str(), "ssh_lockout");
+    assert_eq!(
+        error.to_string(),
+        "refused: new SSH connections from 203.0.113.5 (US) would be dropped, and a live SSH \
+         session of this host comes from there; nothing was changed. Allow the source first \
+         (nft-geoblock allow US), or repeat with --allow-lockout to apply anyway (the \
+         established session stays open, new connections from there are dropped)"
+    );
+    assert_eq!(
+        error.detail(),
+        json!({"sessions": [{
+            "address": "203.0.113.5",
+            "country": "US",
+            "log_prefix": "GEOBLOCK-DROP-US: ",
+        }]})
+    );
+    // Several sessions: each address once, each country's command once; an address outside
+    // every country can only be overridden.
+    let error = OpsError::SshLockout {
+        sessions: vec![
+            session("203.0.113.5", Some("US")),
+            session("2001:db8::7", Some("JP")),
+            session("203.0.113.9", Some("US")),
+        ],
+    };
+    let text = error.to_string();
+    assert!(
+        text.contains("from 203.0.113.5 (US), 2001:db8::7 (JP), 203.0.113.9 (US) would be"),
+        "{text}"
+    );
+    assert!(
+        text.contains("(nft-geoblock allow JP, nft-geoblock allow US), or repeat"),
+        "{text}"
+    );
+    let error = OpsError::SshLockout {
+        sessions: vec![session("198.18.0.1", None)],
+    };
+    let text = error.to_string();
+    assert!(text.contains("198.18.0.1 (no country)"), "{text}");
+    assert!(
+        text.contains("nothing was changed. repeat with --allow-lockout"),
+        "{text}"
+    );
 }
 
 #[test]

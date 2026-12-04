@@ -4,8 +4,10 @@
 //! Outputs: `PublishOutcome` or `DatasetError` (`dataset_incomplete`, `dataset_kr_sanity`,
 //! `dataset_kr_ceiling`, `publication_failed` with `rolled_back`, or a precondition error before
 //! anything changed).
-//! Protocol (same files and order as the oracle): preconditions (plus, new in 3.0, a ceiling on
-//! the IPv4 addresses KR covers, `GEOBLOCK_KR_MAX_IPV4_ADDRESSES`); reap abandoned `.bundle-*`
+//! Protocol (same files and order as the oracle): preconditions (every protected country has
+//! ranges in both families; each one's sanity limits, `Settings::sanity`: at least so many IPv4
+//! ranges, the oracle's check for `KR`, and, new in 3.0, at most so many IPv4 addresses);
+//! reap abandoned `.bundle-*`
 //! staging directories; capture the baseline (pointer must be a symlink or absent, journal
 //! recovery + catalog repair, prior catalog); stage in `datasets/.bundle-XXXXXXXX` (files 0600,
 //! fsynced, directory fsynced) and rename to `datasets/<sha256>` (or reuse a valid existing
@@ -23,7 +25,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use geoblock_core::canon::Sha256Hex;
-use geoblock_core::country::{CountryCode, KR, PROTECTED_COUNTRIES};
+use geoblock_core::country::CountryCode;
 use geoblock_core::dataset::CatalogCounts;
 use geoblock_core::time::UtcSecond;
 use geoblock_state::runtime::DATASET_FRESHNESS;
@@ -105,42 +107,48 @@ fn covered_addresses(ranges: &[geoblock_core::net::Range4]) -> u64 {
     total
 }
 
-/// Oracle `_validate_policy_preconditions`, the KR sanity threshold and the KR address ceiling.
+/// Oracle `_validate_policy_preconditions` and the sanity limits of every protected country
+/// (the first country, ascending, that fails a limit is reported: its range count first).
 pub fn check_preconditions(
     settings: &Settings,
     encoded: &EncodedDataset,
 ) -> Result<(), DatasetError> {
     let countries = &encoded.ranges.countries;
-    let incomplete: Vec<CountryCode> = PROTECTED_COUNTRIES
+    let incomplete: Vec<CountryCode> = settings
+        .protected
         .iter()
         .filter(|code| {
             countries
                 .get(code)
                 .is_none_or(|ranges| ranges.v4.is_empty() || ranges.v6.is_empty())
         })
-        .copied()
         .collect();
     if !incomplete.is_empty() {
         return Err(DatasetError::DatasetIncomplete(incomplete));
     }
-    let observed = countries.get(&KR).map_or(0, |ranges| {
-        u64::try_from(ranges.v4.len()).unwrap_or(u64::MAX)
-    });
-    let threshold = settings.kr_min_ipv4_threshold;
-    if u64::try_from(threshold).is_ok_and(|minimum| observed < minimum) {
-        return Err(DatasetError::KrSanityThreshold {
-            observed,
-            threshold,
-        });
-    }
-    let addresses = countries
-        .get(&KR)
-        .map_or(0, |ranges| covered_addresses(&ranges.v4));
-    if addresses > settings.kr_max_ipv4_addresses {
-        return Err(DatasetError::KrAddressCeiling {
-            observed: addresses,
-            ceiling: settings.kr_max_ipv4_addresses,
-        });
+    for country in settings.protected.iter() {
+        let limits = settings.sanity_limits(country);
+        let v4 = countries.get(&country).map_or(&[][..], |ranges| &ranges.v4);
+        let observed = u64::try_from(v4.len()).unwrap_or(u64::MAX);
+        if let Some(threshold) = limits.min_ipv4_ranges
+            && u64::try_from(threshold).is_ok_and(|minimum| observed < minimum)
+        {
+            return Err(DatasetError::KrSanityThreshold {
+                country,
+                observed,
+                threshold,
+            });
+        }
+        if let Some(ceiling) = limits.max_ipv4_addresses {
+            let observed = covered_addresses(v4);
+            if observed > ceiling {
+                return Err(DatasetError::KrAddressCeiling {
+                    country,
+                    observed,
+                    ceiling,
+                });
+            }
+        }
     }
     Ok(())
 }

@@ -1,6 +1,7 @@
 //! Contract: `update`: fetch, validate and encode a dataset without the writer lock, publish it
 //! under the lock, then reconcile (phase 1) under the same lock when `apply`.
-//! Inputs: `Ctx`, `OpLog`, `apply`, an optional URL override, `now`.
+//! Inputs: `Ctx`, `OpLog`, `apply`, `allow_lockout` (passed to the reconcile: see its SSH
+//! pre-check), an optional URL override, `now`.
 //! Outputs: `UpdateReport`; every dataset step is mirrored into the oplog and the report.
 //! Invariants: every lock acquisition waits `settings.update_lock_timeout`; the lock is taken
 //! only for journal recovery, publication and reconcile (`geoblock_dataset::update` decides when); a
@@ -52,6 +53,7 @@ pub fn update(
     ctx: &Ctx,
     oplog: &mut OpLog,
     apply: bool,
+    allow_lockout: bool,
     url_override: Option<&str>,
     now: UtcSecond,
 ) -> Result<UpdateReport, OpsError> {
@@ -81,7 +83,10 @@ pub fn update(
             duration_ms: s.duration_ms,
         })
         .collect();
-    let options = ReconcileOptions::default();
+    let options = ReconcileOptions {
+        allow_lockout,
+        ..ReconcileOptions::default()
+    };
     let held = run.lock;
     let outcome = match run.result {
         Ok(outcome) => outcome,
@@ -260,6 +265,11 @@ mod tests {
             dir.join("logs").to_string_lossy().into_owned(),
         );
         env.insert("GEOBLOCK_KR_MIN_IPV4_THRESHOLD".to_owned(), "1".to_owned());
+        // No session of the machine running the test is ever seen.
+        env.insert(
+            "GEOBLOCK_PROC_DIR".to_owned(),
+            dir.join("proc").to_string_lossy().into_owned(),
+        );
         for (key, value) in extra {
             env.insert((*key).to_owned(), (*value).to_owned());
         }
@@ -307,7 +317,7 @@ mod tests {
         let mut oplog = OpLog::start(&ctx.settings, "update");
 
         let started = Instant::now();
-        let error = update(&ctx, &mut oplog, true, Some(&url), now).unwrap_err();
+        let error = update(&ctx, &mut oplog, true, false, Some(&url), now).unwrap_err();
         let elapsed = started.elapsed();
         drop(holder);
         assert_eq!(error.code(), Code::State(StateCode::LockBusy), "{error}");
@@ -328,7 +338,7 @@ mod tests {
         let now = UtcSecond::parse_iso_z("2026-12-02T03:00:00Z").unwrap();
         let mut oplog = OpLog::start(&ctx.settings, "update");
 
-        let error = update(&ctx, &mut oplog, true, Some(&url), now).unwrap_err();
+        let error = update(&ctx, &mut oplog, true, false, Some(&url), now).unwrap_err();
         let published = geoblock_dataset::active_dataset_sha(&ctx.settings)
             .unwrap()
             .unwrap();

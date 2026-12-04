@@ -1,0 +1,882 @@
+//! Contract: the configuration file, a strict TOML front end to the `GEOBLOCK_*` variables.
+//! Inputs: the process variables (to locate the file), the file's text.
+//! Outputs: `Loaded` (where the file is, whether it exists, its settings lowered into variable
+//! names and values) and `Loaded::variables`, the map `Settings::from_map` and
+//! `geoblock_kernel::Programs::from_map` resolve from: built-in default < file < environment.
+//! Location: `GEOBLOCK_CONFIG` when set (the file must then exist); else
+//! `/etc/nft-geoblock/config.toml` when the state directory is the default one (`GEOBLOCK_VAR_DIR`
+//! unset or `/var/lib/nft-geoblock`), else `<GEOBLOCK_VAR_DIR>/config.toml`, so pointing only the
+//! state directory elsewhere (a test, a harness, a second instance) never reads the host's
+//! `/etc`. Without `GEOBLOCK_CONFIG` an absent file means "every default".
+//! Invariants: parsing is strict: an unknown table or key, a value of the wrong type, an
+//! invalid, repeated or missing country code, a sanity entry of a country the file does not
+//! protect, a negative or NaN duration, an unusable rate and a relative path are errors that
+//! name the key; nothing falls back silently (the environment's lenient fallbacks apply to the
+//! environment only). The file is honoured only when it is a regular file owned by root or by
+//! the effective user and not writable by group or others (it decides which sources are
+//! always accepted and which programs a privileged run executes). `KEYS` lists every fixed
+//! key with its variable, in documentation order; the per-country sanity keys are
+//! `sanity_keys`.
+//! Must not: read the environment itself, resolve settings (that is `Settings::from_map`),
+//! write anything.
+
+use std::collections::BTreeMap;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+
+use geoblock_core::country::{CountryCode, ProtectedCountries};
+use geoblock_core::rate::AcceptLogRate;
+use serde::Serialize;
+use toml::{Table, Value};
+
+use crate::error::StateError;
+use crate::settings::{
+    DEFAULT_VAR_DIR, PROTECTED_COUNTRIES_VAR, max_ipv4_addresses_var, min_ipv4_threshold_var,
+};
+
+/// The variable naming the configuration file.
+pub const CONFIG_VAR: &str = "GEOBLOCK_CONFIG";
+/// The configuration file of the default state directory.
+pub const DEFAULT_CONFIG_PATH: &str = "/etc/nft-geoblock/config.toml";
+/// Name of the configuration file inside a state directory that is not the default one.
+pub const CONFIG_FILE_NAME: &str = "config.toml";
+/// The key of the protected-country list.
+pub const PROTECTED_COUNTRIES_KEY: &str = "protected_countries";
+/// Largest configuration file that is read.
+const MAX_CONFIG_BYTES: u64 = 1 << 20;
+
+/// What a key's value must be.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Kind {
+    /// `N/sec|min|hour|day`.
+    Rate,
+    /// A number of seconds, zero or more.
+    Seconds,
+    /// A number of seconds, zero or more, or `inf` (wait forever).
+    Timeout,
+    /// An absolute path.
+    Path,
+}
+
+/// One fixed key of the file: `<table>.<name>` sets `var`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Key {
+    pub table: &'static str,
+    pub name: &'static str,
+    pub var: &'static str,
+    kind: Kind,
+}
+
+impl Key {
+    /// The dotted key (`paths.var_dir`).
+    #[must_use]
+    pub fn dotted(&self) -> String {
+        format!("{}.{}", self.table, self.name)
+    }
+}
+
+const fn key(table: &'static str, name: &'static str, var: &'static str, kind: Kind) -> Key {
+    Key {
+        table,
+        name,
+        var,
+        kind,
+    }
+}
+
+/// Every fixed key below a table, in documentation order (`protected_countries` and the
+/// `dataset.sanity.<CC>` entries are the keys that are not here).
+pub const KEYS: [Key; 22] = [
+    key(
+        "logging",
+        "accept_log_rate",
+        "GEOBLOCK_ACCEPT_LOG_RATE",
+        Kind::Rate,
+    ),
+    key(
+        "reconcile",
+        "deep_interval",
+        "GEOBLOCK_RECONCILE_DEEP_INTERVAL",
+        Kind::Seconds,
+    ),
+    key(
+        "reconcile",
+        "lock_timeout",
+        "GEOBLOCK_RECONCILE_LOCK_TIMEOUT",
+        Kind::Timeout,
+    ),
+    key(
+        "update",
+        "lock_timeout",
+        "GEOBLOCK_UPDATE_LOCK_TIMEOUT",
+        Kind::Timeout,
+    ),
+    key("paths", "var_dir", "GEOBLOCK_VAR_DIR", Kind::Path),
+    key("paths", "log_dir", "GEOBLOCK_LOG_DIR", Kind::Path),
+    key("paths", "db_path", "GEOBLOCK_DB_PATH", Kind::Path),
+    key("paths", "datasets_dir", "GEOBLOCK_DATASETS_DIR", Kind::Path),
+    key(
+        "paths",
+        "dataset_current",
+        "GEOBLOCK_DATASET_CURRENT",
+        Kind::Path,
+    ),
+    key("paths", "dataset_file", "GEOBLOCK_DATASET_FILE", Kind::Path),
+    key(
+        "paths",
+        "dataset_meta_file",
+        "GEOBLOCK_DATASET_META_FILE",
+        Kind::Path,
+    ),
+    key(
+        "paths",
+        "candidates_dir",
+        "GEOBLOCK_CANDIDATES_DIR",
+        Kind::Path,
+    ),
+    key(
+        "paths",
+        "publication_journal",
+        "GEOBLOCK_PUBLICATION_JOURNAL",
+        Kind::Path,
+    ),
+    key(
+        "paths",
+        "install_transaction",
+        "GEOBLOCK_INSTALL_TRANSACTION",
+        Kind::Path,
+    ),
+    key("paths", "lock_dir", "GEOBLOCK_LOCK_DIR", Kind::Path),
+    key("paths", "ops_log_file", "GEOBLOCK_OPS_LOG_FILE", Kind::Path),
+    key(
+        "paths",
+        "update_log_file",
+        "GEOBLOCK_UPDATE_LOG_FILE",
+        Kind::Path,
+    ),
+    key(
+        "paths",
+        "syslog_ng_config",
+        "GEOBLOCK_SYSLOG_NG_CONFIG",
+        Kind::Path,
+    ),
+    key("paths", "proc_dir", "GEOBLOCK_PROC_DIR", Kind::Path),
+    key("programs", "nft", "GEOBLOCK_NFT", Kind::Path),
+    key("programs", "sshd", "GEOBLOCK_SSHD", Kind::Path),
+    key("programs", "systemctl", "GEOBLOCK_SYSTEMCTL", Kind::Path),
+];
+
+/// The two sanity keys of `code` with their variables: `dataset.sanity.<CC>.min_ipv4_ranges`
+/// and `dataset.sanity.<CC>.max_ipv4_addresses`.
+#[must_use]
+pub fn sanity_keys(code: CountryCode) -> [(String, String); 2] {
+    [
+        (
+            format!("dataset.sanity.{code}.min_ipv4_ranges"),
+            min_ipv4_threshold_var(code),
+        ),
+        (
+            format!("dataset.sanity.{code}.max_ipv4_addresses"),
+            max_ipv4_addresses_var(code),
+        ),
+    ]
+}
+
+/// Where a setting's value comes from.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Source {
+    Default,
+    File,
+    Env,
+}
+
+/// A validated configuration file, as the variables it sets.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ConfigFile {
+    variables: BTreeMap<String, String>,
+}
+
+fn type_name(value: &Value) -> &'static str {
+    match value {
+        Value::String(_) => "a string",
+        Value::Integer(_) => "an integer",
+        Value::Float(_) => "a float",
+        Value::Boolean(_) => "a boolean",
+        Value::Datetime(_) => "a date",
+        Value::Array(_) => "an array",
+        Value::Table(_) => "a table",
+    }
+}
+
+fn wrong(key: &str, expected: &str, value: &Value) -> String {
+    format!("{key}: expected {expected}, found {}", type_name(value))
+}
+
+fn table<'a>(key: &str, value: &'a Value) -> Result<&'a Table, String> {
+    value.as_table().ok_or_else(|| wrong(key, "a table", value))
+}
+
+fn country(key: &str, text: &str) -> Result<CountryCode, String> {
+    CountryCode::from_canonical(text).map_err(|_| {
+        format!("{key}: {text:?} is not a country code (two upper-case letters, such as \"KR\")")
+    })
+}
+
+/// The `protected_countries` array: at least one code, none twice.
+fn protected(value: &Value) -> Result<Vec<CountryCode>, String> {
+    let key = PROTECTED_COUNTRIES_KEY;
+    let items = value
+        .as_array()
+        .ok_or_else(|| wrong(key, "an array of country codes", value))?;
+    let mut codes = Vec::with_capacity(items.len());
+    for (index, item) in items.iter().enumerate() {
+        let at = format!("{key}[{index}]");
+        let text = item
+            .as_str()
+            .ok_or_else(|| wrong(&at, "a country code", item))?;
+        let code = country(&at, text)?;
+        if codes.contains(&code) {
+            return Err(format!("{at}: {code} is listed twice"));
+        }
+        codes.push(code);
+    }
+    if codes.is_empty() {
+        return Err(format!(
+            "{key}: at least one country is needed (the protected countries keep the \
+             management path open in every table)"
+        ));
+    }
+    Ok(codes)
+}
+
+/// A number of seconds as variable text; `infinite` tells whether `inf` is a value.
+fn seconds(key: &str, value: &Value, infinite: bool) -> Result<String, String> {
+    let expected = if infinite {
+        "a number of seconds (0 or more, or inf)"
+    } else {
+        "a number of seconds (0 or more)"
+    };
+    match value {
+        Value::Integer(n) if *n >= 0 => Ok(n.to_string()),
+        Value::Float(f) if f.is_finite() && *f >= 0.0 => Ok(f.to_string()),
+        Value::Float(f) if infinite && f.is_infinite() && *f > 0.0 => Ok("inf".to_owned()),
+        Value::Integer(_) | Value::Float(_) => Err(format!("{key}: expected {expected}")),
+        other => Err(wrong(key, expected, other)),
+    }
+}
+
+/// The value of a fixed key as variable text.
+fn fixed(spec: &Key, value: &Value) -> Result<String, String> {
+    let key = spec.dotted();
+    match spec.kind {
+        Kind::Seconds => seconds(&key, value, false),
+        Kind::Timeout => seconds(&key, value, true),
+        Kind::Rate => {
+            let text = value
+                .as_str()
+                .ok_or_else(|| wrong(&key, "a rate such as \"1/min\"", value))?;
+            AcceptLogRate::parse(text)
+                .map(|rate| rate.as_python())
+                .map_err(|_| {
+                    format!("{key}: {text:?} is not a rate (N/sec, N/min, N/hour or N/day)")
+                })
+        }
+        Kind::Path => {
+            let text = value.as_str().ok_or_else(|| wrong(&key, "a path", value))?;
+            if Path::new(text).is_absolute() {
+                Ok(text.to_owned())
+            } else {
+                Err(format!("{key}: {text:?} is not an absolute path"))
+            }
+        }
+    }
+}
+
+/// One `dataset.sanity.<CC>` table.
+fn sanity_entry(
+    code: CountryCode,
+    value: &Value,
+    out: &mut BTreeMap<String, String>,
+) -> Result<(), String> {
+    let [(min_key, min_var), (max_key, max_var)] = sanity_keys(code);
+    let entry = table(&format!("dataset.sanity.{code}"), value)?;
+    for (name, value) in entry {
+        match (name.as_str(), value) {
+            ("min_ipv4_ranges", Value::Integer(n)) => {
+                out.insert(min_var.clone(), n.to_string());
+            }
+            ("min_ipv4_ranges", other) => return Err(wrong(&min_key, "an integer", other)),
+            ("max_ipv4_addresses", Value::Integer(n)) if *n >= 0 => {
+                out.insert(max_var.clone(), n.to_string());
+            }
+            ("max_ipv4_addresses", other) => {
+                return Err(wrong(&max_key, "an integer, 0 or more", other));
+            }
+            (other, _) => return Err(format!("unknown key dataset.sanity.{code}.{other}")),
+        }
+    }
+    Ok(())
+}
+
+/// The `dataset` table: only `sanity`, one table per protected country.
+fn dataset(
+    value: &Value,
+    protected: &ProtectedCountries,
+    out: &mut BTreeMap<String, String>,
+) -> Result<(), String> {
+    for (name, value) in table("dataset", value)? {
+        if name != "sanity" {
+            return Err(format!("unknown key dataset.{name}"));
+        }
+        for (text, entry) in table("dataset.sanity", value)? {
+            let code = country(&format!("dataset.sanity.{text}"), text)?;
+            if !protected.contains(code) {
+                return Err(format!(
+                    "dataset.sanity.{code}: {code} is not in {PROTECTED_COUNTRIES_KEY} (sanity \
+                     limits exist for protected countries only)"
+                ));
+            }
+            sanity_entry(code, entry, out)?;
+        }
+    }
+    Ok(())
+}
+
+impl ConfigFile {
+    /// Parse and validate the text of a configuration file (see the module contract). The
+    /// error is one line naming the key, or the TOML parser's message with its position.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let document: Table = text.parse().map_err(|error: toml::de::Error| {
+            // The parser's message carries the line and a source excerpt; keep it on one line.
+            let message = error.message().to_owned();
+            match error.span() {
+                Some(span) => {
+                    let line = text[..span.start.min(text.len())].matches('\n').count() + 1;
+                    format!("line {line}: {message}")
+                }
+                None => message,
+            }
+        })?;
+        let mut variables = BTreeMap::new();
+        let codes = document
+            .get(PROTECTED_COUNTRIES_KEY)
+            .map(protected)
+            .transpose()?;
+        let protected_set = match &codes {
+            Some(codes) => {
+                let list: Vec<&str> = codes.iter().map(CountryCode::as_str).collect();
+                variables.insert(PROTECTED_COUNTRIES_VAR.to_owned(), list.join(","));
+                ProtectedCountries::new(codes.iter().copied()).unwrap_or_default()
+            }
+            None => ProtectedCountries::default(),
+        };
+        for (name, value) in &document {
+            match name.as_str() {
+                PROTECTED_COUNTRIES_KEY => {}
+                "dataset" => dataset(value, &protected_set, &mut variables)?,
+                section if KEYS.iter().any(|spec| spec.table == section) => {
+                    for (name, value) in table(section, value)? {
+                        let spec = KEYS
+                            .iter()
+                            .find(|spec| spec.table == section && spec.name == name)
+                            .ok_or_else(|| format!("unknown key {section}.{name}"))?;
+                        variables.insert(spec.var.to_owned(), fixed(spec, value)?);
+                    }
+                }
+                other => return Err(format!("unknown key {other}")),
+            }
+        }
+        Ok(Self { variables })
+    }
+
+    /// The variables the file sets (names as in the environment).
+    #[must_use]
+    pub fn variables(&self) -> &BTreeMap<String, String> {
+        &self.variables
+    }
+}
+
+/// The configuration file of one invocation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Loaded {
+    /// Where the file is looked for.
+    pub path: PathBuf,
+    /// The path was named by `GEOBLOCK_CONFIG`.
+    pub explicit: bool,
+    /// The file exists (and was valid).
+    pub present: bool,
+    pub file: ConfigFile,
+}
+
+impl Loaded {
+    /// The variables settings are resolved from: the file's, overridden by `env`'s.
+    #[must_use]
+    pub fn variables(&self, env: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+        let mut merged = self.file.variables.clone();
+        merged.extend(
+            env.iter()
+                .map(|(name, value)| (name.clone(), value.clone())),
+        );
+        merged
+    }
+
+    /// Where the value of `var` comes from.
+    #[must_use]
+    pub fn source(&self, env: &BTreeMap<String, String>, var: &str) -> Source {
+        if env.contains_key(var) {
+            Source::Env
+        } else if self.file.variables.contains_key(var) {
+            Source::File
+        } else {
+            Source::Default
+        }
+    }
+}
+
+/// The path the configuration file is looked for at, and whether `GEOBLOCK_CONFIG` named it.
+#[must_use]
+pub fn locate(env: &BTreeMap<String, String>) -> (PathBuf, bool) {
+    if let Some(path) = env.get(CONFIG_VAR).filter(|path| !path.is_empty()) {
+        return (PathBuf::from(path), true);
+    }
+    let path = match env.get("GEOBLOCK_VAR_DIR").map(PathBuf::from) {
+        Some(var_dir) if var_dir != Path::new(DEFAULT_VAR_DIR) => var_dir.join(CONFIG_FILE_NAME),
+        _ => PathBuf::from(DEFAULT_CONFIG_PATH),
+    };
+    (path, false)
+}
+
+/// Why the file may not be trusted, from its metadata (pure); `None` when it may.
+fn refusal(is_file: bool, owner: u32, mode: u32, euid: u32) -> Option<String> {
+    if !is_file {
+        return Some("it is not a regular file".to_owned());
+    }
+    if owner != 0 && owner != euid {
+        return Some(format!(
+            "it is owned by uid {owner}, neither root nor the effective user"
+        ));
+    }
+    if mode & 0o022 != 0 {
+        return Some(format!(
+            "it is writable by group or others (mode {:o})",
+            mode & 0o7777
+        ));
+    }
+    None
+}
+
+/// Locate, check and parse the configuration file (see the module contract).
+///
+/// # Errors
+/// `InvalidConfig` with the file's path: a file named by `GEOBLOCK_CONFIG` that does not
+/// exist, a file that cannot be read or trusted, and every parse or validation error.
+pub fn load(env: &BTreeMap<String, String>) -> Result<Loaded, StateError> {
+    let (path, explicit) = locate(env);
+    let invalid = |message: String| StateError::InvalidConfig {
+        path: path.clone(),
+        message,
+    };
+    let meta = match std::fs::metadata(&path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && !explicit => {
+            return Ok(Loaded {
+                path,
+                explicit,
+                present: false,
+                file: ConfigFile::default(),
+            });
+        }
+        Err(error) => return Err(invalid(error.to_string())),
+    };
+    let euid = rustix::process::geteuid().as_raw();
+    if let Some(reason) = refusal(meta.is_file(), meta.uid(), meta.mode(), euid) {
+        return Err(invalid(reason));
+    }
+    if meta.len() > MAX_CONFIG_BYTES {
+        return Err(invalid(format!(
+            "it is larger than {MAX_CONFIG_BYTES} bytes"
+        )));
+    }
+    let text = std::fs::read_to_string(&path).map_err(|error| invalid(error.to_string()))?;
+    let file = ConfigFile::parse(&text).map_err(invalid)?;
+    Ok(Loaded {
+        path,
+        explicit,
+        present: true,
+        file,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+
+    use super::{ConfigFile, KEYS, Source, load, locate, refusal};
+    use crate::error::Code;
+    use crate::settings::Settings;
+    use crate::testutil::TempDir;
+
+    /// Write a configuration file with the mode an administrator gives it, whatever the
+    /// umask of the test run.
+    fn write_config(path: &std::path::Path, text: &str) {
+        std::fs::write(path, text).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+
+    fn map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect()
+    }
+
+    const FULL: &str = r#"
+# Every key the file knows.
+protected_countries = ["US", "KR"]
+
+[dataset.sanity.KR]
+min_ipv4_ranges = 500
+
+[dataset.sanity.US]
+min_ipv4_ranges = 20000
+max_ipv4_addresses = 2000000000
+
+[logging]
+accept_log_rate = "2/hours"
+
+[reconcile]
+deep_interval = 3600
+lock_timeout = 12.5
+
+[update]
+lock_timeout = inf
+
+[paths]
+var_dir = "/srv/geoblock"
+log_dir = "/srv/geoblock-logs"
+db_path = "/srv/db/rules.db"
+datasets_dir = "/srv/data"
+dataset_current = "/srv/current"
+dataset_file = "/srv/ranges.json"
+dataset_meta_file = "/srv/meta.json"
+candidates_dir = "/srv/candidates"
+publication_journal = "/srv/journal.json"
+install_transaction = "/srv/install-transaction"
+lock_dir = "/srv/locks"
+ops_log_file = "/srv/ops.jsonl"
+update_log_file = "/srv/update.jsonl"
+syslog_ng_config = "/srv/syslog-ng.conf"
+proc_dir = "/srv/proc"
+
+[programs]
+nft = "/opt/sbin/nft"
+sshd = "/opt/sbin/sshd"
+systemctl = "/opt/bin/systemctl"
+"#;
+
+    #[test]
+    fn every_key_lowers_into_its_variable() {
+        let file = ConfigFile::parse(FULL).unwrap();
+        let vars = file.variables();
+        // 22 fixed keys, the protected list and three sanity limits.
+        assert_eq!(vars.len(), KEYS.len() + 1 + 3);
+        for spec in KEYS {
+            assert!(vars.contains_key(spec.var), "{}", spec.dotted());
+        }
+        assert_eq!(vars["GEOBLOCK_PROTECTED_COUNTRIES"], "US,KR");
+        assert_eq!(vars["GEOBLOCK_KR_MIN_IPV4_THRESHOLD"], "500");
+        assert_eq!(vars["GEOBLOCK_US_MIN_IPV4_THRESHOLD"], "20000");
+        assert_eq!(vars["GEOBLOCK_US_MAX_IPV4_ADDRESSES"], "2000000000");
+        assert_eq!(vars["GEOBLOCK_ACCEPT_LOG_RATE"], "2/hour");
+        assert_eq!(vars["GEOBLOCK_RECONCILE_DEEP_INTERVAL"], "3600");
+        assert_eq!(vars["GEOBLOCK_RECONCILE_LOCK_TIMEOUT"], "12.5");
+        assert_eq!(vars["GEOBLOCK_UPDATE_LOCK_TIMEOUT"], "inf");
+        assert_eq!(vars["GEOBLOCK_NFT"], "/opt/sbin/nft");
+
+        // What the file says is what the settings hold.
+        let settings = Settings::from_map(vars).unwrap();
+        let codes: Vec<String> = settings.protected.iter().map(|c| c.to_string()).collect();
+        assert_eq!(codes, ["KR", "US"]);
+        assert_eq!(settings.var_dir, PathBuf::from("/srv/geoblock"));
+        assert_eq!(settings.log_dir, PathBuf::from("/srv/geoblock-logs"));
+        assert_eq!(settings.db_path, PathBuf::from("/srv/db/rules.db"));
+        assert_eq!(settings.lock_file.parent(), Some("/srv/locks".as_ref()));
+        assert_eq!(settings.proc_dir, PathBuf::from("/srv/proc"));
+        assert_eq!(settings.accept_log_rate.as_nft(), "2/hour");
+        assert!((settings.reconcile_deep_interval - 3600.0).abs() < 1e-9);
+        assert_eq!(
+            settings.reconcile_lock_timeout,
+            Some(std::time::Duration::from_millis(12_500))
+        );
+        assert_eq!(settings.update_lock_timeout, None);
+    }
+
+    #[test]
+    fn every_fixed_key_is_one_the_settings_or_the_programs_read() {
+        let defaults = Settings::from_map(&BTreeMap::new()).unwrap();
+        for spec in KEYS.iter().filter(|spec| spec.table != "programs") {
+            let value = match spec.table {
+                "paths" => "/elsewhere",
+                "logging" => "7/day",
+                _ => "4242",
+            };
+            let changed = Settings::from_map(&map(&[(spec.var, value)])).unwrap();
+            assert_ne!(changed, defaults, "{} is not read", spec.var);
+        }
+    }
+
+    /// The file shipped as `config/config.toml`: as it is it sets nothing, and with every
+    /// commented setting switched on it says exactly what the built-in defaults are.
+    #[test]
+    fn the_shipped_file_documents_the_built_in_defaults() {
+        let shipped = include_str!("../../../config/config.toml");
+        assert!(ConfigFile::parse(shipped).unwrap().variables().is_empty());
+        let enabled: String = shipped
+            .lines()
+            .map(|line| {
+                let setting = line.strip_prefix("# ").filter(|rest| {
+                    rest.starts_with('[')
+                        || rest.split_once(" = ").is_some_and(|(key, _)| {
+                            key.bytes()
+                                .all(|b| b.is_ascii_lowercase() || b == b'_' || b.is_ascii_digit())
+                        })
+                });
+                format!("{}\n", setting.unwrap_or(line))
+            })
+            .collect();
+        let file = ConfigFile::parse(&enabled).unwrap();
+        // The protected list, KR's two limits, the rate, three durations, three paths and
+        // the three programs.
+        assert_eq!(file.variables().len(), 13, "{:?}", file.variables());
+        let defaults = Settings::from_map(&BTreeMap::new()).unwrap();
+        assert_eq!(Settings::from_map(file.variables()).unwrap(), defaults);
+        for (var, default) in [
+            ("GEOBLOCK_NFT", "/usr/sbin/nft"),
+            ("GEOBLOCK_SSHD", "/usr/sbin/sshd"),
+            ("GEOBLOCK_SYSTEMCTL", "/usr/bin/systemctl"),
+        ] {
+            assert_eq!(file.variables()[var], default);
+        }
+    }
+
+    #[test]
+    fn an_empty_file_sets_nothing() {
+        for text in ["", "# only a comment\n", "[paths]\n", "[dataset.sanity]\n"] {
+            let file = ConfigFile::parse(text).unwrap();
+            assert!(file.variables().is_empty(), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn mistakes_are_errors_that_name_the_key() {
+        for (text, needle) in [
+            ("protected = [\"KR\"]", "unknown key protected"),
+            ("[paths]\nvar = \"/x\"", "unknown key paths.var"),
+            ("[log]\naccept_log_rate = \"1/min\"", "unknown key log"),
+            ("[dataset]\nthreshold = 1", "unknown key dataset.threshold"),
+            (
+                "[dataset.sanity.KR]\nmin = 1",
+                "unknown key dataset.sanity.KR.min",
+            ),
+            (
+                "protected_countries = [\"kr\"]",
+                "protected_countries[0]: \"kr\" is not a country code",
+            ),
+            (
+                "protected_countries = [\"KR\", \"KOR\"]",
+                "protected_countries[1]: \"KOR\" is not a country code",
+            ),
+            (
+                "protected_countries = [\"KR\", \"US\", \"KR\"]",
+                "protected_countries[2]: KR is listed twice",
+            ),
+            ("protected_countries = []", "at least one country is needed"),
+            (
+                "protected_countries = \"KR\"",
+                "protected_countries: expected an array of country codes, found a string",
+            ),
+            (
+                "protected_countries = [1]",
+                "protected_countries[0]: expected a country code, found an integer",
+            ),
+            (
+                "protected_countries = [\"US\"]\n[dataset.sanity.KR]\nmin_ipv4_ranges = 1",
+                "dataset.sanity.KR: KR is not in protected_countries",
+            ),
+            (
+                "[dataset.sanity.US]\nmin_ipv4_ranges = 1",
+                "dataset.sanity.US: US is not in protected_countries",
+            ),
+            (
+                "[dataset.sanity.kr]\nmin_ipv4_ranges = 1",
+                "dataset.sanity.kr: \"kr\" is not a country code",
+            ),
+            (
+                "[dataset.sanity.KR]\nmin_ipv4_ranges = \"1000\"",
+                "dataset.sanity.KR.min_ipv4_ranges: expected an integer, found a string",
+            ),
+            (
+                "[dataset.sanity.KR]\nmax_ipv4_addresses = -1",
+                "dataset.sanity.KR.max_ipv4_addresses: expected an integer, 0 or more",
+            ),
+            (
+                "[logging]\naccept_log_rate = \"fast\"",
+                "logging.accept_log_rate: \"fast\" is not a rate",
+            ),
+            (
+                "[logging]\naccept_log_rate = 1",
+                "logging.accept_log_rate: expected a rate",
+            ),
+            (
+                "[reconcile]\ndeep_interval = -1",
+                "reconcile.deep_interval: expected a number of seconds (0 or more)",
+            ),
+            (
+                "[reconcile]\ndeep_interval = inf",
+                "reconcile.deep_interval: expected a number of seconds (0 or more)",
+            ),
+            (
+                "[reconcile]\nlock_timeout = nan",
+                "reconcile.lock_timeout: expected a number of seconds (0 or more, or inf)",
+            ),
+            (
+                "[update]\nlock_timeout = \"30\"",
+                "update.lock_timeout: expected a number of seconds (0 or more, or inf), found a \
+                 string",
+            ),
+            (
+                "[paths]\nvar_dir = \"state\"",
+                "paths.var_dir: \"state\" is not an absolute path",
+            ),
+            ("[paths]\nvar_dir = 3", "paths.var_dir: expected a path"),
+            ("paths = \"/x\"", "paths: expected a table, found a string"),
+            ("[programs]\nnft = \"nft\"", "programs.nft: \"nft\" is not"),
+            ("protected_countries = [\"KR\"", "line 1: "),
+            ("[paths]\nvar_dir = /x", "line 2: "),
+            ("[paths]\nvar_dir = \"/a\"\nvar_dir = \"/b\"", "line 3: "),
+        ] {
+            let error = ConfigFile::parse(text).unwrap_err();
+            assert!(error.contains(needle), "{text:?}: {error}");
+            assert!(!error.contains('\n'), "{text:?}: {error}");
+        }
+    }
+
+    #[test]
+    fn the_file_is_found_beside_the_state_it_configures() {
+        let path = |env: &[(&str, &str)]| locate(&map(env));
+        let etc = PathBuf::from("/etc/nft-geoblock/config.toml");
+        assert_eq!(path(&[]), (etc.clone(), false));
+        for var in ["/var/lib/nft-geoblock", "/var/lib/nft-geoblock/"] {
+            assert_eq!(path(&[("GEOBLOCK_VAR_DIR", var)]), (etc.clone(), false));
+        }
+        // Another state directory never reads the host's /etc.
+        assert_eq!(
+            path(&[("GEOBLOCK_VAR_DIR", "/tmp/v")]),
+            (PathBuf::from("/tmp/v/config.toml"), false)
+        );
+        assert_eq!(
+            path(&[
+                ("GEOBLOCK_VAR_DIR", "/tmp/v"),
+                ("GEOBLOCK_CONFIG", "/c.toml")
+            ]),
+            (PathBuf::from("/c.toml"), true)
+        );
+        assert_eq!(path(&[("GEOBLOCK_CONFIG", "")]), (etc, false));
+    }
+
+    #[test]
+    fn default_then_file_then_environment() {
+        let dir = TempDir::new("config-precedence");
+        let var = dir.path().join("var");
+        std::fs::create_dir_all(&var).unwrap();
+        let var_text = var.display().to_string();
+        let env = map(&[("GEOBLOCK_VAR_DIR", &var_text)]);
+
+        // No file: every default.
+        let loaded = load(&env).unwrap();
+        assert!(!loaded.present && !loaded.explicit);
+        assert_eq!(loaded.path, var.join("config.toml"));
+        assert_eq!(loaded.variables(&env), env);
+        assert_eq!(loaded.source(&env, "GEOBLOCK_VAR_DIR"), Source::Env);
+        assert_eq!(
+            loaded.source(&env, "GEOBLOCK_PROTECTED_COUNTRIES"),
+            Source::Default
+        );
+
+        write_config(
+            &var.join("config.toml"),
+            "protected_countries = [\"US\"]\n[reconcile]\ndeep_interval = 60\n\
+             [paths]\nvar_dir = \"/ignored/by/the/environment\"\n",
+        );
+        let loaded = load(&env).unwrap();
+        assert!(loaded.present);
+        let settings = Settings::from_map(&loaded.variables(&env)).unwrap();
+        assert_eq!(settings.protected.iter().next().unwrap().as_str(), "US");
+        assert!((settings.reconcile_deep_interval - 60.0).abs() < 1e-9);
+        assert_eq!(settings.var_dir, var, "the environment wins over the file");
+        assert_eq!(
+            loaded.source(&env, "GEOBLOCK_PROTECTED_COUNTRIES"),
+            Source::File
+        );
+        assert_eq!(loaded.source(&env, "GEOBLOCK_VAR_DIR"), Source::Env);
+        assert_eq!(loaded.source(&env, "GEOBLOCK_LOG_DIR"), Source::Default);
+
+        let mut env = env;
+        env.insert("GEOBLOCK_PROTECTED_COUNTRIES".to_owned(), "JP".to_owned());
+        env.insert(
+            "GEOBLOCK_RECONCILE_DEEP_INTERVAL".to_owned(),
+            "5".to_owned(),
+        );
+        let settings = Settings::from_map(&loaded.variables(&env)).unwrap();
+        assert_eq!(settings.protected.iter().next().unwrap().as_str(), "JP");
+        assert!((settings.reconcile_deep_interval - 5.0).abs() < 1e-9);
+        assert_eq!(
+            loaded.source(&env, "GEOBLOCK_PROTECTED_COUNTRIES"),
+            Source::Env
+        );
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_used_is_an_error_with_its_path() {
+        let dir = TempDir::new("config-refused");
+        let var = dir.path().join("var");
+        std::fs::create_dir_all(&var).unwrap();
+        let file = var.join("config.toml");
+        let env = map(&[("GEOBLOCK_VAR_DIR", &var.display().to_string())]);
+        let failure = |env: &BTreeMap<String, String>| {
+            let error = load(env).unwrap_err();
+            assert_eq!(error.code(), Code::InvalidConfig);
+            error.to_string()
+        };
+
+        write_config(&file, "protected_countries = [\"XYZ\"]\n");
+        let text = failure(&env);
+        assert!(text.contains(&file.display().to_string()), "{text}");
+        assert!(text.contains("\"XYZ\" is not a country code"), "{text}");
+
+        std::fs::write(&file, "").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o666)).unwrap();
+        assert!(failure(&env).contains("writable by group or others (mode 666)"));
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).unwrap();
+        assert!(load(&env).unwrap().present);
+
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert!(failure(&env).contains("not a regular file"));
+
+        // A file named explicitly must exist.
+        let missing = dir.path().join("absent.toml");
+        let env = map(&[("GEOBLOCK_CONFIG", &missing.display().to_string())]);
+        assert!(failure(&env).contains(&missing.display().to_string()));
+
+        assert_eq!(
+            refusal(true, 1234, 0o600, 1000),
+            Some("it is owned by uid 1234, neither root nor the effective user".to_owned())
+        );
+        assert_eq!(refusal(true, 0, 0o644, 1000), None);
+        assert_eq!(refusal(true, 1000, 0o600, 1000), None);
+    }
+}

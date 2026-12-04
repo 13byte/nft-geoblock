@@ -4,7 +4,7 @@
 //! Inputs: the dataset ranges, the policy shape, one packet. Outputs: `Decision` (verdict,
 //! the log prefix token a log rule would emit ignoring rate limits, the matching rule class).
 //! Invariants (oracle order, per family of the source address):
-//! 1. each protected country (oracle order): accept-log, then accept;
+//! 1. each protected country of the shape (ascending): accept-log, then accept;
 //! 2. `ct state related,established` accept; 3. `-i lo` accept;
 //! 4. static networks (private then Cloudflare): accept-log `STATIC`, then accept;
 //! 5. every country with a set, ascending code, skipping protected ones: under a drop default
@@ -19,7 +19,7 @@
 use serde::Serialize;
 
 use crate::action::Verdict;
-use crate::country::{CountryCode, PROTECTED_COUNTRIES};
+use crate::country::CountryCode;
 use crate::dataset::{CountryRanges, DatasetRanges};
 use crate::net::Addr;
 use crate::policy::shape::PolicyShape;
@@ -114,7 +114,7 @@ fn static_contains(src: Addr) -> bool {
 #[must_use]
 pub fn decide(dataset: &DatasetRanges, shape: &PolicyShape, packet: &Packet) -> Decision {
     let src = packet.src;
-    for code in PROTECTED_COUNTRIES {
+    for code in shape.protected.iter() {
         let hit = dataset
             .countries
             .get(&code)
@@ -142,7 +142,7 @@ pub fn decide(dataset: &DatasetRanges, shape: &PolicyShape, packet: &Packet) -> 
         Verdict::Accept => Verdict::Drop,
     };
     for (&code, ranges) in &dataset.countries {
-        let has_set = !code.is_protected()
+        let has_set = !shape.protected.contains(code)
             && match shape.default {
                 Verdict::Drop => true,
                 Verdict::Accept => shape.exceptions.contains(&code),

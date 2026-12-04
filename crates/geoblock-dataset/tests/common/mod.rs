@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use geoblock_core::country::KR;
 use geoblock_dataset::RawCountry;
 use geoblock_state::{Settings, Store, WriterLock};
 
@@ -42,7 +43,7 @@ impl Fixture {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("state dir");
         let mut settings = Settings::for_var_dir(&dir).expect("settings");
-        settings.kr_min_ipv4_threshold = 1;
+        settings.sanity.entry(KR).or_default().min_ipv4_ranges = Some(1);
         Store::create_or_migrate(&settings.db_path, false).expect("create db");
         let store = Store::open(&settings).expect("open db");
         drop(WriterLock::acquire(&settings, Some(Duration::ZERO)).expect("lock"));

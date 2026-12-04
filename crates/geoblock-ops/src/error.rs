@@ -23,6 +23,8 @@ use geoblock_state::error::Code as StateCode;
 use serde::{Serialize, Serializer};
 use serde_json::{Value, json};
 
+use crate::sshguard::LockedOutSession;
+
 /// How the CLI maps an error to an exit code (PLAN section 3).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -66,6 +68,11 @@ pub enum OpsError {
     /// A deep mismatch was repaired by a full apply, and a dump of the new table still differs
     /// in these maps (sorted).
     DeepRepairUnverified(Vec<MapName>),
+    /// The table about to be enforced would refuse new connections from the source of a live
+    /// SSH session of this host; nothing was stored or applied.
+    SshLockout {
+        sessions: Vec<LockedOutSession>,
+    },
 }
 
 impl From<CoreError> for OpsError {
@@ -111,11 +118,12 @@ pub enum Code {
     SavedNotApplied,
     RescueFailed,
     DeepRepairUnverified,
+    SshLockout,
 }
 
 impl Code {
     /// This crate's own codes.
-    const OWN: [Code; 7] = [
+    const OWN: [Code; 8] = [
         Self::NotRoot,
         Self::EmptyCatalog,
         Self::UnknownExceptCountry,
@@ -123,6 +131,7 @@ impl Code {
         Self::SavedNotApplied,
         Self::RescueFailed,
         Self::DeepRepairUnverified,
+        Self::SshLockout,
     ];
 
     /// Every code an `OpsError` can carry. `DatasetError::Core`/`State` are unwrapped by
@@ -158,6 +167,7 @@ impl Code {
             Self::SavedNotApplied => "saved_not_applied",
             Self::RescueFailed => "rescue_failed",
             Self::DeepRepairUnverified => "deep_repair_unverified",
+            Self::SshLockout => "ssh_lockout",
         }
     }
 
@@ -174,7 +184,8 @@ impl Code {
             | Self::Dataset(DatasetCode::DatasetMissing)
             | Self::Kernel(KernelCode::HostNetnsRefused)
             | Self::NotRoot
-            | Self::EmptyCatalog => ErrorClass::Precondition,
+            | Self::EmptyCatalog
+            | Self::SshLockout => ErrorClass::Precondition,
             Self::Core(
                 CoreCode::InvalidCountryCode
                 | CoreCode::ProtectedCountry
@@ -208,7 +219,8 @@ impl Code {
                 | StateCode::LockUnsafe
                 | StateCode::LockNested
                 | StateCode::Io
-                | StateCode::InvalidSetting,
+                | StateCode::InvalidSetting
+                | StateCode::InvalidConfig,
             )
             | Self::Dataset(
                 DatasetCode::InvalidBundle
@@ -269,6 +281,7 @@ impl OpsError {
             Self::SavedNotApplied { .. } => Code::SavedNotApplied,
             Self::RescueFailed(_) => Code::RescueFailed,
             Self::DeepRepairUnverified(_) => Code::DeepRepairUnverified,
+            Self::SshLockout { .. } => Code::SshLockout,
         }
     }
 
@@ -288,6 +301,7 @@ impl OpsError {
             Self::UnknownExceptCountry(codes) => json!({ "countries": codes }),
             Self::KernelUnhealthy { state, detail } => json!({"state": state, "detail": detail}),
             Self::DeepRepairUnverified(maps) => json!({ "mismatched": maps }),
+            Self::SshLockout { sessions } => json!({ "sessions": sessions }),
             Self::SavedNotApplied {
                 revision,
                 dataset_sha256,
@@ -350,6 +364,40 @@ impl fmt::Display for OpsError {
                  drift is recorded",
                 MapName::join(maps)
             ),
+            Self::SshLockout { sessions } => {
+                let mut countries: Vec<CountryCode> =
+                    sessions.iter().filter_map(|s| s.country).collect();
+                countries.sort_unstable();
+                countries.dedup();
+                f.write_str("refused: new SSH connections from ")?;
+                for (index, session) in sessions.iter().enumerate() {
+                    if index > 0 {
+                        f.write_str(", ")?;
+                    }
+                    match session.country {
+                        Some(code) => write!(f, "{} ({code})", session.address)?,
+                        None => write!(f, "{} (no country)", session.address)?,
+                    }
+                }
+                f.write_str(
+                    " would be dropped, and a live SSH session of this host comes from there; \
+                     nothing was changed. ",
+                )?;
+                if !countries.is_empty() {
+                    f.write_str("Allow the source first (")?;
+                    for (index, code) in countries.iter().enumerate() {
+                        if index > 0 {
+                            f.write_str(", ")?;
+                        }
+                        write!(f, "nft-geoblock allow {code}")?;
+                    }
+                    f.write_str("), or ")?;
+                }
+                f.write_str(
+                    "repeat with --allow-lockout to apply anyway (the established session \
+                     stays open, new connections from there are dropped)",
+                )
+            }
         }
     }
 }

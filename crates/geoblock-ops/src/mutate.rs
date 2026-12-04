@@ -1,15 +1,23 @@
 //! Contract: `apply_request`: translate a policy request into store mutations exactly like
 //! the oracle's `cli.py`, store them in one transaction, then reconcile (phase 1).
-//! Inputs: `Ctx`, `OpLog`, a `PolicyRequest`, `now`. Under the writer lock the publication is
+//! Inputs: `Ctx`, `OpLog`, a `PolicyRequest`, `allow_lockout`, `now`. Under the writer lock the publication is
 //! recovered (journal or unbound catalog) BEFORE the request is validated against the store
 //! catalog, as the oracle's `repair_active_catalog`; a failed recovery stores nothing.
 //! Outputs: `MutationReport` (counts from the snapshot the reconcile applied, so nothing is
 //! read after a successful apply), or `SavedNotApplied` when the store changed but the kernel
 //! apply or its verification failed.
-//! Invariants (`translate`, pure): a single-country request names a catalog country
-//! (`unknown_country` otherwise); a block request carries a `BlockableCountry`, so a protected
-//! country is refused when the request is built, before anything is opened; a duration makes an
-//! override
+//! Invariants: a block of a protected country (`Settings::protected`) is refused before
+//! anything is opened (`PolicyRequest::check`, which the command also calls before it opens
+//! the operation log). Unless `allow_lockout`, the SSH pre-check (`sshguard`) runs inside the
+//! store transaction, on the rows as they would be committed: when the shape they lead to
+//! would drop new connections from the source of a live SSH session that the table in force
+//! accepts (`reconcile::enforced_shape`; any source, when nothing was ever applied), the
+//! transaction is rolled back and
+//! `ssh_lockout` returned: nothing is stored and the kernel is not touched. A request whose
+//! shape cannot be built, or one made before any dataset exists, is not checked: it cannot be
+//! applied either. (`translate`, pure): a single-country request names a catalog country
+//! (`unknown_country` otherwise); a block request becomes a `BlockableCountry`; a duration
+//! makes an override
 //! expiring at `expiry_from(now, d)`; `remove` drops the permanent rule and, unless
 //! `keep_overrides`, the country's overrides; `allow-all` = clear overrides + every catalog
 //! country allowed; `block-all` = clear overrides + protected and `except` countries allowed,
@@ -23,17 +31,20 @@ use std::time::Duration;
 
 use geoblock_core::action::Action;
 use geoblock_core::canon::Sha256Hex;
-use geoblock_core::country::{BlockableCountry, CountryCode, PROTECTED_COUNTRIES};
+use geoblock_core::country::{BlockableCountry, CountryCode, ProtectedCountries};
 use geoblock_core::duration::{DurationSpec, expiry_from};
+use geoblock_core::policy::shape::policy_shape;
 use geoblock_core::time::UtcSecond;
 use geoblock_state::{Mutation, OpLog, PolicyMap, StateError, Store, WriterLock};
 use serde::Serialize;
 
 use crate::ctx::Ctx;
-use crate::desired::repaired_desired;
+use crate::desired::{repaired_desired, view_of};
 use crate::error::OpsError;
-use crate::reconcile::reconcile_locked;
+use crate::reconcile::{enforced_shape, reconcile_locked};
+use crate::record;
 use crate::report::{ApplyReport, ReconcileOptions, Steps};
+use crate::sshguard::SshGuard;
 use crate::steplog::StepDetail;
 
 /// Writer-lock timeout of interactive mutations (oracle: 30 s).
@@ -48,7 +59,7 @@ pub enum PolicyRequest {
         reason: String,
     },
     Block {
-        country: BlockableCountry,
+        country: CountryCode,
         duration: Option<DurationSpec>,
         reason: String,
     },
@@ -60,6 +71,16 @@ pub enum PolicyRequest {
     BlockAll {
         except: Vec<CountryCode>,
     },
+}
+
+impl PolicyRequest {
+    /// What can be refused without any state: a block of a country of `protected`.
+    pub fn check(&self, protected: &ProtectedCountries) -> Result<(), OpsError> {
+        if let PolicyRequest::Block { country, .. } = self {
+            BlockableCountry::new(*country, protected)?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize)]
@@ -105,12 +126,15 @@ fn single(
 }
 
 /// A bulk request replaces the rule of every catalog country: all of them are affected.
-fn bulk(map: BTreeMap<CountryCode, Action>) -> Result<Translation, OpsError> {
+fn bulk(
+    map: BTreeMap<CountryCode, Action>,
+    protected: &ProtectedCountries,
+) -> Result<Translation, OpsError> {
     let countries = map.keys().copied().collect();
     Ok(Translation {
         mutations: vec![
             Mutation::ClearOverrides,
-            Mutation::ReplacePolicies(PolicyMap::new(map)?),
+            Mutation::ReplacePolicies(PolicyMap::new(map, protected)?),
         ],
         countries,
         expires_at: None,
@@ -121,6 +145,7 @@ fn bulk(map: BTreeMap<CountryCode, Action>) -> Result<Translation, OpsError> {
 pub(crate) fn translate(
     request: &PolicyRequest,
     catalog: &BTreeSet<CountryCode>,
+    protected: &ProtectedCountries,
     now: UtcSecond,
 ) -> Result<Translation, OpsError> {
     match request {
@@ -148,17 +173,18 @@ pub(crate) fn translate(
             duration,
             reason,
         } => {
-            known(catalog, country.get())?;
+            let blockable = BlockableCountry::new(*country, protected)?;
+            known(catalog, *country)?;
             Ok(match duration {
-                None => single(vec![Mutation::SetBlock(*country)], country.get(), None),
+                None => single(vec![Mutation::SetBlock(blockable)], *country, None),
                 Some(spec) => {
                     let expires_at = expiry_from(now, *spec)?;
                     let mutation = Mutation::AddOverrideBlock {
-                        country: *country,
+                        country: blockable,
                         expires_at,
                         reason: reason.clone(),
                     };
-                    single(vec![mutation], country.get(), Some(expires_at))
+                    single(vec![mutation], *country, Some(expires_at))
                 }
             })
         }
@@ -177,14 +203,17 @@ pub(crate) fn translate(
             if catalog.is_empty() {
                 return Err(OpsError::EmptyCatalog);
             }
-            bulk(catalog.iter().map(|code| (*code, Action::Allow)).collect())
+            bulk(
+                catalog.iter().map(|code| (*code, Action::Allow)).collect(),
+                protected,
+            )
         }
         PolicyRequest::BlockAll { except } => {
             if catalog.is_empty() {
                 return Err(OpsError::EmptyCatalog);
             }
             let keep: BTreeSet<CountryCode> =
-                except.iter().copied().chain(PROTECTED_COUNTRIES).collect();
+                except.iter().copied().chain(protected.iter()).collect();
             let unknown: Vec<CountryCode> = keep.difference(catalog).copied().collect();
             if !unknown.is_empty() {
                 return Err(OpsError::UnknownExceptCountry(unknown));
@@ -201,6 +230,7 @@ pub(crate) fn translate(
                         (*code, action)
                     })
                     .collect(),
+                protected,
             )
         }
     }
@@ -211,8 +241,11 @@ pub fn apply_request(
     ctx: &Ctx,
     oplog: &mut OpLog,
     request: &PolicyRequest,
+    allow_lockout: bool,
     now: UtcSecond,
 ) -> Result<MutationReport, OpsError> {
+    let protected = &ctx.settings.protected;
+    request.check(protected)?;
     let lock = WriterLock::acquire(&ctx.settings, Some(MUTATION_LOCK_TIMEOUT))?;
     let mut store = Store::open(&ctx.settings)?;
     // Like the oracle: repair the catalog before the request is validated against it.
@@ -223,11 +256,45 @@ pub fn apply_request(
         &mut Steps::new(oplog),
         now,
     )?;
-    let policy_hash_old = before.filter(|d| d.bound).map(|d| d.policy_hash);
+    let policy_hash_old = before
+        .as_ref()
+        .filter(|d| d.bound)
+        .map(|d| d.policy_hash.clone());
     let catalog: BTreeSet<CountryCode> = store.list_countries()?.counts.into_keys().collect();
-    let translation = translate(request, &catalog, now)?;
+    let translation = translate(request, &catalog, protected, now)?;
+    // Without a dataset nothing can be applied, so nothing can lock a session out.
+    let guard = match &before {
+        Some(desired) if !allow_lockout => {
+            let guard = Steps::new(oplog).run(
+                "ssh_check",
+                || SshGuard::observe(ctx),
+                |guard| StepDetail::SshChecked {
+                    sessions: guard.sessions(),
+                },
+            )?;
+            let proof = record::read_proof(&store);
+            let enforced = enforced_shape(ctx, &store, proof.as_ref(), &desired.catalog, now);
+            Some((guard, &desired.catalog, enforced))
+        }
+        _ => None,
+    };
     let started = std::time::Instant::now();
-    let outcome = store.apply(&translation.mutations, now, None);
+    let outcome = match &guard {
+        None => store
+            .apply(&translation.mutations, now, None)
+            .map_err(OpsError::from),
+        Some((guard, bundle_catalog, enforced)) => {
+            store.apply_checked(&translation.mutations, now, None, |snapshot| {
+                let view = view_of(snapshot, protected, now);
+                // A shape that cannot be built is not applied either: the reconcile
+                // reports why.
+                match policy_shape(&view.actions, bundle_catalog, protected) {
+                    Ok(next) => guard.check(enforced.as_ref(), &next),
+                    Err(_) => Ok(()),
+                }
+            })
+        }
+    };
     oplog.step(
         "store",
         outcome.is_ok(),
@@ -242,7 +309,11 @@ pub fn apply_request(
         },
     );
     let outcome = outcome?;
-    let options = ReconcileOptions::default();
+    // The pre-check ran on exactly what is applied now (or the operator waived it).
+    let options = ReconcileOptions {
+        allow_lockout: true,
+        ..ReconcileOptions::default()
+    };
     let phase1 = match reconcile_locked(ctx, &mut store, &lock, oplog, options, now) {
         Ok(phase1) => phase1,
         Err(error) => {

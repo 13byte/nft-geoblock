@@ -6,7 +6,14 @@
 //! the policy/override counts of the snapshot phase 1 applied (after expiry), so a caller needs
 //! no second read.
 //! Invariants: phase 1 = expire overrides, recover the publication if needed, desired,
-//! `decide::plan`, act (a policy apply that was not the only commit since the generation id
+//! `decide::plan`, the SSH pre-check when it is due, act. The pre-check (`sshguard`, skipped
+//! with `options.allow_lockout`) is due before an apply that enforces a protected set for the
+//! first time: nothing was ever applied on this host (no `active_policy_hash`), or the table
+//! in force was compiled for other protected countries. It fails with `ssh_lockout`, before
+//! the kernel is touched, when the table would drop new connections from the source of a live
+//! SSH session that the table in force (the stored policy under the protected countries of
+//! the proof; nothing, on a first apply) accepts. Every other apply (an expired rule, a new dataset, drift, a reboot) is never
+//! held back by who is logged in. (a policy apply that was not the only commit since the generation id
 //! read before the shallow check is followed by a full apply); every failure records the observed kernel state, its detail and
 //! `last_error`, then returns the error. Phase 2 runs when `options.deep`, when the proof has
 //! no `deep_at`, or when it is older than `reconcile_deep_interval`; a phase-2 failure is
@@ -19,22 +26,28 @@
 
 use std::time::Instant;
 
+use geoblock_core::country::ProtectedCountries;
+use geoblock_core::dataset::CatalogCounts;
+use geoblock_core::policy::shape::{PolicyShape, policy_shape};
 use geoblock_core::time::UtcSecond;
 use geoblock_kernel::verify::{self, Expected, KernelState};
 use geoblock_kernel::{netlink, netns};
+use geoblock_state::runtime::{ACTIVE_POLICY_HASH, NftProof};
 use geoblock_state::{OpLog, Store, WriterLock};
+use serde_json::Value;
 
 use crate::apply::{self, PolicyApplied};
 use crate::ctx::Ctx;
 use crate::decide::{self, Observed, Plan, Repair};
 use crate::deep;
-use crate::desired::{Desired, bound_desired};
+use crate::desired::{Desired, bound_desired, view_of};
 use crate::error::OpsError;
 use crate::record;
 use crate::report::{
     ApplyMode, ApplyReport, DeepReport, ReconcileOptions, ReconcileReport, Steps, VerifyTier,
     millis,
 };
+use crate::sshguard::SshGuard;
 use crate::steplog::StepDetail;
 
 /// Reconcile under the writer lock, then the deep phase when due.
@@ -56,6 +69,47 @@ pub fn reconcile(
     drop(lock);
     report.deep = deep::run(ctx, &mut store, oplog, &proof, now)?;
     Ok(report)
+}
+
+/// True when a verified apply was ever recorded in this state directory (by this tool or the
+/// Python implementation): a table has been enforced on this host before.
+fn ever_applied(store: &Store) -> bool {
+    matches!(
+        store.runtime_get::<Value>(ACTIVE_POLICY_HASH),
+        Ok(Some(Value::String(_)))
+    )
+}
+
+/// Whether the apply about to happen enforces the configured protected countries for the
+/// first time (see the module contract).
+fn first_apply_of_protected(ctx: &Ctx, store: &Store, proof: Option<&NftProof>) -> bool {
+    !ever_applied(store) || proof.is_some_and(|proof| !proof.protects(&ctx.settings.protected))
+}
+
+/// The shape of the table in force: the stored policy under the protected countries the
+/// table was compiled for (those of `proof`; the configured ones when no proof says). `None`
+/// when nothing was ever applied, or when that shape cannot be told: the pre-check then
+/// judges every session by the new table alone.
+pub(crate) fn enforced_shape(
+    ctx: &Ctx,
+    store: &Store,
+    proof: Option<&NftProof>,
+    catalog: &CatalogCounts,
+    now: UtcSecond,
+) -> Option<PolicyShape> {
+    if !ever_applied(store) {
+        return None;
+    }
+    let protected = match proof {
+        Some(NftProof {
+            protected: Some(codes),
+            ..
+        }) => ProtectedCountries::new(codes.iter().copied())?,
+        Some(_) => ProtectedCountries::default(),
+        None => ctx.settings.protected.clone(),
+    };
+    let view = view_of(store.snapshot().ok()?, &protected, now);
+    policy_shape(&view.actions, catalog, &protected).ok()
 }
 
 fn observe() -> Observed {
@@ -189,6 +243,7 @@ fn phase1(
             proof.as_ref(),
             &expected,
             ctx.settings.accept_log_rate,
+            &ctx.settings.protected,
             &observed,
             options.force_full,
         ),
@@ -246,6 +301,23 @@ fn phase1(
             reason.text().to_owned(),
         ),
     };
+    if matches!(repair, Repair::PolicyApply | Repair::FullApply)
+        && !options.allow_lockout
+        && first_apply_of_protected(ctx, store, proof.as_ref())
+    {
+        steps.run(
+            "ssh_check",
+            || {
+                let guard = SshGuard::observe(ctx)?;
+                let enforced = enforced_shape(ctx, store, proof.as_ref(), &desired.catalog, now);
+                guard.check(enforced.as_ref(), &desired.shape)?;
+                Ok(guard.sessions())
+            },
+            |sessions| StepDetail::SshChecked {
+                sessions: *sessions,
+            },
+        )?;
+    }
     let (mode, new_proof, detail) = match (repair, proof) {
         (Repair::RefreshGenid, Some(mut proof)) => {
             let changed = observed.genid.is_some_and(|genid| genid != proof.genid);

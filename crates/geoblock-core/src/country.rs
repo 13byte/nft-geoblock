@@ -1,11 +1,14 @@
 //! Contract: ISO-3166 alpha-2 country codes and the protected-country invariant.
-//! Inputs: user or stored text. Outputs: `CountryCode` (always two ASCII uppercase letters) and
+//! Inputs: user or stored text; the configured protected countries. Outputs: `CountryCode`
+//! (always two ASCII uppercase letters), `ProtectedCountries` (the always-allowed set) and
 //! `BlockableCountry` (a code that is not protected).
 //! Invariants: `CountryCode::parse` normalises exactly like `store.py::_country_code`
-//! (Python `str(value).strip().upper()` then `^[A-Z]{2}$`); `BlockableCountry` can only be built
-//! by `BlockableCountry::new`, which refuses every code in `PROTECTED_COUNTRIES`
-//! (mirrors `settings.DEFAULT_ALLOWED_COUNTRIES`).
-//! Must not: deserialize a `BlockableCountry`, or accept a code outside `A-Z`.
+//! (Python `str(value).strip().upper()` then `^[A-Z]{2}$`); a `ProtectedCountries` holds at
+//! least one code, ascending and without duplicates, and its default is the oracle's
+//! `settings.DEFAULT_ALLOWED_COUNTRIES` (`KR`); `BlockableCountry` can only be built by
+//! `BlockableCountry::new`, which refuses every code of the protected set it is given.
+//! Must not: deserialize a `BlockableCountry` or a `ProtectedCountries`, build an empty
+//! protected set, or accept a code outside `A-Z`.
 
 use core::fmt;
 
@@ -18,11 +21,48 @@ use crate::pytext::py_strip;
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct CountryCode([u8; 2]);
 
-/// The always-allowed country (Republic of Korea).
+/// The Republic of Korea: the protected country when none is configured.
 pub const KR: CountryCode = CountryCode(*b"KR");
 
-/// Countries that are always allowed, in oracle order (`settings.DEFAULT_ALLOWED_COUNTRIES`).
-pub const PROTECTED_COUNTRIES: [CountryCode; 1] = [KR];
+/// The countries that are always allowed and can never be blocked: at least one, ascending,
+/// no duplicates. The default is `[KR]` (the oracle's `settings.DEFAULT_ALLOWED_COUNTRIES`).
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize)]
+pub struct ProtectedCountries(Vec<CountryCode>);
+
+impl ProtectedCountries {
+    /// The set of `codes`, sorted and de-duplicated; `None` when `codes` is empty (every table
+    /// keeps the management path open through at least one protected country).
+    #[must_use]
+    pub fn new(codes: impl IntoIterator<Item = CountryCode>) -> Option<Self> {
+        let mut codes: Vec<CountryCode> = codes.into_iter().collect();
+        codes.sort_unstable();
+        codes.dedup();
+        (!codes.is_empty()).then_some(Self(codes))
+    }
+
+    /// True when `code` is protected.
+    #[must_use]
+    pub fn contains(&self, code: CountryCode) -> bool {
+        self.0.binary_search(&code).is_ok()
+    }
+
+    /// The codes, ascending.
+    #[must_use]
+    pub fn as_slice(&self) -> &[CountryCode] {
+        &self.0
+    }
+
+    /// The codes, ascending.
+    pub fn iter(&self) -> impl Iterator<Item = CountryCode> + '_ {
+        self.0.iter().copied()
+    }
+}
+
+impl Default for ProtectedCountries {
+    fn default() -> Self {
+        Self(vec![KR])
+    }
+}
 
 impl CountryCode {
     /// Normalise user text like the oracle: Python `strip()`, Unicode `upper()`, then exactly two
@@ -46,12 +86,6 @@ impl CountryCode {
         // Both bytes are ASCII letters by construction, so this never takes the fallback.
         core::str::from_utf8(&self.0).unwrap_or("??")
     }
-
-    /// True for a code in `PROTECTED_COUNTRIES`.
-    #[must_use]
-    pub fn is_protected(self) -> bool {
-        PROTECTED_COUNTRIES.contains(&self)
-    }
 }
 
 impl fmt::Display for CountryCode {
@@ -73,14 +107,14 @@ impl<'de> Deserialize<'de> for CountryCode {
     }
 }
 
-/// A country that may be blocked: never one of `PROTECTED_COUNTRIES`.
+/// A country that may be blocked: never one of the protected set it was built against.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct BlockableCountry(CountryCode);
 
 impl BlockableCountry {
-    /// Fails with `ProtectedCountry` for a protected code.
-    pub fn new(code: CountryCode) -> Result<Self, CoreError> {
-        if code.is_protected() {
+    /// Fails with `ProtectedCountry` for a code in `protected`.
+    pub fn new(code: CountryCode, protected: &ProtectedCountries) -> Result<Self, CoreError> {
+        if protected.contains(code) {
             Err(CoreError::ProtectedCountry(code))
         } else {
             Ok(Self(code))
@@ -98,8 +132,12 @@ impl BlockableCountry {
 mod tests {
     use proptest::prelude::*;
 
-    use super::{BlockableCountry, CountryCode, KR};
+    use super::{BlockableCountry, CountryCode, KR, ProtectedCountries};
     use crate::error::CoreError;
+
+    fn cc(text: &str) -> CountryCode {
+        CountryCode::from_canonical(text).unwrap_or(KR)
+    }
 
     #[test]
     fn parse_normalises_like_the_oracle() {
@@ -141,16 +179,34 @@ mod tests {
 
     #[test]
     fn protected_countries_cannot_be_blocked() {
-        assert!(KR.is_protected());
+        let default = ProtectedCountries::default();
+        assert_eq!(default.as_slice(), [KR]);
+        assert!(default.contains(KR) && !default.contains(cc("US")));
         assert_eq!(
-            BlockableCountry::new(KR),
+            BlockableCountry::new(KR, &default),
             Err(CoreError::ProtectedCountry(KR))
         );
-        let us = CountryCode::from_canonical("US").map(BlockableCountry::new);
         assert_eq!(
-            us.map(|b| b.map(|b| b.get().to_string())),
-            Ok(Ok("US".to_owned()))
+            BlockableCountry::new(cc("US"), &default).map(|b| b.get().to_string()),
+            Ok("US".to_owned())
         );
+    }
+
+    #[test]
+    fn a_configured_protected_set_replaces_the_default() {
+        let set = ProtectedCountries::new([cc("US"), cc("DE"), cc("US")]);
+        let set = set.unwrap_or_default();
+        // Ascending, without duplicates, whatever the order given.
+        assert_eq!(set.as_slice(), [cc("DE"), cc("US")]);
+        assert_eq!(set.iter().collect::<Vec<_>>(), [cc("DE"), cc("US")]);
+        assert_eq!(
+            BlockableCountry::new(cc("US"), &set),
+            Err(CoreError::ProtectedCountry(cc("US")))
+        );
+        // KR is an ordinary country once it is not configured as protected.
+        assert!(BlockableCountry::new(KR, &set).is_ok());
+        // No table can be built without a protected country.
+        assert_eq!(ProtectedCountries::new([]), None);
     }
 
     #[test]
