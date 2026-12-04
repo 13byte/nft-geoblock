@@ -113,6 +113,8 @@ pub(crate) enum StepDetail<'a> {
     },
     /// `protected_policies`.
     ProtectedPolicies { added: &'a [CountryCode] },
+    /// `ssh_check`: the live SSH sessions found, none of which the change locks out.
+    SshChecked { sessions: usize },
     /// `publish_warnings`.
     PublishWarnings { warnings: &'a [String] },
 }
@@ -318,6 +320,10 @@ mod tests {
                     warnings: &warnings,
                 },
                 "{\"warnings\":[\"w\"]}".to_owned(),
+            ),
+            (
+                StepDetail::SshChecked { sessions: 2 },
+                "{\"sessions\":2}".to_owned(),
             ),
         ];
         for (detail, expected) in cases {

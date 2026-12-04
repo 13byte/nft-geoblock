@@ -3,8 +3,8 @@
 //! Inputs: `Collected` (already validated against the spec by `args`).
 //! Outputs: `Command` or a usage/validation `CliError`.
 //! Invariants: country codes go
-//! through `CountryCode::parse`, durations through `parse_duration`, `block` builds a
-//! `BlockableCountry` so a protected country fails here, before any state is touched;
+//! through `CountryCode::parse`, durations through `parse_duration` (whether a country may be
+//! blocked depends on the configuration, which `geoblock-ops` checks before it opens anything);
 //! `--reason` without `--duration` is `missing_argument` (only temporary rules store it).
 //! Must not: read the environment, touch files, or call `geoblock-ops` functions.
 
@@ -12,7 +12,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 
 use geoblock_core::action::{Action, RuleKind, Verdict};
-use geoblock_core::country::{BlockableCountry, CountryCode};
+use geoblock_core::country::CountryCode;
 use geoblock_core::duration::{DurationSpec, parse_duration};
 use geoblock_ops::{PolicyRequest, RenderKind};
 
@@ -177,41 +177,52 @@ pub(crate) fn doctor(collected: &Collected) -> Result<Command, CliError> {
     })
 }
 
+fn policy(collected: &Collected, request: PolicyRequest) -> Command {
+    Command::Policy {
+        request,
+        allow_lockout: collected.switch("--allow-lockout"),
+    }
+}
+
 pub(crate) fn allow(collected: &Collected) -> Result<Command, CliError> {
-    Ok(Command::Policy(PolicyRequest::Allow {
+    let request = PolicyRequest::Allow {
         country: CountryCode::parse(collected.required("CC"))?,
         duration: duration(collected)?,
         reason: reason(collected)?,
-    }))
+    };
+    Ok(policy(collected, request))
 }
 
 pub(crate) fn block(collected: &Collected) -> Result<Command, CliError> {
-    Ok(Command::Policy(PolicyRequest::Block {
-        country: BlockableCountry::new(CountryCode::parse(collected.required("CC"))?)?,
+    let request = PolicyRequest::Block {
+        country: CountryCode::parse(collected.required("CC"))?,
         duration: duration(collected)?,
         reason: reason(collected)?,
-    }))
+    };
+    Ok(policy(collected, request))
 }
 
 pub(crate) fn remove(collected: &Collected) -> Result<Command, CliError> {
-    Ok(Command::Policy(PolicyRequest::Remove {
+    let request = PolicyRequest::Remove {
         country: CountryCode::parse(collected.required("CC"))?,
         keep_overrides: collected.switch("--keep-overrides"),
-    }))
+    };
+    Ok(policy(collected, request))
 }
 
-pub(crate) fn allow_all(_: &Collected) -> Result<Command, CliError> {
-    Ok(Command::Policy(PolicyRequest::AllowAll))
+pub(crate) fn allow_all(collected: &Collected) -> Result<Command, CliError> {
+    Ok(policy(collected, PolicyRequest::AllowAll))
 }
 
 pub(crate) fn block_all(collected: &Collected) -> Result<Command, CliError> {
-    Ok(Command::Policy(PolicyRequest::BlockAll {
+    let request = PolicyRequest::BlockAll {
         except: collected
             .values("--except")
             .iter()
             .map(|text| CountryCode::parse(text))
             .collect::<Result<_, _>>()?,
-    }))
+    };
+    Ok(policy(collected, request))
 }
 
 pub(crate) fn explain(collected: &Collected) -> Result<Command, CliError> {
@@ -234,14 +245,20 @@ pub(crate) fn reconcile(collected: &Collected) -> Result<Command, CliError> {
     Ok(Command::Reconcile {
         deep: collected.switch("--deep"),
         force_full: collected.switch("--force-full"),
+        allow_lockout: collected.switch("--allow-lockout"),
     })
 }
 
 pub(crate) fn update(collected: &Collected) -> Result<Command, CliError> {
     Ok(Command::Update {
         apply: !collected.switch("--no-apply"),
+        allow_lockout: collected.switch("--allow-lockout"),
         url: collected.value("--url").map(str::to_owned),
     })
+}
+
+pub(crate) fn config(_: &Collected) -> Result<Command, CliError> {
+    Ok(Command::Config)
 }
 
 pub(crate) fn admin_boot_restore(_: &Collected) -> Result<Command, CliError> {

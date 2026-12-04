@@ -1,4 +1,5 @@
-//! Contract: crate root of `geoblock-state`: settings, the SQLite policy store, the writer lock,
+//! Contract: crate root of `geoblock-state`: settings, the configuration file, the SQLite policy
+//! store, the writer lock,
 //! runtime-state keys and the operation log (PLAN.md sections 4 and 5).
 //! Inputs/outputs: see each module. Invariants: on-disk formats are the oracle's,
 //! so either implementation can read what the other wrote; the clock is only read in `clock`.
@@ -7,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 pub mod clock;
+pub mod config;
 pub mod error;
 pub mod lock;
 pub mod oplog;
@@ -20,7 +22,7 @@ mod testutil;
 pub use error::StateError;
 pub use lock::{LockOwner, LockStatus, WriterLock, lock_status};
 pub use oplog::OpLog;
-pub use settings::Settings;
+pub use settings::{SanityLimits, Settings};
 pub use store::{
     MigrationReport, Mutation, MutationOutcome, OverrideRow, PolicyMap, PolicySnapshot, Store,
 };

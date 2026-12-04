@@ -15,7 +15,7 @@ use std::path::Path;
 
 use geoblock_core::action::{Action, Verdict};
 use geoblock_core::canon::Sha256Hex;
-use geoblock_core::country::CountryCode;
+use geoblock_core::country::{CountryCode, ProtectedCountries};
 use geoblock_core::dataset::CatalogCounts;
 use geoblock_core::error::CoreError;
 use geoblock_core::policy::effective::{OverrideInput, actions, effective_rules};
@@ -69,7 +69,7 @@ fn policy_shape_and_hash_match_the_oracle() {
         let rules = rules_of(&row["rules"]);
         let dataset = Sha256Hex::parse(row["dataset"].as_str().unwrap_or_default())
             .unwrap_or_else(|e| panic!("{e}"));
-        let shape = policy_shape(&rules, &catalog);
+        let shape = policy_shape(&rules, &catalog, &ProtectedCountries::default());
         if row["ok"].as_bool() == Some(true) {
             let shape = shape.unwrap_or_else(|e| panic!("{e}: {row}"));
             let default = match shape.default {
@@ -137,7 +137,13 @@ fn effective_rules_match_the_oracle() {
             })
             .collect();
         let now = instant(&row["now"]);
-        let rules = effective_rules(&catalog, &policies, &overrides, now);
+        let rules = effective_rules(
+            &catalog,
+            &policies,
+            &overrides,
+            &ProtectedCountries::default(),
+            now,
+        );
         let expected = rules_of(&row["effective"]);
         assert_eq!(actions(&rules), expected, "{row}");
         for status in row["status"].as_array().into_iter().flatten() {

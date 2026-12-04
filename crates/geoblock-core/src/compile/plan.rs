@@ -1,6 +1,7 @@
 //! Contract: the compiled table (`TablePlan`, PLAN 2.2/2.3) and the range-free policy part
 //! (`PolicyPlan`) that a policy-only transaction renders.
-//! Inputs: dataset ranges (or only the catalog), effective actions, the accept-log rate.
+//! Inputs: dataset ranges (or only the catalog), effective actions, the protected countries,
+//! the accept-log rate.
 //! Outputs: verdict maps `always4/6` (protected countries -> `c<f>_<CC>`) and `src4/6`
 //! (first match over STATIC, then the mapped countries ascending), chains, policy hash,
 //! dataset sha256, `overlap_free`.
@@ -22,7 +23,7 @@ use std::collections::BTreeMap;
 use crate::action::{Action, Verdict};
 use crate::canon::Sha256Hex;
 use crate::compile::intervals::{MapTarget, flatten4, flatten6};
-use crate::country::{CountryCode, PROTECTED_COUNTRIES};
+use crate::country::{CountryCode, ProtectedCountries};
 use crate::dataset::{CatalogCounts, DatasetRanges};
 use crate::error::CoreError;
 use crate::mapdigest::{MapDigest, digest4, digest6};
@@ -150,7 +151,7 @@ fn build_chains(
             if !catalog.has_family(code, family) {
                 continue;
             }
-            let body = if code.is_protected() {
+            let body = if shape.protected.contains(code) {
                 ChainBody::of(Verdict::Accept, code.as_str())
             } else if shape.participates(code) {
                 ChainBody::of(shape.verdict(code), code.as_str())
@@ -234,31 +235,34 @@ pub struct PolicyPlan {
 pub fn compile(
     dataset: &DatasetRanges,
     rules: &BTreeMap<CountryCode, Action>,
+    protected: &ProtectedCountries,
     rate: AcceptLogRate,
 ) -> Result<TablePlan, CoreError> {
     let catalog = dataset.catalog();
-    let shape = policy_shape(rules, &catalog)?;
+    let shape = policy_shape(rules, &catalog, protected)?;
     let policy_hash = shape_hash(&shape, &dataset.sha256);
     let overlap_free = overlap_free(dataset);
 
-    let protected: Vec<(CountryCode, &crate::dataset::CountryRanges)> = PROTECTED_COUNTRIES
+    let always: Vec<(CountryCode, &crate::dataset::CountryRanges)> = protected
         .iter()
-        .filter_map(|code| Some((*code, dataset.countries.get(code)?)))
+        .filter_map(|code| Some((code, dataset.countries.get(&code)?)))
         .collect();
     let mapped: Vec<(CountryCode, &crate::dataset::CountryRanges)> = dataset
         .countries
         .iter()
-        .filter(|(code, _)| !code.is_protected() && (overlap_free || shape.participates(**code)))
+        .filter(|(code, _)| {
+            !protected.contains(**code) && (overlap_free || shape.participates(**code))
+        })
         .map(|(code, ranges)| (*code, ranges))
         .collect();
 
     let statics4 = static_ranges4();
     let statics6 = static_ranges6();
-    let always4_sources: Vec<(MapTarget, &[Range4])> = protected
+    let always4_sources: Vec<(MapTarget, &[Range4])> = always
         .iter()
         .map(|(c, r)| (MapTarget::Country(*c), r.v4.as_slice()))
         .collect();
-    let always6_sources: Vec<(MapTarget, &[Range6])> = protected
+    let always6_sources: Vec<(MapTarget, &[Range6])> = always
         .iter()
         .map(|(c, r)| (MapTarget::Country(*c), r.v6.as_slice()))
         .collect();
@@ -294,9 +298,10 @@ pub fn compile_policy(
     dataset_sha256: &Sha256Hex,
     catalog: &CatalogCounts,
     rules: &BTreeMap<CountryCode, Action>,
+    protected: &ProtectedCountries,
     rate: AcceptLogRate,
 ) -> Result<PolicyPlan, CoreError> {
-    let shape = policy_shape(rules, catalog)?;
+    let shape = policy_shape(rules, catalog, protected)?;
     Ok(PolicyPlan {
         policy_hash: shape_hash(&shape, dataset_sha256),
         chains: build_chains(&shape, catalog, true),

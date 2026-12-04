@@ -112,6 +112,10 @@ const REASON: FlagSpec = valued(
     "free text stored with the temporary rule (needs --duration)",
 );
 const COUNTRY: ArgSpec = arg("CC", "ISO 3166 alpha-2 country code");
+const ALLOW_LOCKOUT: FlagSpec = switch(
+    "--allow-lockout",
+    "skip the SSH pre-check: apply even when new connections from the source of a live SSH session of this host would be dropped",
+);
 
 const HELP_SPEC: CommandSpec = CommandSpec {
     name: "help",
@@ -183,7 +187,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         build: build::allow,
         summary: "allow a country, permanently or for a duration",
         args: &[COUNTRY],
-        flags: &[DURATION, REASON],
+        flags: &[DURATION, REASON, ALLOW_LOCKOUT],
         writes: true,
         needs_root: true,
         exit_codes: WRITE_POLICY,
@@ -193,7 +197,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         build: build::block,
         summary: "block a country, permanently or for a duration (protected countries refused)",
         args: &[COUNTRY],
-        flags: &[DURATION, REASON],
+        flags: &[DURATION, REASON, ALLOW_LOCKOUT],
         writes: true,
         needs_root: true,
         exit_codes: WRITE_POLICY,
@@ -203,10 +207,10 @@ pub const COMMANDS: &[CommandSpec] = &[
         build: build::remove,
         summary: "drop the permanent rule of a country and, unless kept, its overrides",
         args: &[COUNTRY],
-        flags: &[switch(
-            "--keep-overrides",
-            "keep temporary rules of the country",
-        )],
+        flags: &[
+            switch("--keep-overrides", "keep temporary rules of the country"),
+            ALLOW_LOCKOUT,
+        ],
         writes: true,
         needs_root: true,
         exit_codes: WRITE_POLICY,
@@ -216,7 +220,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         build: build::allow_all,
         summary: "allow every country and clear temporary rules",
         args: &[],
-        flags: &[],
+        flags: &[ALLOW_LOCKOUT],
         writes: true,
         needs_root: true,
         exit_codes: WRITE_POLICY,
@@ -226,13 +230,16 @@ pub const COMMANDS: &[CommandSpec] = &[
         build: build::block_all,
         summary: "block every country except protected ones and --except, clear temporary rules",
         args: &[],
-        flags: &[FlagSpec {
-            name: "--except",
-            value: Some("CC"),
-            repeatable: true,
-            required: false,
-            summary: "keep this country allowed (repeatable)",
-        }],
+        flags: &[
+            FlagSpec {
+                name: "--except",
+                value: Some("CC"),
+                repeatable: true,
+                required: false,
+                summary: "keep this country allowed (repeatable)",
+            },
+            ALLOW_LOCKOUT,
+        ],
         writes: true,
         needs_root: true,
         exit_codes: WRITE_POLICY,
@@ -295,6 +302,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         flags: &[
             switch("--deep", "also run the deep (element dump) verification"),
             switch("--force-full", "apply the full table even when it verifies"),
+            ALLOW_LOCKOUT,
         ],
         writes: true,
         needs_root: true,
@@ -315,10 +323,22 @@ pub const COMMANDS: &[CommandSpec] = &[
                 "URL",
                 "download from URL instead of the configured source",
             ),
+            ALLOW_LOCKOUT,
         ],
         writes: true,
         needs_root: true,
         exit_codes: UPDATE,
+    },
+    CommandSpec {
+        name: "config",
+        build: build::config,
+        summary: "the effective configuration: every setting, its value and whether it comes \
+                  from the built-in default, the configuration file or the environment",
+        args: &[],
+        flags: &[],
+        writes: false,
+        needs_root: false,
+        exit_codes: PRINT,
     },
     CommandSpec {
         name: "logs",

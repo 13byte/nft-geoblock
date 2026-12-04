@@ -77,7 +77,7 @@ impl ExitStatus {
             }
             Self::Error(ErrorClass::Precondition) => {
                 "precondition: missing database or dataset, not root, installer transaction \
-                 pending"
+                 pending, a change refused by the SSH pre-check (ssh_lockout)"
             }
         }
     }

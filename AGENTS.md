@@ -9,6 +9,10 @@ A dataset maps source address ranges to countries; a policy allows or blocks eac
 the tool compiles both into one nftables table and keeps the kernel equal to it.
 CLI only. Every command has `--json`. There is no interactive mode.
 
+The protected countries (always accepted, never blockable; `KR` unless configured) and every
+other setting come from built-in defaults, then the configuration file, then the environment
+(see "Configuration").
+
 "The Python implementation" in this document is the legacy tool nft-geoblock replaced
 (`geoip-firewall` 2.1.0: Python, iptables and ipset). Its sources are not part of this
 repository. It matters in two places: its on-disk state stays readable and writable by both
@@ -46,6 +50,9 @@ the compatibility tests it is called the oracle.
   `TimeoutStartSec` above the worst case of its command's own timeouts (boot 780 s, reconcile
   1200 s, update 1800 s).
 
+It reads, and never writes, the configuration file `/etc/nft-geoblock/config.toml` (see
+"Configuration") and, for the SSH pre-check, `/proc` (`<pid>/environ`, `net/tcp`, `net/tcp6`).
+
 It does not own: any other nftables table (`ip filter`, `ip6 filter`, `sshguard`, Docker,
 libvirt, anything else), the FORWARD path, sshd, the log analysis tool that reads its output.
 
@@ -55,8 +62,11 @@ libvirt, anything else), the FORWARD path, sshd, the log analysis tool that read
 |---|---|
 | Writes name only `inet geoblock` | `geoblock_core::script::NftScript` (only constructor validates the text; `geoblock_kernel::nft::apply` accepts nothing else) |
 | No intermediate kernel state | every change is one `nft -f` transaction (`geoblock_core::compile::render`) |
-| The management path stays open | every table variant accepts established, loopback and the protected country, or (rescue) the sshd ports; `TablePlan` cannot be built without protected ranges in both families |
-| KR can never be blocked | `geoblock_core::country::BlockableCountry`, `geoblock_state::store::Mutation`, `geoblock_core::policy::effective` (stored rows are overridden) |
+| The management path stays open | every table variant accepts established, loopback and the protected countries, or (rescue) the sshd ports; `geoblock_core::country::ProtectedCountries` cannot be empty and `TablePlan` cannot be built without ranges of every protected country in both families |
+| A protected country can never be blocked | `geoblock_core::country::BlockableCountry` (built only against the configured `ProtectedCountries`), `geoblock_state::store::Mutation` and `PolicyMap`, `geoblock_core::policy::effective` (stored rows are overridden) |
+| A change of the protected countries rebuilds the maps | `geoblock_ops::decide::plan` (`FullReason::Protected`: the proof records the set it was compiled for, another set is never a policy apply), the policy hash (`always_allow`) |
+| No change locks out a live SSH session unasked | `geoblock_ops::sshguard` (every policy command inside the store transaction, the first apply of a protected set in `reconcile_locked`); `--allow-lockout` is the only way past; `tests/netns/cli/config.sh` with real sessions |
+| An upgraded host without a configuration file behaves as before | `ProtectedCountries::default()` and `SanityLimits::builtin` (`KR`, the oracle's limits), `NftProof::protected_field` (a default proof keeps its exact form), the committed vectors and goldens |
 | Same verdict as the Python implementation | `geoblock_core::verdict::decide` (literal model of its rule list), property tests against the kernel-order evaluation of the compiled `TablePlan` (`crates/geoblock-core/tests/common`), the committed verdict vectors |
 | State readable by the Python implementation | vector tests in `geoblock-state` and `geoblock-dataset` (formats recorded from it) |
 | Foreign tables never change | namespace suites compare the foreign view byte for byte around every step |
@@ -87,7 +97,9 @@ Everything that changes a kernel runs inside `unshare --net --mount` through
   database, `tests/netns/ops/state_reader.py`).
 - `availability`: a prober connects from a protected-country source during every kind of change.
 - `cli`: the boot path and CLI scenarios of the `nft-geoblock` binary in a namespace, the
-  README's first run with `block-all --except` as the first policy command among them.
+  README's first run with `block-all --except` as the first policy command among them, and
+  the configuration file with other protected countries and the SSH pre-check against real
+  sessions (`tests/netns/cli/config.sh`).
 
 No suite is ever skipped: each one passes or fails, and none needs anything outside this
 repository. Dataset bundles for the suites come from `tests/netns/fixtures/dataset_format.py`,
@@ -116,7 +128,9 @@ Reading live state is fine: `nft-geoblock status --json`, `nft-geoblock doctor -
   kernel state, drift, dataset age, lock holder, unit states, hooks, the four log files, recent
   operations, `problems[]` with machine codes).
 - Policy: `nft-geoblock allow|block CC [--duration 30m|24h|7d|1w]`, `nft-geoblock remove CC`, `nft-geoblock allow-all`,
-  `nft-geoblock block-all [--except CC]`, `nft-geoblock list --json [--filter TEXT]`.
+  `nft-geoblock block-all [--except CC]`, `nft-geoblock list --json [--filter TEXT]`; each writer takes
+  `--allow-lockout` (see "The SSH pre-check").
+- Configuration: `nft-geoblock config --json` (every setting, its value, its source; no root).
 - Why a packet is treated as it is: `nft-geoblock explain <address> --json`; counters:
   `nft-geoblock counters --json`.
 - Logs: `nft-geoblock logs [--json] --stream drop|access|ops|update|all --lines N [--follow]`
@@ -137,6 +151,69 @@ A command that needs root refuses a non-root caller with exit 6 before it opens 
 `install_transaction_pending`; the Python implementation lets some phases through), with one
 exception: at boot, with the marker present and no owned table, `admin boot-restore` installs
 the rescue table (when the sshd ports are known) and reports `degraded`.
+
+## Configuration
+
+Resolution order, later wins: built-in default, the configuration file, the `GEOBLOCK_*`
+variable. The file is a strict TOML front end to the variables (`geoblock_state::config`
+lowers each key into its variable; `Settings::from_map` and `Programs::from_map` resolve the
+merged map), so a setting has one meaning whatever its source.
+
+- File: `GEOBLOCK_CONFIG` when set (it must exist); else `/etc/nft-geoblock/config.toml` with
+  the default state directory, else `<state dir>/config.toml` (as for the logs: pointing only
+  the state directory elsewhere never reads the host's `/etc`). Absent = every default. It
+  must be a regular file owned by root or the effective user, not writable by group or
+  others. `config/config.toml` is the template (every key commented out with its default;
+  `geoblock_state::config` tests that it says the truth).
+- Keys: `protected_countries` (array of codes; at least one, none twice;
+  `GEOBLOCK_PROTECTED_COUNTRIES`, comma-separated); `[dataset.sanity.<CC>]` `min_ipv4_ranges`,
+  `max_ipv4_addresses` for a protected `<CC>` (`GEOBLOCK_<CC>_MIN_IPV4_THRESHOLD`,
+  `GEOBLOCK_<CC>_MAX_IPV4_ADDRESSES`; only `KR` has built-in limits, 1000 and 268435456);
+  `[logging] accept_log_rate`; `[reconcile] deep_interval`, `lock_timeout`; `[update]
+  lock_timeout`; `[paths]` and `[programs]`, one key per path variable
+  (`geoblock_state::config::KEYS` is the table).
+- Strict: an unknown key, a wrong type, an invalid, repeated or missing country code, a sanity
+  table of a country the file does not protect, a negative duration, an unusable rate, a
+  relative path: `invalid_config` (exit 1) naming the file and the key, for every command
+  that reads settings. The environment keeps the oracle's lenient fallbacks (an unusable deep
+  interval or accept-log rate falls back to its default); the file never falls back.
+- The units set `GEOBLOCK_VAR_DIR` and `GEOBLOCK_LOG_DIR` (their sandbox writes nowhere else),
+  so the file cannot move those two for the units.
+- A change of `protected_countries` is a policy change: the next reconcile applies in full
+  (`protected countries changed`). A country that left the set follows its stored rule, or
+  the default block.
+- Error codes `dataset_kr_sanity` and `dataset_kr_ceiling` keep their names (codes never
+  change); they report the sanity limits of whichever protected country failed.
+
+## The SSH pre-check
+
+`geoblock_ops::sshguard`. A live session is an `SSH_CONNECTION` in some process environment
+whose four values are an ESTABLISHED connection in `net/tcp`/`net/tcp6`
+(`geoblock_kernel::sessions`; a peer that never logged in, a stale variable and another
+namespace's session are not sessions). Its source is judged as a new connection by
+`verdict::decide` over the active dataset.
+
+- Policy commands: the check runs inside the store transaction, on the rows as they would be
+  committed; a refusal (`ssh_lockout`, exit 6) rolls the transaction back. Refused when the
+  new shape drops a source the shape in force accepts (any source, when nothing was ever
+  applied: no `active_policy_hash`).
+- `reconcile`, `update`, `admin boot-restore`: checked only before an apply that enforces the
+  configured protected countries for the first time (nothing ever applied, or the proof was
+  compiled for another set), against the shape in force in the same way. Any other apply
+  (expiry, new dataset, drift, reboot) is never held back by who is logged in. At boot a
+  refusal installs nothing, not even the rescue table.
+- `--allow-lockout` skips the check. The units never pass it and do not need to: their
+  sandbox (capability bounding set, `ProtectProc=invisible`) cannot read other processes'
+  environments, so they see no session. Enable them after a command run from a session has
+  applied the table, as the README's first run does.
+- Exempt: loopback sessions (a loopback source or the host's own address), static networks,
+  protected countries. The dataset is loaded only when a source needs a country lookup.
+- The check never selects a protected country from a session's address.
+- `GEOBLOCK_PROC_DIR` (`paths.proc_dir`, default `/proc`) is where sessions are read; tests
+  point it at a private directory (`geoblock_kernel::sessions::fixture`) so the sessions of
+  the machine running them are never seen. `Settings::for_var_dir` does that by itself.
+- `doctor`: `ssh.sessions` (source, country, verdict under the desired policy) and the
+  problem `ssh_session_blocked`; `config` (the file that was read, the protected countries).
 
 ## Log records
 
@@ -195,7 +272,7 @@ counted on stderr.
 `filter - 10`, before iptables-nft `filter` at 0), policy accept:
 
 1. `ct state established,related accept`
-2. `ip saddr vmap @always4` / `ip6 saddr vmap @always6` (protected country)
+2. `ip saddr vmap @always4` / `ip6 saddr vmap @always6` (protected countries)
 3. `iifname "lo" accept`
 4. `ip saddr vmap @src4` / `ip6 saddr vmap @src6` (static networks, then countries)
 5. `goto dflt4` / `goto dflt6`
@@ -225,6 +302,8 @@ does.
 | Script type and owned-table validation | `crates/geoblock-core/src/script.rs` |
 | Kernel log record (JSONL) | `crates/geoblock-core/src/logline.rs` |
 | Paths and knobs from the environment | `crates/geoblock-state/src/settings.rs` |
+| Configuration file (location, strict parsing, lowering into variables) | `crates/geoblock-state/src/config.rs`; the template `config/config.toml` |
+| Live SSH sessions; the SSH pre-check | `crates/geoblock-kernel/src/sessions.rs`; `crates/geoblock-ops/src/sshguard.rs` |
 | SQLite store, writer lock, operation log | `crates/geoblock-state/src/{store,lock,oplog}.rs` |
 | Dataset bundles, publication journal, fetch, MMDB conversion | `crates/geoblock-dataset/src/` |
 | Running nft, netlink reads, verification, foreign view | `crates/geoblock-kernel/src/{nft,verify,foreign}.rs`, `crates/geoblock-kernel/src/netlink/` |
@@ -243,6 +322,10 @@ all four <- `geoblock-ops` <- `nft-geoblock`. `geoblock-core` does no I/O; `geob
   text, data such as country names. Non-English text appears only in test data that reproduces
   the oracle's own output.
 - Every source file starts with a `//! Contract:` comment. Keep it true.
+- A new setting: a variable in `Settings::from_map` (or `Programs`), its key in
+  `geoblock_state::config::KEYS`, its value in `geoblock_ops::config::fixed_value`, a
+  commented line in `config/config.toml`, a row in the README table. The tests of
+  `geoblock_state::config` and `geoblock_ops::config` fail when one of them is missing.
 - A new error: add a variant to that crate's error enum and to its `Code` enum (`as_str` text,
   `ALL`); the compiler then asks for its class in `geoblock_ops::Code::class`. The schema test
   and `docs/cli-schema.md` (`scripts/check-docs.sh --write`) pick it up.
@@ -258,7 +341,8 @@ all four <- `geoblock-ops` <- `nft-geoblock`. `geoblock-core` does no I/O; `geob
   runs the tool; it is not part of `scripts/check.sh` (root and systemd). A longer timeout in
   the code needs a longer `TimeoutStartSec` (`cargo test -p geoblock-ops unit_limits`).
 - A change to the README's install or first-run steps, to a unit's `[Unit]` or `[Install]`
-  section, to the syslog-ng snippet or the logrotate file: run `tests/install/run.sh` as root.
+  section, to the syslog-ng snippet, the logrotate file or the configuration template: run
+  `tests/install/run.sh` as root.
   It follows the README on a fresh Debian container booted with systemd (its own network
   namespace, not privileged, `/proc/sys` read-only), downloads the real dataset, enables the
   units, sends kernel-format lines through the log pipeline, rotates, and restarts the

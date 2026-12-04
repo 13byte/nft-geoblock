@@ -170,8 +170,8 @@ fn record(
     );
     record::drift_without_proof(store, &detail, now)?;
     let options = ReconcileOptions {
-        deep: false,
         force_full: true,
+        ..ReconcileOptions::default()
     };
     if let Err(error) = reconcile_locked(ctx, store, lock, oplog, options, now) {
         // The failed apply recorded its own observation; the drift found above still holds.
@@ -267,6 +267,7 @@ mod tests {
             layout: 1,
             overlap_free: true,
             accept_log_rate: None,
+            protected: None,
         };
         // The lock cannot be re-taken.
         let held = WriterLock::acquire(&ctx.settings, None).unwrap();

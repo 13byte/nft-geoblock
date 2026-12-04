@@ -32,11 +32,9 @@ pub fn reply(out: Out, report: &ReconcileReport) -> Reply {
 pub fn run(
     ctx: &Ctx,
     out: Out,
-    deep: bool,
-    force_full: bool,
+    options: ReconcileOptions,
     now: UtcSecond,
 ) -> Result<Reply, CliError> {
-    let options = ReconcileOptions { deep, force_full };
     let mut log = OpLog::start(&ctx.settings, out.command);
     match geoblock_ops::reconcile(ctx, &mut log, options, now) {
         Ok(report) => {

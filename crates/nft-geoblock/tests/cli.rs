@@ -4,7 +4,9 @@
 //! `logs --follow` ending when its reader goes away.
 //! Inputs: the built binary (`CARGO_BIN_EXE_nft-geoblock`), private directories under the temp dir.
 //! Invariants: the child environment is cleared except `PATH` and the `GEOBLOCK_*` variables set
-//! here, so the host's state and logs are never read; nothing outside the temp dir is written.
+//! here, so the host's state, logs, configuration file (looked for in the state directory, as
+//! for every state directory that is not the default one) and SSH sessions (a private proc
+//! directory) are never read; nothing outside the temp dir is written.
 //! Must not: run as a kernel test (no command here reaches `nft`).
 
 #![allow(clippy::unwrap_used, clippy::panic)]
@@ -19,6 +21,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use geoblock_core::canon::Sha256Hex;
+use geoblock_core::country::KR;
 use geoblock_core::time::UtcSecond;
 use geoblock_dataset::{RawCountry, SourceInfo, encode_dataset, publish};
 use geoblock_state::{Settings, Store, WriterLock};
@@ -69,8 +72,16 @@ fn nft_geoblock_with(args: &[&str], dir: Option<&Path>, extra: &[(&str, &OsStr)]
     );
     command
         .env("GEOBLOCK_VAR_DIR", &base)
-        .env("GEOBLOCK_LOG_DIR", base.join("logs"));
+        .env("GEOBLOCK_LOG_DIR", base.join("logs"))
+        .env("GEOBLOCK_PROC_DIR", base.join("proc"));
     command.output().unwrap()
+}
+
+/// Write a configuration file with the mode an administrator gives it, whatever the umask of
+/// the test run (a group-writable file would be refused).
+fn write_config(path: &Path, text: &str) {
+    std::fs::write(path, text).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644)).unwrap();
 }
 
 fn code(output: &Output) -> i32 {
@@ -161,16 +172,36 @@ fn unknown_command_is_a_usage_error_in_both_modes() {
 fn protected_country_is_refused_before_touching_anything() {
     let dir = TempDir::new("block-kr");
     let state = dir.path().join("state");
+    // Which country is protected is configuration, so the command needs root like every
+    // writer; either way it fails before anything exists.
+    let refused = if is_root() {
+        (2, "protected_country")
+    } else {
+        (6, "not_root")
+    };
     let output = nft_geoblock(&["block", "KR", "--json"], Some(&state));
-    assert_eq!(code(&output), 2);
-    assert_eq!(error_code(&output), "protected_country");
+    assert_eq!((code(&output), error_code(&output).as_str()), refused);
     assert_eq!(document(&output)["command"], "block");
+    // The configured protected countries are the ones refused.
+    let us: &[(&str, &OsStr)] = &[("GEOBLOCK_PROTECTED_COUNTRIES", OsStr::new("US,DE"))];
+    for country in ["US", "de"] {
+        let output = nft_geoblock_with(&["block", country, "--json"], Some(&state), us);
+        assert_eq!((code(&output), error_code(&output).as_str()), refused);
+    }
     assert!(!state.exists(), "nothing was created");
     assert_eq!(
         std::fs::read_dir(dir.path()).unwrap().count(),
         0,
         "no log either"
     );
+    // KR is an ordinary country there: the request gets as far as the missing database.
+    if is_root() {
+        let output = nft_geoblock_with(&["block", "KR", "--json"], Some(&state), us);
+        assert_eq!(
+            (code(&output), error_code(&output).as_str()),
+            (6, "database_unavailable")
+        );
+    }
 }
 
 #[test]
@@ -308,6 +339,244 @@ fn check_reports_a_rejected_script_and_fails_when_nft_cannot_run() {
     assert_eq!(error_code(&output), "program_failed");
 }
 
+#[test]
+fn config_shows_every_setting_and_where_it_comes_from() {
+    let dir = TempDir::new("config");
+    let var = dir.path().display().to_string();
+    let entry = |doc: &Value, key: &str| -> (Value, String) {
+        let entries = doc["data"]["entries"].as_array().unwrap();
+        let found = entries.iter().find(|entry| entry["key"] == key);
+        let found = found.unwrap_or_else(|| panic!("no entry {key}: {doc}"));
+        (
+            found["value"].clone(),
+            found["source"].as_str().unwrap().to_owned(),
+        )
+    };
+    let json = |text: &str| -> Value { serde_json::from_str(text).unwrap() };
+
+    // No file: the defaults of an installation that was never configured. No root needed.
+    let output = nft_geoblock(&["config", "--json"], Some(dir.path()));
+    assert_eq!(
+        code(&output),
+        0,
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let doc = document(&output);
+    assert_eq!(doc["command"], "config");
+    assert_eq!(doc["data"]["file"], format!("{var}/config.toml"));
+    assert_eq!(doc["data"]["file_present"], false);
+    assert_eq!(
+        entry(&doc, "protected_countries"),
+        (json(r#"["KR"]"#), "default".to_owned())
+    );
+    assert_eq!(
+        entry(&doc, "dataset.sanity.KR.min_ipv4_ranges"),
+        (json("1000"), "default".to_owned())
+    );
+    assert_eq!(
+        entry(&doc, "dataset.sanity.KR.max_ipv4_addresses"),
+        (json("268435456"), "default".to_owned())
+    );
+    assert_eq!(
+        entry(&doc, "paths.var_dir"),
+        (Value::from(var.clone()), "env".to_owned())
+    );
+    assert_eq!(
+        entry(&doc, "paths.proc_dir"),
+        (Value::from(format!("{var}/proc")), "env".to_owned())
+    );
+
+    // The file, then the environment over the file.
+    write_config(
+        &dir.path().join("config.toml"),
+        "protected_countries = [\"US\", \"DE\"]\n\n[dataset.sanity.US]\nmin_ipv4_ranges = 20000\n\
+         \n[logging]\naccept_log_rate = \"5/sec\"\n",
+    );
+    let doc = document(&nft_geoblock(&["config", "--json"], Some(dir.path())));
+    assert_eq!(doc["data"]["file_present"], true);
+    assert_eq!(
+        entry(&doc, "protected_countries"),
+        (json(r#"["DE","US"]"#), "file".to_owned())
+    );
+    assert_eq!(
+        entry(&doc, "dataset.sanity.US.min_ipv4_ranges"),
+        (json("20000"), "file".to_owned())
+    );
+    assert_eq!(
+        entry(&doc, "dataset.sanity.DE.max_ipv4_addresses"),
+        (Value::Null, "default".to_owned())
+    );
+    assert_eq!(
+        entry(&doc, "logging.accept_log_rate"),
+        (Value::from("5/sec"), "file".to_owned())
+    );
+    let over: &[(&str, &OsStr)] = &[
+        ("GEOBLOCK_PROTECTED_COUNTRIES", OsStr::new("JP")),
+        ("GEOBLOCK_ACCEPT_LOG_RATE", OsStr::new("2/hour")),
+    ];
+    let doc = document(&nft_geoblock_with(
+        &["config", "--json"],
+        Some(dir.path()),
+        over,
+    ));
+    assert_eq!(
+        entry(&doc, "protected_countries"),
+        (json(r#"["JP"]"#), "env".to_owned())
+    );
+    assert_eq!(
+        entry(&doc, "logging.accept_log_rate"),
+        (Value::from("2/hour"), "env".to_owned())
+    );
+
+    // Text: the file line, then one aligned row per setting.
+    let text = nft_geoblock(&["config"], Some(dir.path()));
+    let text = String::from_utf8(text.stdout).unwrap();
+    let mut lines = text.lines();
+    assert_eq!(
+        lines.next(),
+        Some(format!("config file: {var}/config.toml").as_str())
+    );
+    assert!(lines.next().unwrap().starts_with("KEY "), "{text}");
+    let row: Vec<&str> = lines.next().unwrap().split_whitespace().collect();
+    assert_eq!(
+        row,
+        [
+            "protected_countries",
+            r#"["DE","US"]"#,
+            "file",
+            "GEOBLOCK_PROTECTED_COUNTRIES"
+        ]
+    );
+
+    // A file named explicitly wins over the one beside the state.
+    let other = dir.path().join("other.toml");
+    write_config(&other, "protected_countries = [\"FR\"]\n");
+    let named: &[(&str, &OsStr)] = &[("GEOBLOCK_CONFIG", other.as_os_str())];
+    let doc = document(&nft_geoblock_with(
+        &["config", "--json"],
+        Some(dir.path()),
+        named,
+    ));
+    assert_eq!(doc["data"]["file"], other.display().to_string());
+    assert_eq!(
+        entry(&doc, "protected_countries"),
+        (json(r#"["FR"]"#), "file".to_owned())
+    );
+}
+
+#[test]
+fn an_invalid_configuration_fails_every_command_and_names_the_key() {
+    let dir = TempDir::new("config-invalid");
+    let file = dir.path().join("config.toml");
+    for (content, needle) in [
+        (
+            "protected_countries = [\"kr\"]\n",
+            "protected_countries[0]: \"kr\" is not a country code",
+        ),
+        ("protected_countries = []\n", "at least one country"),
+        ("protected = [\"KR\"]\n", "unknown key protected"),
+        ("[paths]\nstate = \"/x\"\n", "unknown key paths.state"),
+        (
+            "[dataset.sanity.US]\nmin_ipv4_ranges = 1\n",
+            "US is not in protected_countries",
+        ),
+        ("protected_countries = [\"KR\"\n", "line 1: "),
+    ] {
+        write_config(&file, content);
+        // Commands that need no root: the configuration is read before anything else.
+        for args in [
+            &["config", "--json"][..],
+            &["list", "--json"],
+            &["explain", "192.0.2.1", "--json"],
+        ] {
+            let output = nft_geoblock(args, Some(dir.path()));
+            assert_eq!(
+                (code(&output), error_code(&output).as_str()),
+                (1, "invalid_config"),
+                "{content:?} {args:?}"
+            );
+            let message = document(&output)["error"]["message"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            assert!(message.contains(needle), "{content:?}: {message}");
+            assert!(message.contains(&file.display().to_string()), "{message}");
+        }
+    }
+    // Commands that never read the configuration still work.
+    for args in [&["version", "--json"][..], &["schema", "--json"], &["help"]] {
+        assert_eq!(code(&nft_geoblock(args, Some(dir.path()))), 0, "{args:?}");
+    }
+    // An invalid variable is refused like before.
+    std::fs::remove_file(&file).unwrap();
+    let bad: &[(&str, &OsStr)] = &[("GEOBLOCK_PROTECTED_COUNTRIES", OsStr::new("kr"))];
+    let output = nft_geoblock_with(&["config", "--json"], Some(dir.path()), bad);
+    assert_eq!(
+        (code(&output), error_code(&output).as_str()),
+        (1, "invalid_setting")
+    );
+    // A file that others can write is not trusted.
+    std::fs::write(&file, "").unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o666)).unwrap();
+    let output = nft_geoblock(&["config", "--json"], Some(dir.path()));
+    assert_eq!(error_code(&output), "invalid_config");
+    let message = document(&output)["error"]["message"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(message.contains("writable by group or others"), "{message}");
+}
+
+#[test]
+fn the_protected_countries_of_the_configuration_lead_the_list() {
+    let dir = TempDir::new("list-protected");
+    fixture(dir.path());
+    write_config(
+        &dir.path().join("config.toml"),
+        "protected_countries = [\"DE\"]\n",
+    );
+    let doc = document(&nft_geoblock(&["list", "--json"], Some(dir.path())));
+    let rows = doc["data"]["countries"].as_array().unwrap();
+    let view: Vec<(&str, &str)> = rows
+        .iter()
+        .map(|row| {
+            (
+                row["code"].as_str().unwrap(),
+                row["action"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    // DE is always allowed now and KR an ordinary, blocked country.
+    assert_eq!(view, [("DE", "allow"), ("KR", "block"), ("US", "block")]);
+    let explain = |address: &str| {
+        let output = nft_geoblock(&["explain", address, "--json"], Some(dir.path()));
+        let data = document(&output)["data"].clone();
+        (
+            data["matched"].as_str().unwrap().to_owned(),
+            data["verdict"].as_str().unwrap().to_owned(),
+            data["log_prefix"].as_str().unwrap().to_owned(),
+        )
+    };
+    let triple = |a: &str, b: &str, c: &str| (a.to_owned(), b.to_owned(), c.to_owned());
+    assert_eq!(
+        explain("198.51.100.9"),
+        triple("protected", "accept", "GEOBLOCK-ACCEPT-DE: ")
+    );
+    assert_eq!(
+        explain("203.0.113.9"),
+        triple("country", "drop", "GEOBLOCK-DROP-KR: ")
+    );
+    // A protected country must have ranges in both families, whichever country it is: US
+    // has no IPv6 range in this dataset.
+    let us: &[(&str, &OsStr)] = &[("GEOBLOCK_PROTECTED_COUNTRIES", OsStr::new("US"))];
+    let output = nft_geoblock_with(&["explain", "198.18.0.9", "--json"], Some(dir.path()), us);
+    assert_eq!(
+        (code(&output), error_code(&output).as_str()),
+        (1, "protected_country_without_ranges")
+    );
+}
+
 fn raw(entries: &[(&str, &[&str], &[&str])]) -> BTreeMap<String, RawCountry> {
     entries
         .iter()
@@ -324,7 +593,7 @@ fn raw(entries: &[(&str, &[&str], &[&str])]) -> BTreeMap<String, RawCountry> {
 /// A state directory with a database and a published dataset of KR, DE and US.
 fn fixture(dir: &Path) {
     let mut settings = Settings::for_var_dir(dir).unwrap();
-    settings.kr_min_ipv4_threshold = 1;
+    settings.sanity.entry(KR).or_default().min_ipv4_ranges = Some(1);
     Store::create_or_migrate(&settings.db_path, false).unwrap();
     let mut store = Store::open(&settings).unwrap();
     let lock = WriterLock::acquire(&settings, Some(Duration::ZERO)).unwrap();

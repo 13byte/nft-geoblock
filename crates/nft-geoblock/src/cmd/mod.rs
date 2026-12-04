@@ -2,9 +2,9 @@
 //! Inputs: the `Invocation`, the process environment, stdout for streaming commands.
 //! Outputs: a `Reply` (what to print and the exit status) or a `CliError`.
 //! Invariants: a command whose spec says `needs_root` fails with `not_root` for a non-root
-//! caller before the environment is read or anything is opened; the `GEOBLOCK_*` variables are
-//! resolved only by commands that build a `Ctx` (`help`, `version`, `schema` and
-//! `admin probe-tcp` never read them); the clock is read once per command,
+//! caller before the environment is read or anything is opened; the `GEOBLOCK_*` variables and
+//! the configuration file they locate are resolved only by commands that build a `Ctx` and by
+//! `config` (`help`, `version`, `schema` and `admin probe-tcp` never read them); the clock is read once per command,
 //! by the caller, and passed down; writer commands open the operation log before calling
 //! `geoblock-ops` and finish it after rendering (ok when the exit status is 0; a failure with
 //! its error code); JSON or text is chosen once from `GlobalOptions::json`.
@@ -13,6 +13,7 @@
 
 pub mod admin;
 pub mod check;
+pub mod config;
 pub mod counters;
 pub mod doctor;
 pub mod explain;
@@ -30,7 +31,7 @@ use std::ffi::OsString;
 
 use geoblock_core::script::NftScript;
 use geoblock_core::time::UtcSecond;
-use geoblock_ops::{Ctx, ErrorClass, OpsError};
+use geoblock_ops::{Ctx, ErrorClass, OpsError, ReconcileOptions};
 use geoblock_state::StateError;
 use geoblock_state::oplog::OpLog;
 use serde::Serialize;
@@ -120,9 +121,9 @@ pub fn nft_geoblock_env(
     Ok(map)
 }
 
-/// The `Ctx` for this invocation.
+/// The `Ctx` for this invocation: the configuration file, overridden by the environment.
 pub fn context(env: Vec<(OsString, OsString)>) -> Result<Ctx, CliError> {
-    Ok(Ctx::from_map(&nft_geoblock_env(env)?)?)
+    Ok(Ctx::load(&nft_geoblock_env(env)?)?)
 }
 
 /// Run a writer: open the operation log, call `geoblock-ops`, render, finish the log (ok when
@@ -186,7 +187,11 @@ pub fn execute(
             action,
             kind,
         } => list::run(&ctx()?, out, now, filter.as_deref(), *action, *kind),
-        Command::Policy(request) => policy::run(&ctx()?, out, request, now),
+        Command::Policy {
+            request,
+            allow_lockout,
+        } => policy::run(&ctx()?, out, request, *allow_lockout, now),
+        Command::Config => Ok(config::run(&ctx()?, out)),
         Command::Explain { address } => explain::run(&ctx()?, out, address, now),
         Command::Counters { nonzero } => counters::run(&ctx()?, out, *nonzero),
         Command::Render {
@@ -194,10 +199,23 @@ pub fn execute(
             include_script,
         } => render::run(&ctx()?, out, *kind, *include_script, now),
         Command::Check => check::run(&ctx()?, out, now),
-        Command::Reconcile { deep, force_full } => {
-            reconcile::run(&ctx()?, out, *deep, *force_full, now)
+        Command::Reconcile {
+            deep,
+            force_full,
+            allow_lockout,
+        } => {
+            let options = ReconcileOptions {
+                deep: *deep,
+                force_full: *force_full,
+                allow_lockout: *allow_lockout,
+            };
+            reconcile::run(&ctx()?, out, options, now)
         }
-        Command::Update { apply, url } => update::run(&ctx()?, out, *apply, url.as_deref(), now),
+        Command::Update {
+            apply,
+            allow_lockout,
+            url,
+        } => update::run(&ctx()?, out, *apply, *allow_lockout, url.as_deref(), now),
         Command::AdminBootRestore => admin::boot_restore(&ctx()?, out, now),
         Command::AdminRecoverPublication => admin::recover_publication(&ctx()?, out),
         Command::AdminMigrateDb {

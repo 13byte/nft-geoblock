@@ -1,6 +1,7 @@
 //! Contract: effective rule per catalog country, a pure port of `store.py`
 //! `get_effective_rules` (action) and `list_countries_with_status` (kind, expiry).
-//! Inputs: the catalog (the `countries` table), permanent policies, overrides, `now`.
+//! Inputs: the catalog (the `countries` table), permanent policies, overrides, the protected
+//! countries, `now`.
 //! Outputs: one `EffectiveRule` per catalog country, nothing else (rows naming a country outside
 //! the catalog are ignored, as the oracle's `if code in rules` does).
 //! Invariants: precedence is default (`allow` for protected, else `block`) < permanent policy <
@@ -14,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Serialize;
 
 use crate::action::{Action, RuleKind};
-use crate::country::CountryCode;
+use crate::country::{CountryCode, ProtectedCountries};
 use crate::time::UtcSecond;
 
 /// One stored override row.
@@ -40,6 +41,7 @@ pub fn effective_rules(
     catalog: &BTreeSet<CountryCode>,
     policies: &BTreeMap<CountryCode, Action>,
     overrides: &[OverrideInput],
+    protected: &ProtectedCountries,
     now: UtcSecond,
 ) -> BTreeMap<CountryCode, EffectiveRule> {
     let mut active: Vec<&OverrideInput> = overrides
@@ -55,7 +57,7 @@ pub fn effective_rules(
     catalog
         .iter()
         .map(|&code| {
-            let rule = if code.is_protected() {
+            let rule = if protected.contains(code) {
                 EffectiveRule {
                     action: Action::Allow,
                     kind: RuleKind::Default,
@@ -100,7 +102,7 @@ mod tests {
 
     use super::{EffectiveRule, OverrideInput, actions, effective_rules};
     use crate::action::{Action, RuleKind};
-    use crate::country::{CountryCode, KR};
+    use crate::country::{CountryCode, KR, ProtectedCountries};
     use crate::time::UtcSecond;
 
     fn cc(text: &str) -> CountryCode {
@@ -163,7 +165,8 @@ mod tests {
                 expires_at: at(900),
             },
         ];
-        let rules = effective_rules(&catalog, &policies, &overrides, at(100));
+        let protected = ProtectedCountries::default();
+        let rules = effective_rules(&catalog, &policies, &overrides, &protected, at(100));
         let expected = BTreeMap::from([
             (KR, rule(Action::Allow, RuleKind::Default, None)),
             (cc("US"), rule(Action::Allow, RuleKind::Permanent, None)),
@@ -178,5 +181,17 @@ mod tests {
         assert_eq!(plain.get(&KR), Some(&Action::Allow));
         assert_eq!(plain.len(), 5);
         assert!(!plain.contains_key(&cc("XX")));
+
+        // Another protected set: its stored block is overridden, and KR follows its own rows.
+        let protected = ProtectedCountries::new([cc("JP")]).unwrap_or_default();
+        let rules = effective_rules(&catalog, &policies, &overrides, &protected, at(100));
+        assert_eq!(
+            rules.get(&cc("JP")),
+            Some(&rule(Action::Allow, RuleKind::Default, None))
+        );
+        assert_eq!(
+            rules.get(&KR),
+            Some(&rule(Action::Block, RuleKind::Override, Some(500)))
+        );
     }
 }

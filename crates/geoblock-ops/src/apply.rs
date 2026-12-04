@@ -13,7 +13,8 @@
 //! desired dataset, layout and policy markers in both families and no rescue marker; a policy
 //! apply keeps `elements`, `kernel_counts`, `deep_at` and `accept_log_rate` (the maps and the
 //! accept-log sets are untouched; a different rate never reaches a policy apply); a full apply
-//! records the rate it rendered; a failed `nft -f` leaves the previous table (nft transactions
+//! records the rate it rendered and the protected countries it compiled for (a policy apply
+//! keeps them: a different protected set never reaches a policy apply); a failed `nft -f` leaves the previous table (nft transactions
 //! are atomic); every failure returns the error.
 //! Must not: write the database; apply anything but an `NftScript` from `geoblock-core`.
 
@@ -160,6 +161,7 @@ pub(crate) fn full(
             let plan = compile(
                 &dataset,
                 &desired.view.actions,
+                &ctx.settings.protected,
                 ctx.settings.accept_log_rate,
             )?;
             if plan.policy_hash() != &desired.policy_hash {
@@ -209,6 +211,7 @@ pub(crate) fn full(
                 layout: LAYOUT_VERSION,
                 overlap_free: plan.overlap_free(),
                 accept_log_rate: Some(ctx.settings.accept_log_rate.as_python()),
+                protected: NftProof::protected_field(&ctx.settings.protected),
             })
         },
         |p| StepDetail::FullVerified {
@@ -244,6 +247,7 @@ pub(crate) fn policy(
                 desired.dataset_sha256(),
                 &desired.catalog,
                 &desired.view.actions,
+                &ctx.settings.protected,
                 ctx.settings.accept_log_rate,
             )
             .map_err(OpsError::from)

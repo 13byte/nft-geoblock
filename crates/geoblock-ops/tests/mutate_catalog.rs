@@ -3,7 +3,8 @@
 //! the catalog rewrite), `apply_request` repairs the catalog first, as the oracle's
 //! `repair_active_catalog`.
 //! Inputs: a temporary state directory, two published datasets, `nft` and `sshd` replaced by
-//! `/bin/false` (the kernel is never written; the apply fails and the change is saved).
+//! `/bin/false` (the kernel is never written; the apply fails and the change is saved), an
+//! absent proc directory (no session of the machine running the test is ever seen).
 //! Outputs: assertions on the stored policies.
 //! Must not: write outside the temporary directory or run a kernel-changing program.
 
@@ -70,6 +71,10 @@ fn a_request_is_validated_against_the_repaired_catalog() {
             var.join("logs").display().to_string(),
         ),
         ("GEOBLOCK_KR_MIN_IPV4_THRESHOLD".to_owned(), "1".to_owned()),
+        (
+            "GEOBLOCK_PROC_DIR".to_owned(),
+            var.join("proc").display().to_string(),
+        ),
         ("GEOBLOCK_NFT".to_owned(), "/bin/false".to_owned()),
         ("GEOBLOCK_SSHD".to_owned(), "/bin/false".to_owned()),
     ]);
@@ -93,7 +98,7 @@ fn a_request_is_validated_against_the_repaired_catalog() {
         .unwrap();
 
     let mut oplog = OpLog::start(&ctx.settings, "allow-all");
-    let result = apply_request(&ctx, &mut oplog, &PolicyRequest::AllowAll, now);
+    let result = apply_request(&ctx, &mut oplog, &PolicyRequest::AllowAll, false, now);
     assert_eq!(
         result
             .as_ref()

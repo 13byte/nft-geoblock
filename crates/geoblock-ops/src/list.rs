@@ -29,7 +29,8 @@ pub struct CountryRow {
 /// Effective rules of every catalog country (see the module contract).
 pub fn list(ctx: &Ctx, now: UtcSecond) -> Result<Vec<CountryRow>, OpsError> {
     let store = Store::open_read_only(&ctx.settings)?;
-    let view = policy_view(&store, now)?;
+    let protected = &ctx.settings.protected;
+    let view = policy_view(&store, protected, now)?;
     let mut rows: Vec<CountryRow> = view
         .catalog
         .counts
@@ -47,6 +48,6 @@ pub fn list(ctx: &Ctx, now: UtcSecond) -> Result<Vec<CountryRow>, OpsError> {
             })
         })
         .collect();
-    rows.sort_by_key(|row| (!row.code.is_protected(), row.code));
+    rows.sort_by_key(|row| (!protected.contains(row.code), row.code));
     Ok(rows)
 }

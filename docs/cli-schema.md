@@ -30,7 +30,7 @@ Commands: `status`, `doctor`, `check`, `reconcile`. status, doctor, check and re
 | 3 | `unhealthy` | unhealthy: status, doctor or check reported drift, a bad dataset or a rejected script, or reconcile's deep check stopped on an error (the report is still printed with ok:true), or an apply left a table that does not verify (error kernel_unhealthy) |
 | 4 | `busy` | busy: the writer lock is held by another process |
 | 5 | `saved_not_applied` | state saved but kernel apply or verification failed |
-| 6 | `precondition` | precondition: missing database or dataset, not root, installer transaction pending |
+| 6 | `precondition` | precondition: missing database or dataset, not root, installer transaction pending, a change refused by the SSH pre-check (ssh_lockout) |
 
 ## Global flags
 
@@ -81,7 +81,7 @@ Writes state: no. Needs root: no. Exit codes: 0, 1, 2, 6.
 
 allow a country, permanently or for a duration.
 
-Usage: `nft-geoblock allow CC [--duration D] [--reason TEXT]`
+Usage: `nft-geoblock allow CC [--duration D] [--reason TEXT] [--allow-lockout]`
 
 | Argument | Summary |
 |---|---|
@@ -91,6 +91,7 @@ Usage: `nft-geoblock allow CC [--duration D] [--reason TEXT]`
 |---|---|---|---|---|
 | `--duration` | `D` | no | no | temporary rule lasting D (Nm, Nh, Nd or Nw); permanent without it |
 | `--reason` | `TEXT` | no | no | free text stored with the temporary rule (needs --duration) |
+| `--allow-lockout` | - | no | no | skip the SSH pre-check: apply even when new connections from the source of a live SSH session of this host would be dropped |
 
 Writes state: yes. Needs root: yes. Exit codes: 0, 1, 2, 4, 5, 6.
 
@@ -98,7 +99,7 @@ Writes state: yes. Needs root: yes. Exit codes: 0, 1, 2, 4, 5, 6.
 
 block a country, permanently or for a duration (protected countries refused).
 
-Usage: `nft-geoblock block CC [--duration D] [--reason TEXT]`
+Usage: `nft-geoblock block CC [--duration D] [--reason TEXT] [--allow-lockout]`
 
 | Argument | Summary |
 |---|---|
@@ -108,6 +109,7 @@ Usage: `nft-geoblock block CC [--duration D] [--reason TEXT]`
 |---|---|---|---|---|
 | `--duration` | `D` | no | no | temporary rule lasting D (Nm, Nh, Nd or Nw); permanent without it |
 | `--reason` | `TEXT` | no | no | free text stored with the temporary rule (needs --duration) |
+| `--allow-lockout` | - | no | no | skip the SSH pre-check: apply even when new connections from the source of a live SSH session of this host would be dropped |
 
 Writes state: yes. Needs root: yes. Exit codes: 0, 1, 2, 4, 5, 6.
 
@@ -115,7 +117,7 @@ Writes state: yes. Needs root: yes. Exit codes: 0, 1, 2, 4, 5, 6.
 
 drop the permanent rule of a country and, unless kept, its overrides.
 
-Usage: `nft-geoblock remove CC [--keep-overrides]`
+Usage: `nft-geoblock remove CC [--keep-overrides] [--allow-lockout]`
 
 | Argument | Summary |
 |---|---|
@@ -124,6 +126,7 @@ Usage: `nft-geoblock remove CC [--keep-overrides]`
 | Flag | Value | Required | Repeatable | Summary |
 |---|---|---|---|---|
 | `--keep-overrides` | - | no | no | keep temporary rules of the country |
+| `--allow-lockout` | - | no | no | skip the SSH pre-check: apply even when new connections from the source of a live SSH session of this host would be dropped |
 
 Writes state: yes. Needs root: yes. Exit codes: 0, 1, 2, 4, 5, 6.
 
@@ -131,7 +134,11 @@ Writes state: yes. Needs root: yes. Exit codes: 0, 1, 2, 4, 5, 6.
 
 allow every country and clear temporary rules.
 
-Usage: `nft-geoblock allow-all`
+Usage: `nft-geoblock allow-all [--allow-lockout]`
+
+| Flag | Value | Required | Repeatable | Summary |
+|---|---|---|---|---|
+| `--allow-lockout` | - | no | no | skip the SSH pre-check: apply even when new connections from the source of a live SSH session of this host would be dropped |
 
 Writes state: yes. Needs root: yes. Exit codes: 0, 1, 2, 4, 5, 6.
 
@@ -139,11 +146,12 @@ Writes state: yes. Needs root: yes. Exit codes: 0, 1, 2, 4, 5, 6.
 
 block every country except protected ones and --except, clear temporary rules.
 
-Usage: `nft-geoblock block-all [--except CC]...`
+Usage: `nft-geoblock block-all [--except CC]... [--allow-lockout]`
 
 | Flag | Value | Required | Repeatable | Summary |
 |---|---|---|---|---|
 | `--except` | `CC` | no | yes | keep this country allowed (repeatable) |
+| `--allow-lockout` | - | no | no | skip the SSH pre-check: apply even when new connections from the source of a live SSH session of this host would be dropped |
 
 Writes state: yes. Needs root: yes. Exit codes: 0, 1, 2, 4, 5, 6.
 
@@ -197,12 +205,13 @@ Writes state: no. Needs root: yes. Exit codes: 0, 1, 2, 3, 6.
 
 expire overrides, verify the kernel and apply what is needed.
 
-Usage: `nft-geoblock reconcile [--deep] [--force-full]`
+Usage: `nft-geoblock reconcile [--deep] [--force-full] [--allow-lockout]`
 
 | Flag | Value | Required | Repeatable | Summary |
 |---|---|---|---|---|
 | `--deep` | - | no | no | also run the deep (element dump) verification |
 | `--force-full` | - | no | no | apply the full table even when it verifies |
+| `--allow-lockout` | - | no | no | skip the SSH pre-check: apply even when new connections from the source of a live SSH session of this host would be dropped |
 
 Writes state: yes. Needs root: yes. Exit codes: 0, 1, 2, 3, 4, 6.
 
@@ -210,14 +219,23 @@ Writes state: yes. Needs root: yes. Exit codes: 0, 1, 2, 3, 4, 6.
 
 fetch, validate and publish a dataset, then reconcile.
 
-Usage: `nft-geoblock update [--no-apply] [--url URL]`
+Usage: `nft-geoblock update [--no-apply] [--url URL] [--allow-lockout]`
 
 | Flag | Value | Required | Repeatable | Summary |
 |---|---|---|---|---|
 | `--no-apply` | - | no | no | publish the dataset only; do not change the kernel |
 | `--url` | `URL` | no | no | download from URL instead of the configured source |
+| `--allow-lockout` | - | no | no | skip the SSH pre-check: apply even when new connections from the source of a live SSH session of this host would be dropped |
 
 Writes state: yes. Needs root: yes. Exit codes: 0, 1, 2, 3, 4, 5, 6.
+
+### `nft-geoblock config`
+
+the effective configuration: every setting, its value and whether it comes from the built-in default, the configuration file or the environment.
+
+Usage: `nft-geoblock config`
+
+Writes state: no. Needs root: no. Exit codes: 0, 1, 2.
 
 ### `nft-geoblock logs`
 
@@ -350,6 +368,7 @@ Writes state: no. Needs root: yes. Exit codes: 0, 1, 2, 6.
 | `invalid_action` | `usage` | 2 |
 | `invalid_address` | `usage` | 2 |
 | `invalid_cidr` | `usage` | 2 |
+| `invalid_config` | `failed` | 1 |
 | `invalid_country_code` | `usage` | 2 |
 | `invalid_duration` | `usage` | 2 |
 | `invalid_persisted_expiry` | `failed` | 1 |
@@ -392,6 +411,7 @@ Writes state: no. Needs root: yes. Exit codes: 0, 1, 2, 6.
 | `revision_conflict` | `failed` | 1 |
 | `saved_not_applied` | `saved_not_applied` | 5 |
 | `sqlite_error` | `failed` | 1 |
+| `ssh_lockout` | `precondition` | 6 |
 | `sshd_config_invalid` | `failed` | 1 |
 | `unexpected_argument` | `usage` | 2 |
 | `unknown_command` | `usage` | 2 |

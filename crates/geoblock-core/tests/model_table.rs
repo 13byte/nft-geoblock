@@ -10,7 +10,7 @@ mod common;
 use common::{cc, dataset, packet, rules};
 use geoblock_core::action::{Action, Verdict};
 use geoblock_core::compile::plan::compile;
-use geoblock_core::country::KR;
+use geoblock_core::country::{KR, ProtectedCountries};
 use geoblock_core::dataset::DatasetRanges;
 use geoblock_core::policy::shape::policy_shape;
 use geoblock_core::rate::AcceptLogRate;
@@ -284,9 +284,15 @@ fn check(
     default: Verdict,
 ) {
     let catalog = dataset.catalog();
-    let shape = policy_shape(rule_map, &catalog).unwrap_or_else(|e| unreachable_shape(&e));
+    let shape = policy_shape(rule_map, &catalog, &ProtectedCountries::default())
+        .unwrap_or_else(|e| unreachable_shape(&e));
     assert_eq!(shape.default, default, "{name}");
-    let plan = compile(dataset, rule_map, AcceptLogRate::DEFAULT);
+    let plan = compile(
+        dataset,
+        rule_map,
+        &ProtectedCountries::default(),
+        AcceptLogRate::DEFAULT,
+    );
     let plan = plan.unwrap_or_else(|e| unreachable_plan(&e));
     assert!(
         !plan.overlap_free(),
@@ -348,9 +354,15 @@ fn accept_default_table() {
 fn established_from_kr_is_decided_by_different_rules() {
     let data = fixture();
     let rule_map = drop_rules();
-    let shape = policy_shape(&rule_map, &data.catalog()).unwrap_or_else(|e| unreachable_shape(&e));
-    let plan =
-        compile(&data, &rule_map, AcceptLogRate::DEFAULT).unwrap_or_else(|e| unreachable_plan(&e));
+    let shape = policy_shape(&rule_map, &data.catalog(), &ProtectedCountries::default())
+        .unwrap_or_else(|e| unreachable_shape(&e));
+    let plan = compile(
+        &data,
+        &rule_map,
+        &ProtectedCountries::default(),
+        AcceptLogRate::DEFAULT,
+    )
+    .unwrap_or_else(|e| unreachable_plan(&e));
     let p = packet("203.0.113.7", CtState::Established);
     let model = decide(&data, &shape, &p);
     let compiled = common::lookup(&plan, &p);

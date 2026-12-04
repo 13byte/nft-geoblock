@@ -29,7 +29,7 @@ pub(super) fn database(
             };
         }
     };
-    let view = match policy_view(store, now) {
+    let view = match policy_view(store, &ctx.settings.protected, now) {
         Ok(view) => view,
         Err(error) => {
             return DatabaseSection {
@@ -101,13 +101,14 @@ pub(super) fn dataset(
 }
 
 pub(super) fn policy(
+    ctx: &Ctx,
     store: Result<&Store, &StateError>,
     found: &Result<Desired, String>,
     now: UtcSecond,
 ) -> PolicySection {
     let view = match store
         .map_err(ToString::to_string)
-        .and_then(|s| policy_view(s, now).map_err(|e| e.to_string()))
+        .and_then(|s| policy_view(s, &ctx.settings.protected, now).map_err(|e| e.to_string()))
     {
         Ok(view) => view,
         Err(error) => {
