@@ -200,7 +200,14 @@ pub struct LogPipelineSection {
     pub ok: bool,
     pub error: Option<String>,
     pub files: Vec<FileFacts>,
-    pub syslog_ng_config: FileFacts,
+    /// The nflog group the table's log rules send to and the log daemon binds.
+    pub nflog_group: u16,
+    /// `N/unit`, or `unlimited`.
+    pub accept_log_rate: String,
+    pub drop_log_rate: String,
+    /// Files of the 3.0 log pipeline (syslog-ng snippet, logrotate configuration) that are
+    /// still installed.
+    pub legacy_configs: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]

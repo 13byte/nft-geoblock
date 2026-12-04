@@ -8,7 +8,7 @@
 //! Outputs: `LogRecord`, borrowing from the text where no JSON escape forces a copy; one
 //! record line appended to a byte buffer.
 //! Invariants: `ts`, `verdict` (`ACCEPT` or `DROP`) and `cc` (a country code, `STATIC` or
-//! `UNKNOWN`; records written before 3.1 also `OTHER`) are required; every other key may be
+//! `UNKNOWN`; records of the 3.0 log pipeline also `OTHER`) are required; every other key may be
 //! absent (a packet without ports, a non-TCP packet without flags); keys this struct does not
 //! name are ignored, so the record may grow; a value of the wrong type fails the whole record.
 //! The writer emits the keys in the order above, omits what the packet does not carry (ports,

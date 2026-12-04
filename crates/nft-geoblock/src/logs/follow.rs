@@ -4,8 +4,9 @@
 //! Invariants: the path is re-checked on every poll: a different inode (rotation by rename +
 //! create) or a removed path retires the old handle and starts the file now at the path, if
 //! any, at offset 0; a retired handle is still read on every poll, before the live file,
-//! because the writer keeps appending to the old inode until it reopens its files (logrotate
-//! runs `postrotate` only after the rename), and is closed once it has not grown for
+//! because a writer may keep appending to the old inode until it reopens its files (the log
+//! daemon finishes the batch it is writing; an external rotation tells the writer only after
+//! the rename), and is closed once it has not grown for
 //! `RETIRE_QUIET_POLLS` polls, when its final unterminated line is emitted; a path that names
 //! a retired inode again continues that handle where it stopped; a size below the read offset
 //! (copy-truncate) restarts at offset 0 and drops the pending partial line; a line is emitted
@@ -333,7 +334,7 @@ mod tests {
         append(&path, b"one\n");
         let mut tracker = Tracker::new(Stream::Drop, path.clone(), None);
         assert_eq!(poll(&mut tracker), ["one"]);
-        // logrotate: rename, create; the writer still holds the old inode.
+        // A rotation: rename, create; the writer still holds the old inode.
         std::fs::rename(&path, &rotated).unwrap();
         append(&path, b"");
         assert!(poll(&mut tracker).is_empty(), "switched to the new file");

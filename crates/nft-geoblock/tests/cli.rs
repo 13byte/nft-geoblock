@@ -135,7 +135,7 @@ fn version_and_schema_are_json_documents() {
     let doc = document(&output);
     assert_eq!(doc["command"], "version");
     assert_eq!(doc["data"]["version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(doc["data"]["layout"], 1);
+    assert_eq!(doc["data"]["layout"], 2);
     let keys: Vec<&String> = doc.as_object().unwrap().keys().collect();
     assert_eq!(keys.len(), 4);
 
@@ -555,17 +555,21 @@ fn the_protected_countries_of_the_configuration_lead_the_list() {
         (
             data["matched"].as_str().unwrap().to_owned(),
             data["verdict"].as_str().unwrap().to_owned(),
-            data["log_prefix"].as_str().unwrap().to_owned(),
+            format!(
+                "{} {}",
+                data["log_prefix"].as_str().unwrap(),
+                data["log_cc"].as_str().unwrap()
+            ),
         )
     };
     let triple = |a: &str, b: &str, c: &str| (a.to_owned(), b.to_owned(), c.to_owned());
     assert_eq!(
         explain("198.51.100.9"),
-        triple("protected", "accept", "GEOBLOCK-ACCEPT-DE: ")
+        triple("protected", "accept", "GEOBLOCK-ACCEPT DE")
     );
     assert_eq!(
         explain("203.0.113.9"),
-        triple("country", "drop", "GEOBLOCK-DROP-KR: ")
+        triple("country", "drop", "GEOBLOCK-DROP KR")
     );
     // A protected country must have ranges in both families, whichever country it is: US
     // has no IPv6 range in this dataset.

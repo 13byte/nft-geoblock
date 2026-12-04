@@ -1,7 +1,9 @@
-//! Contract: namespace scenario of the log daemon against the real kernel: packets logged by
-//! `log group N` rules come out as records with the verdict of their rule and the country of
-//! their source, a new dataset's index is taken into use, the files rotate, and a second
-//! listener on the same group is refused.
+//! Contract: namespace scenario of the log daemon against the real kernel and the table this
+//! tool applies: every packet the table logs comes out as one record with the verdict of its
+//! rule and the country of its source (protected, allowed, static, blocked, outside the
+//! dataset; both families); a new dataset's index is taken into use without a restart; the
+//! files rotate; a second listener on the same group is refused; a drop-log rate bounds the
+//! records of a burst.
 //! Inputs: the fake host + peer topology; a private state directory.
 //! Must not: run outside a private namespace (`support::enabled`).
 
@@ -11,12 +13,27 @@ use std::time::{Duration, Instant};
 
 use geoblock_core::action::Verdict;
 use geoblock_core::logline::LogRecord;
-use geoblock_ops::{LogdOptions, OpsError, Rotation, logd};
+use geoblock_core::rate::LogRate;
+use geoblock_ops::{ApplyMode, Ctx, OpsError, ReconcileOptions, logd, reconcile};
 use geoblock_state::oplog::OpEvent;
+use geoblock_state::settings::LogRotation;
+use geoblock_state::{Store, clock};
 
-use crate::support::{Env, PORT, at, enabled, listen, reachable, sh};
+use crate::reconcile::DATASET_A;
+use crate::support::{Env, PORT, at, enabled, listen, reachable};
 
-const GROUP: u16 = 4237;
+/// Reconcile under `ctx` and return the mode of the apply.
+fn apply(env: &Env, ctx: &Ctx) -> ApplyMode {
+    let mut log = env.oplog("reconcile");
+    let report = reconcile(ctx, &mut log, ReconcileOptions::default(), clock::now()).unwrap();
+    log.finish(true, None);
+    report.apply.mode
+}
+
+/// The records of `path` whose source is `src`.
+fn from(path: &Path, src: &str) -> Vec<Seen> {
+    records(path).into_iter().filter(|r| r.src == src).collect()
+}
 
 /// Owned copies of the fields the scenario looks at.
 #[derive(Debug)]
@@ -82,130 +99,155 @@ fn records_packets_with_their_country() {
         return;
     }
     let env = Env::new("logd");
-    let first = env.publish(
-        &[
-            ("KR", &["203.0.113.0/24", "2001:db8:1::/48"]),
-            ("US", &["198.51.100.0/24", "2001:db8:2::/48"]),
-        ],
-        "one",
-        at(1_785_000_000),
-    );
-    sh(&format!(
-        "nft -f - <<'NFT'\n\
-         table inet logd_scenario {{\n\
-         \tchain input {{\n\
-         \t\ttype filter hook input priority filter; policy accept;\n\
-         \t\tct state established,related accept\n\
-         \t\ttcp dport != {PORT} accept\n\
-         \t\tip saddr 203.0.113.0/24 log prefix \"GEOBLOCK-ACCEPT\" group {GROUP} accept\n\
-         \t\tlog prefix \"GEOBLOCK-DROP\" group {GROUP} drop\n\
-         \t}}\n\
-         }}\n\
-         NFT"
-    ));
-    listen();
-    let options = LogdOptions {
-        group: GROUP,
-        rotation: Rotation {
-            max_bytes: 700,
-            keep: 2,
-            compress: true,
-        },
+    let t0 = clock::now().unix();
+    let first = env.publish(&DATASET_A, "a", at(t0));
+    let mut store = Store::open(&env.ctx.settings).unwrap();
+    store
+        .apply(
+            &[geoblock_state::Mutation::SetAllow(
+                geoblock_core::country::CountryCode::from_canonical("JP").unwrap(),
+            )],
+            at(t0),
+            None,
+        )
+        .unwrap();
+    drop(store);
+    // Files small enough for the scenario to rotate the access log, large enough for every
+    // record it looks at before to stay in the live files (about 200 bytes each).
+    let mut ctx = env.ctx.clone();
+    ctx.settings.log_rotation = LogRotation {
+        max_bytes: 6000,
+        keep: 2,
     };
+    let ctx = &ctx;
+    assert_eq!(apply(&env, ctx), ApplyMode::Full);
+    listen();
     let stop = AtomicBool::new(false);
-    let access = &env.ctx.settings.access_log_file;
-    let drop = &env.ctx.settings.drop_log_file;
+    let access = &ctx.settings.access_log_file;
+    let drop = &ctx.settings.drop_log_file;
     std::thread::scope(|scope| {
-        let daemon = scope.spawn(|| logd(&env.ctx, &options, &|| stop.load(Ordering::Relaxed)));
+        let daemon = scope.spawn(|| logd(ctx, &|| stop.load(Ordering::Relaxed)));
         let _stop = StopOnDrop(&stop);
         eventually("the listener", || !events(&env, "listen").is_empty());
 
         // The group is taken: a second daemon is refused and the first keeps running.
-        match logd(&env.ctx, &options, &|| true) {
+        match logd(ctx, &|| true) {
             Err(OpsError::Kernel(error)) => {
                 assert_eq!(error.code().as_str(), "netlink_error", "{error}");
             }
             other => panic!("a second listener must be refused: {other:?}"),
         }
 
-        assert!(reachable("203.0.113.9"));
-        assert!(!reachable("198.51.100.7"));
-        assert!(!reachable("192.0.2.200"));
-        assert!(!reachable("2001:db8:2::5"));
+        // (source, reachable, cc): protected, allowed, static; blocked, outside the dataset.
+        let probes = [
+            ("198.18.16.10", true, "KR"),
+            ("2001:db8:10::10", true, "KR"),
+            ("198.18.64.10", true, "JP"),
+            ("10.9.9.9", true, "STATIC"),
+            ("198.18.96.10", false, "CN"),
+            ("2001:db8:50::10", false, "CN"),
+            ("198.19.1.1", false, "UNKNOWN"),
+        ];
+        // As the records spell the IPv6 sources.
+        let stored = |src: &str| match src {
+            "2001:db8:10::10" => "2001:0db8:0010:0000:0000:0000:0000:0010".to_owned(),
+            "2001:db8:50::10" => "2001:0db8:0050:0000:0000:0000:0000:0010".to_owned(),
+            other => other.to_owned(),
+        };
+        for (src, open, _) in probes {
+            assert_eq!(reachable(src), open, "{src}");
+        }
         eventually("the records", || {
-            let dropped = records(drop);
-            records(access).len() == 1
-                && [
-                    "198.51.100.7",
-                    "192.0.2.200",
-                    "2001:0db8:0002:0000:0000:0000:0000:0005",
-                ]
-                .iter()
-                .all(|src| dropped.iter().any(|r| r.src == *src))
+            probes.iter().all(|(src, open, _)| {
+                !from(if *open { access } else { drop }, &stored(src)).is_empty()
+            })
         });
-        let accepted = records(access);
-        assert_eq!(accepted[0].verdict, Verdict::Accept);
-        assert_eq!(
-            (accepted[0].cc.as_str(), accepted[0].src.as_str()),
-            ("KR", "203.0.113.9")
-        );
-        assert_eq!(accepted[0].dport, Some(PORT));
-        assert_eq!(accepted[0].proto.as_deref(), Some("TCP"));
-        assert_eq!(accepted[0].flags, ["SYN"]);
-        assert_eq!(accepted[0].iface.as_deref(), Some("ngbt0"));
-        for record in records(drop) {
-            assert_eq!(record.verdict, Verdict::Drop);
-            let want = match record.src.as_str() {
-                "198.51.100.7" | "2001:0db8:0002:0000:0000:0000:0000:0005" => "US",
-                _ => "UNKNOWN",
-            };
-            assert_eq!(record.cc, want, "{record:?}");
-            assert_eq!(record.flags, ["SYN"]);
+        for (src, open, cc) in probes {
+            let (own, other) = if open { (access, drop) } else { (drop, access) };
+            let found = from(own, &stored(src));
+            assert!(from(other, &stored(src)).is_empty(), "{src}");
+            // One record per accepted connection; a dropped SYN may have been sent again.
+            assert!(!open || found.len() == 1, "{src}: {found:?}");
+            for record in found {
+                let verdict = if open { Verdict::Accept } else { Verdict::Drop };
+                assert_eq!(record.verdict, verdict, "{record:?}");
+                assert_eq!(record.cc, cc, "{record:?}");
+                assert_eq!(record.dport, Some(PORT), "{record:?}");
+                assert_eq!(record.proto.as_deref(), Some("TCP"), "{record:?}");
+                assert_eq!(record.flags, ["SYN"], "{record:?}");
+                assert_eq!(record.iface.as_deref(), Some("ngbt0"), "{record:?}");
+            }
         }
 
         // A new dataset: its index is in use about a second later, without a restart.
-        let second = env.publish(
-            &[
-                ("JP", &["192.0.2.0/24"]),
-                ("KR", &["203.0.113.0/24", "2001:db8:1::/48"]),
-                ("US", &["198.51.100.0/24", "2001:db8:2::/48"]),
-            ],
-            "two",
-            at(1_785_000_100),
-        );
+        let mut dataset_b = DATASET_A.to_vec();
+        dataset_b.push(("FR", &["198.18.112.0/24", "2001:db8:70::/48"]));
+        let second = env.publish(&dataset_b, "b", at(t0 + 1));
+        assert_eq!(apply(&env, ctx), ApplyMode::Full);
         eventually("the new index", || events(&env, "index").len() == 2);
-        let loaded: Vec<String> = events(&env, "index")
+        let loaded: Vec<(String, String)> = events(&env, "index")
             .iter()
-            .map(|event| event.detail["dataset_sha256"].as_str().unwrap().to_owned())
+            .map(|event| {
+                (
+                    event.detail["dataset_sha256"].as_str().unwrap().to_owned(),
+                    event.detail["origin"].as_str().unwrap().to_owned(),
+                )
+            })
             .collect();
-        assert_eq!(loaded, [first.as_str(), second.as_str()]);
-        assert!(!reachable("192.0.2.201"));
+        // Both read from the index file the publication left in the bundle.
+        assert_eq!(
+            loaded,
+            [
+                (first.as_str().to_owned(), "file".to_owned()),
+                (second.as_str().to_owned(), "file".to_owned())
+            ]
+        );
+        assert!(!reachable("198.18.112.10"));
         eventually("the record of the new country", || {
-            records(drop)
-                .iter()
-                .any(|r| r.src == "192.0.2.201" && r.cc == "JP")
+            from(drop, "198.18.112.10").iter().any(|r| r.cc == "FR")
         });
 
-        // Enough records to pass the size limit several times.
-        for host in 10..22 {
-            assert!(!reachable(&format!("198.51.100.{host}")));
+        // Enough accepted connections (one record each) to pass the size limit twice.
+        for host in 20..100 {
+            assert!(reachable(&format!("198.18.64.{host}")));
         }
         eventually("a rotation", || {
-            drop.with_added_extension("1").exists() && drop.with_added_extension("2.gz").exists()
+            access.with_added_extension("1").exists()
+                && access.with_added_extension("2.gz").exists()
         });
+        assert!(!access.with_added_extension("3.gz").exists());
+
+        // A drop-log rate: the table is replaced, and a burst leaves at most the burst of
+        // ten records.
+        let mut limited = ctx.clone();
+        limited.settings.logging.drop_rate = LogRate::parse("1/day").ok();
+        limited.settings.log_rotation = LogRotation::default();
+        assert_eq!(apply(&env, &limited), ApplyMode::Full);
+        for host in 40..55 {
+            assert!(!reachable(&format!("198.18.80.{host}")));
+        }
+        std::thread::sleep(Duration::from_millis(1500));
+        let burst: Vec<Seen> = records(drop)
+            .into_iter()
+            .filter(|r| r.src.starts_with("198.18.80."))
+            .collect();
+        assert!((1..=10).contains(&burst.len()), "{} records", burst.len());
+        assert!(burst.iter().all(|r| r.cc == "DE"));
 
         stop.store(true, Ordering::Relaxed);
         let report = daemon.join().unwrap().unwrap();
-        assert_eq!(report.group, GROUP);
-        assert_eq!(report.tally.access, 1);
-        assert!(report.tally.drop >= 16, "{report:?}");
+        assert_eq!(report.group, 4237);
+        assert_eq!(report.tally.access, 84, "{report:?}");
+        assert!(report.tally.drop >= 5, "{report:?}");
         assert_eq!(
             (
                 report.tally.lost,
                 report.tally.overruns,
-                report.tally.write_errors
+                report.tally.write_errors,
+                report.tally.foreign,
+                report.tally.unparsed
             ),
-            (0, 0, 0),
+            (0, 0, 0, 0, 0),
             "{report:?}"
         );
         assert!(report.receive_buffer >= 8 << 20, "{report:?}");

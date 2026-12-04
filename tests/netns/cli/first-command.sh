@@ -10,10 +10,10 @@
 #     status exit 3 unattached; a `block-all --except` naming a country the dataset does not
 #     have -> exit 2, nothing stored, still no table; `block-all --except AU --except JP` as the
 #     first policy command -> stored and the whole table applied (mode full, healthy); the
-#     target chains of the kernel (AU, JP, KR accept; US and the default drop); explain for
-#     each; list; status exit 0; `allow US` afterwards rewrites only the target chains (mode
-#     policy); the same `block-all` again takes US back (changed, mode policy) and a third time
-#     changes nothing. Foreign objects (rust_state.sh ngbr_foreign_setup) are created first;
+#     kernel holds KR in the protected maps, AU and JP in the exception maps (goto the accept
+#     chain), US nowhere, and the default chains drop; explain for each; list; status exit 0;
+#     `allow US` afterwards replaces the table (mode full); the same `block-all` again takes
+#     US back (changed, mode full) and a third time changes nothing. Foreign objects (rust_state.sh ngbr_foreign_setup) are created first;
 #     the foreign view is compared with its baseline after every step.
 #   Outputs: result lines on stdout and in $2, closed by `scenario-complete:first-command` (ok
 #     only when the foreign view never changed); exit 0 (the driver judges the results).
@@ -69,6 +69,11 @@ verdict_of() {
         awk '$1 == "counter" && ($2 == "accept" || $2 == "drop") {v = $2} END {print v}'
 }
 
+# in_map <map> <address>: exit 0 when the map of the owned table has an element holding it.
+in_map() {
+    nft get element inet geoblock "$1" "{ $2 }" > /dev/null 2>&1
+}
+
 bundle="$(python3 "${netns}/availability_probe.py" bundle --out "${state}/bundles" --variant a)"
 sha="$(ngbr_get 'd["sha256"]' <<< "${bundle}")"
 ngbr_publish_bundle "${state}/bundles/${sha}" "${sha}"
@@ -99,18 +104,22 @@ chk "${ok_env}" 'd["data"]["changed"] is True' \
 hash_first="$(ngbr_get 'd["data"]["policy_hash_new"]' < "${out}")"
 
 x first-kernel-verdicts 0 nft list table inet geoblock
-kernel="$(for chain in c4_KR c6_KR c4_AU c6_AU c4_JP c6_JP c4_US c6_US dflt4 dflt6; do
+kernel="$(for chain in allow4 allow6 dflt4 dflt6; do
     printf '%s=%s ' "${chain}" "$(verdict_of "${chain}")"
+done
+for element in always4:198.18.16.5 always6:2001:db8:10::5 src4:198.18.48.5 src6:2001:db8:30::5 \
+    src4:198.18.96.5 src6:2001:db8:60::5 src4:198.18.32.5 src6:2001:db8:20::5 src4:198.18.16.5; do
+    printf '%s=%s ' "${element}" "$(in_map "${element%%:*}" "${element#*:}" && echo yes || echo no)"
 done)"
-want_kernel='c4_KR=accept c6_KR=accept c4_AU=accept c6_AU=accept c4_JP=accept c6_JP=accept c4_US=drop c6_US=drop dflt4=drop dflt6=drop '
+want_kernel='allow4=accept allow6=accept dflt4=drop dflt6=drop always4:198.18.16.5=yes always6:2001:db8:10::5=yes src4:198.18.48.5=yes src6:2001:db8:30::5=yes src4:198.18.96.5=yes src6:2001:db8:60::5=yes src4:198.18.32.5=no src6:2001:db8:20::5=no src4:198.18.16.5=no '
 [[ "${kernel}" == "${want_kernel}" ]] || printf 'kernel verdicts: %s\n' "${kernel}" >&2
 plain "$([[ ${got} -eq 0 && "${kernel}" == "${want_kernel}" ]] && echo true || echo false)"
 
 explain() {
-    # explain <address> <matched> <verdict> <log-prefix-token>
+    # explain <address> <matched> <verdict> <VERDICT-CC of the record a packet leaves>
     x "first-explain-$1" 0 ngbr explain "$1"
     chk "${ok_env}" "d['data']['matched'] == '$2'" "d['data']['verdict'] == '$3'" \
-        "(d['data']['log_prefix'] or '').startswith('GEOBLOCK-$4')"
+        "d['data']['log_prefix'] == 'GEOBLOCK-${4%%-*}'" "d['data']['log_cc'] == '${4#*-}'"
 }
 explain 198.18.16.5 protected accept ACCEPT-KR
 explain 198.18.48.5 country accept ACCEPT-AU
@@ -127,10 +136,10 @@ chk "${ok_env}" 'd["data"]["healthy"] is True' 'd["data"]["default_verdict"] == 
     "d['data']['kernel']['policy_hash'] == '${hash_first}'"
 
 x first-allow-US 0 ngbr allow US
-chk "${ok_env}" 'd["data"]["changed"] is True' 'd["data"]["apply"]["mode"] == "policy"' \
+chk "${ok_env}" 'd["data"]["changed"] is True' 'd["data"]["apply"]["mode"] == "full"' \
     'd["data"]["apply"]["kernel_state"] == "healthy"'
 x first-block-all-again 0 ngbr block-all --except JP --except AU
-chk "${ok_env}" 'd["data"]["changed"] is True' 'd["data"]["apply"]["mode"] == "policy"' \
+chk "${ok_env}" 'd["data"]["changed"] is True' 'd["data"]["apply"]["mode"] == "full"' \
     "d['data']['policy_hash_new'] == '${hash_first}'"
 x first-block-all-unchanged 0 ngbr block-all --except AU --except JP
 chk "${ok_env}" 'd["data"]["changed"] is False' 'd["data"]["apply"]["mode"] == "none"'

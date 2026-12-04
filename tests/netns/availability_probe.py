@@ -2,8 +2,8 @@
 """Contract: helpers of the availability suite (tests/netns/availability.sh); stdlib only.
 
 Modes:
-  bundle   --out DIR --variant a|b: write a small dataset bundle (no two countries overlap, so
-           a policy change is a policy-tier apply) in the tool's on-disk format under
+  bundle   --out DIR --variant a|b: write a small dataset bundle (no two countries overlap) in
+           the tool's on-disk format under
            DIR/<sha256>/ (country-ranges.json + dataset-meta.json, built by
            tests/netns/fixtures/dataset_format.py). Variant b adds ranges
            to BR and CN (a dataset change). Prints {"sha256","dir"}.

@@ -73,11 +73,9 @@ pub struct NftProof {
     /// one has run for this apply.
     pub deep_at: Option<f64>,
     pub layout: u32,
-    pub overlap_free: bool,
-    /// Accept-log rate the table was rendered with (oracle spelling, e.g. `1/min`); absent in
-    /// proofs written before it was recorded.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub accept_log_rate: Option<String>,
+    /// The log settings the table was rendered with (`LogSettings::identity`). A proof of
+    /// layout 1 has other keys instead and does not parse: it reads as no proof.
+    pub logging: String,
     /// The protected countries the table was compiled for, ascending. Absent for the default
     /// set (`KR`), which is what every proof written before the set was configurable describes,
     /// so those proofs, and the proofs of a default configuration, keep their exact form.
@@ -136,9 +134,8 @@ mod tests {
             ]),
             kernel_counts: BTreeMap::from([(MapName::Src4, 7), (MapName::Src6, 9)]),
             deep_at: Some(1_764_633_700.5),
-            layout: 1,
-            overlap_free: true,
-            accept_log_rate: None,
+            layout: 2,
+            logging: "group=4237 accept=unlimited drop=unlimited".to_owned(),
             protected: None,
         }
     }

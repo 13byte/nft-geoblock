@@ -4,8 +4,8 @@
 //! `CoreError::ForeignTableInScript` naming the offending command.
 //! Invariants: every top-level command of an `NftScript` is one of
 //! `add table inet geoblock`, `delete table inet geoblock`,
-//! `table inet geoblock { ... }` (at most one block per script),
-//! `flush chain inet geoblock <name>`, `add rule inet geoblock <name> ...`;
+//! `table inet geoblock { ... }` (at most one block per script); a script that edits a chain
+//! of the table in place is refused (every change replaces the table);
 //! commands are split at newlines and `;` outside braces, quotes and comments; no statement at
 //! any depth starts with `include`, `define`, `redefine`, `undefine` or another command
 //! keyword; backslashes outside quotes are refused (no line continuation games).
@@ -19,24 +19,22 @@ pub const OWNED_TABLE_FAMILY: &str = "inet";
 /// Name of the owned table.
 pub const OWNED_TABLE_NAME: &str = "geoblock";
 /// Version of the table layout written into the input chain marker.
-pub const LAYOUT_VERSION: u32 = 1;
+pub const LAYOUT_VERSION: u32 = 2;
 
 /// Which transaction a script performs (PLAN 2.4).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum ScriptKind {
     Full,
-    Policy,
     Rescue,
     Delete,
 }
 
 impl ScriptKind {
-    /// `full`, `policy`, `rescue` or `delete`.
+    /// `full`, `rescue` or `delete`.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Full => "full",
-            Self::Policy => "policy",
             Self::Rescue => "rescue",
             Self::Delete => "delete",
         }
@@ -160,14 +158,6 @@ const FORBIDDEN_STATEMENT_STARTS: [&str; 18] = [
     "create", "destroy", "reset", "list", "rename", "monitor", "export", "import", "describe",
 ];
 
-fn is_identifier(name: &str) -> bool {
-    let mut chars = name.chars();
-    chars
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
 /// True when a block whose `{` precedes `body` stays open through all of `body`.
 fn closes_only_at_end(body: &[Token<'_>]) -> bool {
     let mut depth = 1_usize;
@@ -259,18 +249,6 @@ fn validate_owned_only(text: &str) -> Result<(), CoreError> {
                 }
                 check_nested(body, true, command)?;
             }
-            [Word("flush"), Word("chain"), Word(f), Word(t), Word(name)]
-                if *f == family && *t == table && is_identifier(name) => {}
-            [
-                Word("add"),
-                Word("rule"),
-                Word(f),
-                Word(t),
-                Word(name),
-                rest @ ..,
-            ] if *f == family && *t == table && is_identifier(name) && !rest.is_empty() => {
-                check_nested(rest, false, command)?;
-            }
             _ => return Err(foreign()),
         }
     }
@@ -286,10 +264,10 @@ mod tests {
 delete table inet geoblock
 table inet geoblock {
   set acc4 { type ipv4_addr . inet_service; flags dynamic,timeout; timeout 1m; size 65536; }
-  map src4 { type ipv4_addr : verdict; flags interval; elements = { 192.0.2.0/24 : goto c4_KR,
-    198.51.100.0-198.51.100.9 : goto c4_US } }
-  chain c4_KR {
-    ip daddr != 224.0.0.0/4 ct state new update @acc4 { ip saddr . th sport limit rate 1/minute burst 1 packets } counter log prefix "GEOBLOCK-ACCEPT-KR: " level info
+  map src4 { type ipv4_addr : verdict; flags interval; elements = { 192.0.2.0/24 : goto allow4,
+    198.51.100.0-198.51.100.9 : goto allow4 } }
+  chain allow4 {
+    ip daddr != 224.0.0.0/4 ct state new update @acc4 { ip saddr . th sport limit rate 1/minute burst 1 packets } counter log prefix "GEOBLOCK-ACCEPT" group 4237
     counter accept
   }
   chain input {
@@ -300,18 +278,15 @@ table inet geoblock {
 }
 "#;
 
-    const POLICY: &str = "flush chain inet geoblock c4_US\nadd rule inet geoblock c4_US limit rate 30/minute burst 10 packets counter log prefix \"GEOBLOCK-DROP-US: \"\nadd rule inet geoblock c4_US counter drop # trailing comment\n";
-
     #[test]
     fn accepts_owned_scripts() {
         assert_eq!(validate_owned_only(FULL), Ok(()));
-        assert_eq!(validate_owned_only(POLICY), Ok(()));
         assert_eq!(validate_owned_only("delete table inet geoblock\n"), Ok(()));
         assert_eq!(validate_owned_only(""), Ok(()));
         assert_eq!(validate_owned_only("# only a comment\n\n;"), Ok(()));
-        let script = NftScript::new(ScriptKind::Policy, POLICY.to_owned());
-        assert_eq!(script.as_ref().map(NftScript::kind), Ok(ScriptKind::Policy));
-        assert_eq!(script.as_ref().map(NftScript::as_str), Ok(POLICY));
+        let script = NftScript::new(ScriptKind::Full, FULL.to_owned());
+        assert_eq!(script.as_ref().map(NftScript::kind), Ok(ScriptKind::Full));
+        assert_eq!(script.as_ref().map(NftScript::as_str), Ok(FULL));
     }
 
     #[test]
@@ -333,7 +308,9 @@ table inet geoblock {
             "include \"/etc/nftables.conf\"",
             "define X = 1",
             "add rule inet geoblock input counter; flush ruleset",
-            "flush chain inet geoblock c4_KR; delete table ip filter",
+            "flush chain inet geoblock allow4",
+            "add rule inet geoblock allow4 counter accept",
+            "flush chain inet geoblock allow4; delete table ip filter",
             "add table inet geoblock; add table inet geoblock2",
             "table inet geoblock { }\ntable inet geoblock { }",
             "table inet geoblock { } table ip filter { }",

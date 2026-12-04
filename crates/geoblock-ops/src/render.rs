@@ -1,5 +1,5 @@
-//! Contract: read-only script and kernel views: `render` (full or policy script of the desired
-//! state), `check` (`nft -c` of the full script), `counters`, `foreign_view`.
+//! Contract: read-only script and kernel views: `render` (the script of the desired state),
+//! `check` (`nft -c` of that script), `counters`, `foreign_view`.
 //! Inputs: `Ctx`, `now`. Outputs: `NftScript`, `CheckReport`, counters, `ForeignView`.
 //! Invariants: the store is opened read-only; `check` never commits (`nft -c`); a script nft
 //! evaluated and rejected (status 1 with an error located in the script, `/dev/stdin:LINE:COL`)
@@ -10,8 +10,8 @@
 
 use std::time::Instant;
 
-use geoblock_core::compile::plan::{compile, compile_policy};
-use geoblock_core::compile::render::{render_full, render_policy};
+use geoblock_core::compile::plan::compile;
+use geoblock_core::compile::render::render_full;
 use geoblock_core::script::NftScript;
 use geoblock_core::time::UtcSecond;
 use geoblock_dataset::{DatasetError, load_active_dataset};
@@ -26,13 +26,6 @@ use crate::desired::{count, desired};
 use crate::error::OpsError;
 use crate::report::millis;
 
-/// Which script `render` produces.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum RenderKind {
-    Full,
-    Policy,
-}
-
 #[derive(Clone, PartialEq, Eq, Debug, Serialize)]
 pub struct CheckReport {
     /// False when `nft -c` rejected the script.
@@ -44,41 +37,26 @@ pub struct CheckReport {
 }
 
 /// The nft script of the desired state.
-pub fn render(ctx: &Ctx, kind: RenderKind, now: UtcSecond) -> Result<NftScript, OpsError> {
+pub fn render(ctx: &Ctx, now: UtcSecond) -> Result<NftScript, OpsError> {
     let store = Store::open_read_only(&ctx.settings)?;
     let desired = desired(&ctx.settings, &store, now)?;
-    let rate = ctx.settings.accept_log_rate;
-    match kind {
-        RenderKind::Full => {
-            let dataset = load_active_dataset(&ctx.settings)?;
-            if &dataset.sha256 != desired.dataset_sha256() {
-                return Err(OpsError::from(DatasetError::InvalidBundle(
-                    "the active dataset changed while it was read".to_owned(),
-                )));
-            }
-            Ok(render_full(&compile(
-                &dataset,
-                &desired.view.actions,
-                &ctx.settings.protected,
-                rate,
-            )?)?)
-        }
-        RenderKind::Policy => {
-            let plan = compile_policy(
-                desired.dataset_sha256(),
-                &desired.catalog,
-                &desired.view.actions,
-                &ctx.settings.protected,
-                rate,
-            )?;
-            Ok(render_policy(&plan)?)
-        }
+    let dataset = load_active_dataset(&ctx.settings)?;
+    if &dataset.sha256 != desired.dataset_sha256() {
+        return Err(OpsError::from(DatasetError::InvalidBundle(
+            "the active dataset changed while it was read".to_owned(),
+        )));
     }
+    Ok(render_full(&compile(
+        &dataset,
+        &desired.view.actions,
+        &ctx.settings.protected,
+        ctx.settings.logging,
+    )?)?)
 }
 
-/// Validate the full script with `nft -c` (nothing is committed).
+/// Validate the script with `nft -c` (nothing is committed).
 pub fn check(ctx: &Ctx, now: UtcSecond) -> Result<CheckReport, OpsError> {
-    let script = render(ctx, RenderKind::Full, now)?;
+    let script = render(ctx, now)?;
     let started = Instant::now();
     let rejected = match nft::check(&ctx.programs, &script) {
         Ok(()) => None,

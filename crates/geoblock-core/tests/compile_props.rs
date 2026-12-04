@@ -1,15 +1,15 @@
 //! Contract: property tests of the compiler against the reference model (PLAN 6):
-//! `common::lookup` of the compiled plan equals `verdict::decide` (verdict, log token, matched
-//! class) for random small datasets (overlapping and overlap-free, both families, ranges at
-//! `0`, at all-ones and inside static networks, KR always present in both families), random
-//! rules (both shapes, including
-//! attempts to block a protected country), random protected sets (`KR` alone, or any dual-stack
-//! countries of the dataset, with or without `KR`) and packets at range boundaries;
-//! `compile_policy` chains equal `compile` chains for overlap-free datasets; every protected
-//! country is always accepted; every plan renders.
-//! The only tolerated difference: an established/related packet from a protected country is
-//! decided by the oracle's protected-country rule but by the kernel's established rule (same
-//! verdict, no log in both; see `model_table.rs`).
+//! `common::lookup` of the compiled plan gives the verdict of `verdict::decide`, and a log
+//! rule fires exactly when the model logs, for random small datasets (overlapping and
+//! overlap-free, both families, ranges at `0`, at all-ones and inside static networks, KR
+//! always present in both families), random rules (both shapes, including attempts to block a
+//! protected country), random protected sets (`KR` alone, or any dual-stack countries of the
+//! dataset, with or without `KR`) and packets at range boundaries. The maps hold nothing but
+//! exceptions to the default verdict, merged; every protected country is always accepted;
+//! every plan renders under every log setting. The country a record carries
+//! (`ccindex::CountryIndex`) is the code of the model's log token wherever the model names a
+//! country that is the first to list the address, `STATIC` inside a static network and
+//! `UNKNOWN` outside every range.
 //! Inputs: generated cases. Outputs: test failures with the shrunk case.
 //! Must not: share logic with the code under test beyond public types.
 
@@ -19,16 +19,16 @@ use std::collections::BTreeMap;
 
 use geoblock_core::action::{Action, Verdict};
 use geoblock_core::canon::sha256_hex;
-use geoblock_core::compile::intervals::MapTarget;
-use geoblock_core::compile::plan::{compile, compile_policy};
-use geoblock_core::compile::render::{render_full, render_policy};
+use geoblock_core::ccindex::{CountryIndex, TOKEN_STATIC, TOKEN_UNKNOWN};
+use geoblock_core::compile::plan::{ChainKind, compile};
+use geoblock_core::compile::render::render_full;
 use geoblock_core::country::{CountryCode, KR, ProtectedCountries};
 use geoblock_core::dataset::{CountryRanges, DatasetRanges};
 use geoblock_core::net::{Addr, Range4, Range6};
 use geoblock_core::policy::shape::policy_shape;
-use geoblock_core::rate::AcceptLogRate;
+use geoblock_core::rate::{LogRate, LogSettings};
 use geoblock_core::statics::{static_ranges4, static_ranges6};
-use geoblock_core::verdict::{CtState, Decision, Matched, Packet, decide};
+use geoblock_core::verdict::{CtState, Matched, Packet, decide};
 use proptest::prelude::*;
 
 const POOL: [&str; 7] = ["AA", "BB", "CN", "DE", "FR", "US", "ZZ"];
@@ -204,24 +204,43 @@ fn protected_for(dataset: &DatasetRanges, picks: &[usize]) -> ProtectedCountries
     ProtectedCountries::new(chosen).unwrap_or_default()
 }
 
-fn brute_overlap_free(dataset: &DatasetRanges) -> bool {
-    let rows: Vec<(&CountryCode, &CountryRanges)> = dataset.countries.iter().collect();
-    for (i, (_, a)) in rows.iter().enumerate() {
-        for (_, b) in rows.iter().skip(i + 1) {
-            let four = a.v4.iter().any(|x| {
-                b.v4.iter()
-                    .any(|y| x.first() <= y.last() && y.first() <= x.last())
-            });
-            let six = a.v6.iter().any(|x| {
-                b.v6.iter()
-                    .any(|y| x.first() <= y.last() && y.first() <= x.last())
-            });
-            if four || six {
-                return false;
-            }
-        }
+/// The first country, ascending, that lists `src` (the index's precedence after STATIC).
+fn first_country(dataset: &DatasetRanges, src: Addr) -> Option<CountryCode> {
+    dataset
+        .countries
+        .iter()
+        .find(|(_, ranges)| match src {
+            Addr::V4(a) => ranges.v4.iter().any(|r| r.contains(a)),
+            Addr::V6(a) => ranges.v6.iter().any(|r| r.contains(a)),
+        })
+        .map(|(code, _)| *code)
+}
+
+fn in_static(src: Addr) -> bool {
+    match src {
+        Addr::V4(a) => static_ranges4().iter().any(|r| r.contains(a)),
+        Addr::V6(a) => static_ranges6().iter().any(|r| r.contains(a)),
     }
-    true
+}
+
+/// True when no two elements touch or overlap and all are ascending.
+fn merged<A: Copy + Ord>(bounds: &[(A, A)], next: impl Fn(A) -> Option<A>) -> bool {
+    bounds
+        .windows(2)
+        .all(|pair| next(pair[0].1).is_some_and(|after| after < pair[1].0))
+}
+
+fn log_settings() -> impl Strategy<Value = LogSettings> {
+    let rate = prop_oneof![
+        Just(None),
+        Just(LogRate::parse("1/min").ok()),
+        Just(LogRate::parse("5/sec").ok()),
+    ];
+    (any::<u16>(), rate.clone(), rate).prop_map(|(group, accept_rate, drop_rate)| LogSettings {
+        group,
+        accept_rate,
+        drop_rate,
+    })
 }
 
 fn probes(dataset: &DatasetRanges) -> Vec<Addr> {
@@ -275,18 +294,6 @@ fn variants(src: Addr) -> [Packet; 6] {
     ]
 }
 
-/// The model's decision with the one documented rule-order difference normalised.
-fn as_kernel(model: Decision, packet: &Packet) -> Decision {
-    let established = matches!(packet.ct, CtState::Established | CtState::Related);
-    match model.matched {
-        Matched::Protected(_) if established => Decision {
-            matched: Matched::Established,
-            ..model
-        },
-        _ => model,
-    }
-}
-
 fn dataset_strategy() -> impl Strategy<Value = DatasetRanges> {
     prop_oneof![overlapping(), disjoint()]
 }
@@ -299,66 +306,111 @@ proptest! {
         dataset in dataset_strategy(),
         picks in prop::collection::vec((0_usize..8, any::<bool>()), 0..9),
         protect in prop::collection::vec(0_usize..8, 0..3),
+        logging in log_settings(),
     ) {
         let rules = rules_for(&dataset, &picks);
         let protected = protected_for(&dataset, &protect);
         let shape = policy_shape(&rules, &dataset.catalog(), &protected);
         prop_assert!(shape.is_ok(), "{:?}", shape);
         let Ok(shape) = shape else { return Ok(()) };
-        let plan = compile(&dataset, &rules, &protected, AcceptLogRate::DEFAULT);
+        let plan = compile(&dataset, &rules, &protected, logging);
         prop_assert!(plan.is_ok());
         let Ok(plan) = plan else { return Ok(()) };
-        prop_assert_eq!(plan.overlap_free(), brute_overlap_free(&dataset));
+        prop_assert_eq!(plan.default_verdict(), shape.default);
         for src in probes(&dataset) {
             for packet in variants(src) {
-                let model = as_kernel(decide(&dataset, &shape, &packet), &packet);
+                let model = decide(&dataset, &shape, &packet);
                 let compiled = common::lookup(&plan, &packet);
-                prop_assert_eq!(&compiled, &model, "packet {:?} shape {:?}", packet, shape);
+                prop_assert_eq!(compiled.verdict, model.verdict, "packet {:?} shape {:?}", packet, shape);
+                prop_assert_eq!(compiled.logged, model.log_token.is_some(), "packet {:?} shape {:?}", packet, shape);
             }
         }
-        // Protected countries: accepted (and logged under a protected code when new, unicast)
-        // for every rules map.
-        let tokens: Vec<String> = protected.iter().map(|code| format!("ACCEPT-{code}")).collect();
+        // Protected countries: accepted, and logged when new and unicast, for every rules map.
         for code in protected.iter() {
             let own = dataset.countries.get(&code).cloned().unwrap_or_default();
             for src in own.v4.iter().map(|r| Addr::V4(r.first())).chain(own.v6.iter().map(|r| Addr::V6(r.last()))) {
                 let packet = Packet { src, ct: CtState::New, iif_lo: false, dst_multicast: false };
                 let decision = common::lookup(&plan, &packet);
                 prop_assert_eq!(decision.verdict, Verdict::Accept);
-                prop_assert!(decision.log_token.is_some_and(|token| tokens.contains(&token)));
+                prop_assert!(decision.logged);
             }
         }
-        // Maps: protected countries only in `always`; digest counts agree with element counts.
-        let is_protected = |target: &MapTarget| matches!(target, MapTarget::Country(code) if protected.contains(*code));
-        prop_assert!(plan.src4().iter().all(|(_, t)| !is_protected(t)));
-        prop_assert!(plan.src6().iter().all(|(_, t)| !is_protected(t)));
-        prop_assert!(plan.always4().iter().all(|(_, t)| is_protected(t)));
-        prop_assert!(plan.always6().iter().all(|(_, t)| is_protected(t)));
+        // Maps: `always` only accepts; `src` holds nothing but exceptions to the default, so
+        // every element of a map has the same target; touching elements are merged; digest
+        // counts agree with element counts.
+        let exception = match shape.default {
+            Verdict::Drop => ChainKind::Allow,
+            Verdict::Accept => ChainKind::Deny,
+        };
+        prop_assert!(plan.always4().iter().all(|(_, kind)| *kind == ChainKind::Allow));
+        prop_assert!(plan.always6().iter().all(|(_, kind)| *kind == ChainKind::Allow));
+        prop_assert!(plan.src4().iter().all(|(_, kind)| *kind == exception));
+        prop_assert!(plan.src6().iter().all(|(_, kind)| *kind == exception));
+        let bounds4 = |map: &[(Range4, ChainKind)]| map.iter().map(|(r, _)| (r.first(), r.last())).collect::<Vec<_>>();
+        let bounds6 = |map: &[(Range6, ChainKind)]| map.iter().map(|(r, _)| (r.first(), r.last())).collect::<Vec<_>>();
+        prop_assert!(merged(&bounds4(plan.always4()), |a| a.checked_add(1)));
+        prop_assert!(merged(&bounds4(plan.src4()), |a| a.checked_add(1)));
+        prop_assert!(merged(&bounds6(plan.always6()), |a| a.checked_add(1)));
+        prop_assert!(merged(&bounds6(plan.src6()), |a| a.checked_add(1)));
+        // Every element target has its chain.
+        for (family, kinds) in [
+            (geoblock_core::net::Family::V4, plan.src4().iter().map(|(_, k)| *k).chain(plan.always4().iter().map(|(_, k)| *k)).collect::<Vec<_>>()),
+            (geoblock_core::net::Family::V6, plan.src6().iter().map(|(_, k)| *k).chain(plan.always6().iter().map(|(_, k)| *k)).collect::<Vec<_>>()),
+        ] {
+            for kind in kinds {
+                prop_assert!(plan.chains().iter().any(|c| c.family == family && c.kind == kind));
+            }
+        }
         let counts = plan.element_counts();
         for (name, digest) in plan.map_digests().iter() {
             prop_assert_eq!(counts.get(name), &digest.count);
         }
-        prop_assert!(render_full(&plan).is_ok());
+        let script = render_full(&plan);
+        prop_assert!(script.is_ok());
+        let Ok(script) = script else { return Ok(()) };
+        let group = format!(" group {}\n", logging.group);
+        prop_assert_eq!(script.as_str().matches(" log prefix ").count(), plan.chains().len());
+        prop_assert_eq!(script.as_str().matches(&group).count(), plan.chains().len());
+        prop_assert_eq!(script.as_str().contains("set acc4"), logging.accept_rate.is_some());
     }
 
+    /// The country of a record against the oracle's log token (see the module contract).
     #[test]
-    fn policy_plan_matches_full_plan(
-        dataset in disjoint(),
+    fn record_country_follows_the_reference_model(
+        dataset in dataset_strategy(),
         picks in prop::collection::vec((0_usize..8, any::<bool>()), 0..9),
-        accept_rate in prop_oneof![Just(AcceptLogRate::DEFAULT), Just(AcceptLogRate::parse("5/sec").unwrap_or(AcceptLogRate::DEFAULT))],
         protect in prop::collection::vec(0_usize..8, 0..3),
     ) {
         let rules = rules_for(&dataset, &picks);
         let protected = protected_for(&dataset, &protect);
-        let full = compile(&dataset, &rules, &protected, accept_rate);
-        let policy = compile_policy(&dataset.sha256, &dataset.catalog(), &rules, &protected, accept_rate);
-        prop_assert!(full.is_ok() && policy.is_ok());
-        let (Ok(full), Ok(policy)) = (full, policy) else { return Ok(()) };
-        prop_assert!(full.overlap_free());
-        prop_assert_eq!(full.chains(), policy.chains());
-        prop_assert_eq!(full.policy_hash(), policy.policy_hash());
-        prop_assert!(render_full(&full).is_ok());
-        prop_assert!(render_policy(&policy).is_ok());
+        let shape = policy_shape(&rules, &dataset.catalog(), &protected);
+        let Ok(shape) = shape else { return Ok(()) };
+        let index = CountryIndex::build(&dataset);
+        let decoded = CountryIndex::decode(&index.encode());
+        prop_assert_eq!(decoded.as_ref(), Some(&index));
+        for src in probes(&dataset) {
+            let packet = Packet { src, ct: CtState::New, iif_lo: false, dst_multicast: false };
+            let model = decide(&dataset, &shape, &packet);
+            let cc = index.token(src);
+            let first = first_country(&dataset, src);
+            if in_static(src) {
+                prop_assert_eq!(cc, TOKEN_STATIC);
+                continue;
+            }
+            prop_assert_eq!(cc, first.map_or(TOKEN_UNKNOWN.to_owned(), |code| code.as_str().to_owned()));
+            match model.matched {
+                Matched::Static => prop_assert!(false, "static match outside the static networks"),
+                // The model names a country: the record does too whenever that country is the
+                // first to list the address (always, in an overlap-free dataset).
+                Matched::Protected(code) | Matched::Country(code) if first == Some(code) => {
+                    prop_assert_eq!(model.log_token, Some(format!("{}-{cc}", model.verdict.as_python())));
+                }
+                Matched::Protected(_) | Matched::Country(_) => prop_assert!(first.is_some()),
+                // The oracle's OTHER/UNKNOWN: the record names the country, if any lists it.
+                Matched::Default if shape.default == Verdict::Drop => prop_assert_eq!(cc, TOKEN_UNKNOWN),
+                Matched::Default | Matched::Established | Matched::Loopback => {}
+            }
+        }
     }
 }
 
@@ -374,20 +426,10 @@ fn protected_country_without_both_families_is_refused() {
     let rules = BTreeMap::new();
     let kr = ProtectedCountries::default();
     assert_eq!(
-        compile(&data, &rules, &kr, AcceptLogRate::DEFAULT).err(),
+        compile(&data, &rules, &kr, LogSettings::default()).err(),
         Some(geoblock_core::error::CoreError::ProtectedCountryWithoutRanges(KR))
-    );
-    assert!(
-        compile_policy(
-            &data.sha256,
-            &data.catalog(),
-            &rules,
-            &kr,
-            AcceptLogRate::DEFAULT
-        )
-        .is_err()
     );
     // The same dataset is fine once the protected country is one that has both families.
     let us = ProtectedCountries::new([common::cc("US")]).unwrap_or_default();
-    assert!(compile(&data, &rules, &us, AcceptLogRate::DEFAULT).is_ok());
+    assert!(compile(&data, &rules, &us, LogSettings::default()).is_ok());
 }

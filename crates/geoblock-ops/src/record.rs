@@ -169,8 +169,7 @@ mod tests {
             kernel_counts: BTreeMap::new(),
             deep_at: Some(1.0),
             layout: 1,
-            overlap_free: true,
-            accept_log_rate: Some("1/min".to_owned()),
+            logging: geoblock_core::rate::LogSettings::default().identity(),
             protected: None,
         };
         success(&mut store, Some(&proof), "ok", &sha('a'), 0, now).unwrap();
