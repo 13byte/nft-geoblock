@@ -50,4 +50,7 @@ SystemCallFilter=~@privileged @resources
 SystemCallFilter=@chown
 SystemCallErrorNumber=EPERM
 SocketBindDeny=any
+# The released binaries are static: they resolve host names themselves, and that resolver
+# binds its UDP socket (to a port the kernel chooses) before it asks. TCP stays denied.
+SocketBindAllow=udp
 MemoryMax=2G
