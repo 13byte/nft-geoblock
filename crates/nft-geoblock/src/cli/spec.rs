@@ -90,7 +90,8 @@ pub const GLOBAL_FLAGS: &[FlagSpec] = &[
 ];
 
 // Every command can exit 2 (arguments) and 1 (stdout cannot be written). 6: a command that
-// needs root, opens the database or reads the dataset; 4: a writer (writer lock); 3: a health
+// needs root, opens the database or reads the dataset; 4: a writer of state (writer lock;
+// `admin install` writes the installation, not state, and takes no lock); 3: a health
 // report or an apply whose table does not verify (`kernel_unhealthy`); 5: a stored policy
 // change, or a published dataset, whose apply failed.
 const PRINT: &[u8] = &[0, 1, 2];
@@ -467,6 +468,30 @@ pub const COMMANDS: &[CommandSpec] = &[
         writes: true,
         needs_root: true,
         exit_codes: WRITE,
+    },
+    CommandSpec {
+        name: "admin install",
+        build: build::admin_install,
+        summary: "install this binary under /usr/local/nft-geoblock/releases/<sha256> and \
+                  select it (the current link, /usr/local/bin/nft-geoblock), write the systemd \
+                  units it carries and, when there is none, the configuration template, then \
+                  systemctl daemon-reload; enables no unit and leaves the kernel alone",
+        args: &[],
+        flags: &[
+            switch(
+                "--dry-run",
+                "report what would be done and change nothing (needs no root)",
+            ),
+            valued(
+                "--root",
+                "DIR",
+                "install below DIR instead of / (the tree of an image or a package): needs no \
+                 root, writes nothing outside DIR and does not ask systemd to reload",
+            ),
+        ],
+        writes: false,
+        needs_root: true,
+        exit_codes: READ,
     },
     CommandSpec {
         name: "admin probe-tcp",

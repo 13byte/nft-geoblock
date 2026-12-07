@@ -1,0 +1,13 @@
+version: 1.2.3
+release: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+replaced_release: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+root: /
+dry_run: false
+ACTION     KIND    PATH
+create     binary  /usr/local/nft-geoblock/releases/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/bin/nft-geoblock
+replace    link    /usr/local/nft-geoblock/current -> releases/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+unchanged  link    /usr/local/bin/nft-geoblock -> /usr/local/nft-geoblock/current/bin/nft-geoblock
+replace    unit    /etc/systemd/system/nft-geoblock-logd.service
+keep       config  /etc/nft-geoblock/config.toml
+daemon_reload: true
+restart_needed: nft-geoblock-logd.service

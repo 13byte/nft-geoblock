@@ -262,6 +262,8 @@ fn commands_that_need_root_refuse_a_non_root_caller_before_touching_anything() {
         &["status", "--json"],
         &["doctor", "--json"],
         &["admin", "foreign-view", "--json"],
+        // Into the running system; refused long before the first path is looked at.
+        &["admin", "install", "--json"],
     ] {
         let dir = TempDir::new("not-root");
         let state = dir.path().join("state");
@@ -272,6 +274,103 @@ fn commands_that_need_root_refuse_a_non_root_caller_before_touching_anything() {
         assert_eq!(error_code(&output), "not_root", "{line:?}");
         assert!(!state.exists(), "{line:?}: nothing was created");
     }
+}
+
+#[test]
+fn admin_install_below_a_root_needs_no_root_and_is_complete_and_repeatable() {
+    let dir = TempDir::new("install");
+    let root = dir.path().join("root");
+    let root_text = root.to_str().unwrap().to_owned();
+    let state = dir.path().join("state");
+    let install = |extra: &[&'static str]| {
+        let mut args = vec!["admin", "install", "--root", root_text.as_str(), "--json"];
+        args.extend_from_slice(extra);
+        args
+    };
+
+    // The plan, as an unprivileged user: every file would be created, nothing is.
+    let Some(output) = nft_geoblock_unprivileged(&install(&["--dry-run"]), dir.path()) else {
+        return;
+    };
+    assert_eq!(code(&output), 0, "{output:?}");
+    let plan = document(&output);
+    assert_eq!(plan["command"], "admin install");
+    assert_eq!(plan["data"]["dry_run"], true);
+    assert_eq!(plan["data"]["daemon_reload"], false);
+    let files = plan["data"]["files"].as_array().unwrap();
+    assert_eq!(files.len(), 10);
+    assert!(files.iter().all(|file| file["action"] == "create"));
+    assert!(!root.exists() && !state.exists());
+
+    // The installation, under a umask that would make everything private.
+    let mut command = Command::new("sh");
+    command
+        .args(["-c", "umask 077 && exec \"$0\" \"$@\""])
+        .arg(env!("CARGO_BIN_EXE_nft-geoblock"))
+        .args(install(&[]))
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("GEOBLOCK_VAR_DIR", &state)
+        .env("GEOBLOCK_LOG_DIR", state.join("logs"))
+        .env("GEOBLOCK_PROC_DIR", state.join("proc"));
+    let output = command.output().unwrap();
+    assert_eq!(code(&output), 0, "{output:?}");
+    let done = document(&output);
+    assert_eq!(done["data"]["dry_run"], false);
+    assert_eq!(done["data"]["files"], plan["data"]["files"]);
+    let release = done["data"]["release"].as_str().unwrap();
+    let mode = |relative: &str| {
+        std::fs::metadata(root.join(relative))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o7777
+    };
+    let binary = format!("usr/local/nft-geoblock/releases/{release}/bin/nft-geoblock");
+    assert_eq!(mode(&binary), 0o755);
+    assert_eq!(mode("usr/local/nft-geoblock/releases"), 0o755);
+    assert_eq!(mode("etc/systemd/system"), 0o755);
+    assert_eq!(mode("etc/systemd/system/nft-geoblock-logd.service"), 0o644);
+    assert_eq!(mode("etc/nft-geoblock/config.toml"), 0o644);
+    assert_eq!(
+        std::fs::read_link(root.join("usr/local/bin/nft-geoblock")).unwrap(),
+        Path::new("/usr/local/nft-geoblock/current/bin/nft-geoblock")
+    );
+    // The copy behind `current` is this binary: it runs, and says the same version.
+    let installed = Command::new(root.join("usr/local/nft-geoblock/current/bin/nft-geoblock"))
+        .args(["version", "--json"])
+        .env_clear()
+        .output()
+        .unwrap();
+    assert_eq!(
+        document(&installed)["data"],
+        document(&nft_geoblock(&["version", "--json"], None))["data"]
+    );
+    // A tree nobody runs from: no operation log, no state.
+    assert!(!state.exists());
+
+    // Again, in text mode: nothing to do, said per file.
+    let mut args = install(&[]);
+    args.retain(|arg| *arg != "--json");
+    let output = nft_geoblock(&args, Some(&state));
+    assert_eq!(code(&output), 0, "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains(&format!("release: {release}\n")), "{text}");
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(
+        lines.iter().filter(|l| l.starts_with("unchanged ")).count(),
+        9,
+        "{text}"
+    );
+    assert_eq!(
+        lines.iter().filter(|l| l.starts_with("keep ")).count(),
+        1,
+        "{text}"
+    );
+    assert!(
+        text.ends_with("daemon_reload: false\nrestart_needed: -\n"),
+        "{text}"
+    );
 }
 
 #[test]

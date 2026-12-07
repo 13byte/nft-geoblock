@@ -25,9 +25,10 @@ use geoblock_kernel::probe::ProbeResult;
 use geoblock_kernel::verify::KernelState;
 use geoblock_ops::{
     ApplyMode, ApplyReport, BootReport, CheckReport, CountryRow, DatasetStatus, DeepReport,
-    Explanation, KernelStatus, LegacyFile, LegacyLoggingReport, LegacyOutcome, MatchedRule,
-    MigrateDbReport, MutationReport, Problem, Publication, ReconcileReport, RecoverReport,
-    Severity, StatusReport, StepReport, UpdateReport, VerifyTier,
+    Explanation, InstallAction, InstallFile, InstallKind, InstallReport, KernelStatus, LegacyFile,
+    LegacyLoggingReport, LegacyOutcome, MatchedRule, MigrateDbReport, MutationReport, Problem,
+    Publication, ReconcileReport, RecoverReport, Severity, StatusReport, StepReport, UpdateReport,
+    VerifyTier,
 };
 use nft_geoblock::cli::output;
 use nft_geoblock::cmd::{self, Body, Out, Reply};
@@ -484,6 +485,59 @@ fn writer_cases(seen: &mut BTreeSet<&'static str>) {
                 protected_added: vec![cc("KR")],
             },
             ExitStatus::Success,
+        )
+    });
+    case(seen, "admin-install", "admin install", 0, |out| {
+        let file = |path: &str, kind, action, target: Option<&str>| InstallFile {
+            path: path.into(),
+            kind,
+            action,
+            target: target.map(str::to_owned),
+        };
+        let release = "b".repeat(64);
+        cmd::admin::install_reply(
+            out,
+            &InstallReport {
+                dry_run: false,
+                root: "/".into(),
+                version: "1.2.3",
+                release: hex('b'),
+                replaced_release: Some("a".repeat(64)),
+                files: vec![
+                    file(
+                        &format!("/usr/local/nft-geoblock/releases/{release}/bin/nft-geoblock"),
+                        InstallKind::Binary,
+                        InstallAction::Create,
+                        None,
+                    ),
+                    file(
+                        "/usr/local/nft-geoblock/current",
+                        InstallKind::Link,
+                        InstallAction::Replace,
+                        Some(&format!("releases/{release}")),
+                    ),
+                    file(
+                        "/usr/local/bin/nft-geoblock",
+                        InstallKind::Link,
+                        InstallAction::Unchanged,
+                        Some("/usr/local/nft-geoblock/current/bin/nft-geoblock"),
+                    ),
+                    file(
+                        "/etc/systemd/system/nft-geoblock-logd.service",
+                        InstallKind::Unit,
+                        InstallAction::Replace,
+                        None,
+                    ),
+                    file(
+                        "/etc/nft-geoblock/config.toml",
+                        InstallKind::Config,
+                        InstallAction::Keep,
+                        None,
+                    ),
+                ],
+                daemon_reload: true,
+                restart_needed: vec!["nft-geoblock-logd.service".into()],
+            },
         )
     });
     case(seen, "admin-probe-tcp", "admin probe-tcp", 0, |out| {
