@@ -2,13 +2,14 @@
 //! configuration reload), and the one it makes of the manager (re-read the unit files).
 //! Inputs: `Programs`, unit names or name patterns.
 //! Outputs: one `UnitState` per requested name, in the requested order; the active service
-//! units matching patterns; the result of `systemctl reload <unit>` and of
-//! `systemctl daemon-reload`.
+//! units matching patterns; the main process of a unit; the result of
+//! `systemctl reload <unit>` and of `systemctl daemon-reload`.
 //! Invariants: states come from `systemctl show <unit> -p LoadState,ActiveState,UnitFileState`
 //! only; any failure (program missing, non-zero exit, missing property) yields `unknown` for
 //! the affected fields instead of an error; an empty property value is reported as `unknown`.
 //! `active_services` lists with `systemctl list-units --type=service --state=active` and
-//! returns nothing when that fails. `reload` asks one named unit to re-read its
+//! returns nothing when that fails. `main_pid` reads `systemctl show <unit> -p MainPID
+//! --value` and is `None` for a unit without a main process or a failed query. `reload` asks one named unit to re-read its
 //! configuration (the unit's own `ExecReload`); it is only called for a syslog-ng unit after
 //! this tool's former snippet was removed from its configuration. `daemon_reload` is only
 //! called by `admin install`, after it wrote this tool's unit files.
@@ -111,6 +112,22 @@ pub fn active_services(programs: &Programs, patterns: &[&str]) -> Vec<String> {
         Ok(output) if output.success() => parse_units(&String::from_utf8_lossy(&output.stdout)),
         _ => Vec::new(),
     }
+}
+
+/// The main process of `unit`; `None` when it has none (it is not running) or systemd cannot
+/// be asked.
+#[must_use]
+pub fn main_pid(programs: &Programs, unit: &str) -> Option<u32> {
+    let args = ["show", unit, "-p", "MainPID", "--value"];
+    let output = exec::run(&programs.systemctl, &args, None, SYSTEMCTL_TIMEOUT).ok()?;
+    if !output.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .parse::<u32>()
+        .ok()
+        .filter(|pid| *pid != 0)
 }
 
 /// Ask `unit` to re-read its configuration (`systemctl reload <unit>`).

@@ -1,28 +1,33 @@
 //! Contract: `admin install`: put the running binary, the systemd units it carries and the
 //! configuration template where an installation has them, so that one binary is all a host
 //! needs.
-//! Inputs: `Ctx` (the `systemctl` program), `InstallOptions` (the root directory, dry run,
-//! whether that root is the running system), the running executable, an `OpLog` when the
-//! caller records the operation.
+//! Inputs: `Ctx` (the `systemctl` program, the proc directory), `InstallOptions` (the root
+//! directory, dry run, whether that root is the running system), the running executable, an
+//! `OpLog` when the caller records the operation.
 //! Outputs: `InstallReport`: the release (the SHA-256 of the binary), each file with what was
 //! done to it (`create`, `replace`, `unchanged`, `keep`), the release `current` named before
-//! when it was switched, whether systemd reloads, and the active services that still run the
-//! binary or the unit that was replaced. With `dry_run` the same report, and nothing written.
+//! when it was switched, whether systemd reloads, and the log daemon when it is running and
+//! does not run what is installed: another binary than this release (read from its process,
+//! so a later run still says so), or a unit this run replaced. With `dry_run` the same
+//! report, and nothing written.
 //! Layout below the root, the one the units start (`UNITS`, `config/systemd/`):
 //! `usr/local/nft-geoblock/releases/<sha256>/bin/nft-geoblock` (0755),
 //! `usr/local/nft-geoblock/current` -> `releases/<sha256>`,
 //! `usr/local/bin/nft-geoblock` -> `/usr/local/nft-geoblock/current/bin/nft-geoblock`,
 //! `etc/systemd/system/<unit>` (0644), `etc/nft-geoblock/config.toml` (0644).
-//! Invariants: everything is examined before anything is written, and a destination that is
-//! neither absent nor of the expected type (a masked unit, a directory) fails the command
-//! with nothing changed; a file or link is replaced by a rename of a complete, synced
+//! Invariants: everything is examined before anything is written. Where a file belongs,
+//! anything but a regular file (a masked unit, a directory) fails the command with nothing
+//! changed; where a link belongs, a directory does (a `current` directory is an installation
+//! copied there by hand: the message says how to make it a release), while another link or
+//! a file is replaced. A file or link is replaced by a rename of a complete, synced
 //! temporary in the same directory, so a reader sees the old or the new one, never a part;
 //! the release directory is named by the content of its binary; a configuration file that
 //! exists, whatever it holds, is kept; older releases are never removed; directories this
 //! command creates are 0755, file modes do not depend on the umask; running it again with
-//! the same binary reports every file `unchanged`. `systemctl daemon-reload` runs only when
-//! the root is the running system, after the files are in place; when it fails the command
-//! fails and a second run completes it.
+//! the same binary reports every file `unchanged`. Only when the root is the running system
+//! are programs run, two requests of systemd: the query for the log daemon's main process
+//! (also in a dry run) and, after the files are in place, `systemctl daemon-reload`; when
+//! that fails the command fails and a second run completes it.
 //! Must not: enable, start, stop or restart a unit; touch the kernel, the database, the
 //! datasets or the logs; write outside the root.
 
@@ -91,7 +96,8 @@ const CONFIG_TEMPLATE: &str = include_str!("../../../config/config.toml");
 pub struct InstallOptions {
     /// The directory the layout is created below: `/`, or the tree of an image or a package.
     pub root: PathBuf,
-    /// Report what would be done; write nothing, run nothing.
+    /// Report what would be done and write nothing (with `reload`, systemd is still asked
+    /// for the log daemon's process: a query).
     pub dry_run: bool,
     /// The root is the running system: its systemd reloads, and its active services are
     /// looked at.
@@ -182,7 +188,7 @@ pub struct InstallReport {
     pub files: Vec<InstallFile>,
     /// `systemctl daemon-reload` is part of this installation.
     pub daemon_reload: bool,
-    /// Active services that still run the replaced binary or unit until they are restarted.
+    /// Running services that do not run what is installed until they are restarted.
     pub restart_needed: Vec<String>,
 }
 
@@ -236,6 +242,18 @@ fn interrupted(path: &Path, error: &io::Error) -> OpsError {
     ))
 }
 
+/// Why a `current` directory is refused, and the way on: it holds an installation copied
+/// there by hand (the 4.0.0 README put the binary at `current/bin`), which becomes a release
+/// of its own.
+fn by_hand(current: &Path) -> String {
+    let prefix = current.parent().unwrap_or(current).display();
+    format!(
+        "is a directory where a link belongs: an installation copied there by hand. Make it \
+         a release and run the command again (cd {prefix} && mkdir -p releases && mv current \
+         releases/by-hand && ln -s releases/by-hand current)"
+    )
+}
+
 /// What installing `payload` at `path` takes, from what is there now.
 fn action(path: &Path, slot: Slot, payload: &Payload<'_>) -> Result<InstallAction, OpsError> {
     let meta = match fs::symlink_metadata(path) {
@@ -249,6 +267,9 @@ fn action(path: &Path, slot: Slot, payload: &Payload<'_>) -> Result<InstallActio
     let file_type = meta.file_type();
     match payload {
         Payload::Link { target } => {
+            if file_type.is_dir() && slot == Slot::Current {
+                return Err(refused(path, &by_hand(path)));
+            }
             if file_type.is_dir() {
                 return Err(refused(path, "is a directory where a link belongs"));
             }
@@ -401,32 +422,77 @@ fn replaced_release(items: &[Item<'_>]) -> Option<String> {
     Some(target.file_name()?.to_string_lossy().into_owned())
 }
 
-/// The log daemon when it is active and this installation replaces what it runs: its
-/// binary (a new release behind `current`) or its unit.
+/// Whether a running log daemon does not run what is installed (pure). `running` is the
+/// executable of its process when that can be read: then the answer does not depend on
+/// which run switched the release. Otherwise this run's own switch decides.
+fn stale(
+    running: Option<&Path>,
+    installed: &Path,
+    unit_written: bool,
+    release_switched: bool,
+) -> bool {
+    unit_written || running.map_or(release_switched, |executable| executable != installed)
+}
+
+/// The log daemon when it is running and must be restarted to run what is installed.
 fn restart_needed(ctx: &Ctx, items: &[Item<'_>]) -> Vec<String> {
-    let replaced = items.iter().any(|item| {
-        item.action.writes()
-            && matches!(
-                item.slot,
-                Slot::Binary | Slot::Current | Slot::Unit(LOG_DAEMON_UNIT)
+    let Some(pid) = systemd::main_pid(&ctx.programs, LOG_DAEMON_UNIT) else {
+        return Vec::new();
+    };
+    let written = |slot: Slot| {
+        items
+            .iter()
+            .any(|item| item.slot == slot && item.action.writes())
+    };
+    let running = fs::read_link(ctx.settings.proc_dir.join(pid.to_string()).join("exe")).ok();
+    let needed = items
+        .iter()
+        .find(|item| item.slot == Slot::Binary)
+        .is_some_and(|binary| {
+            stale(
+                running.as_deref(),
+                &binary.path,
+                written(Slot::Unit(LOG_DAEMON_UNIT)),
+                written(Slot::Binary) || written(Slot::Current),
             )
-    });
-    if replaced {
-        systemd::active_services(&ctx.programs, &[LOG_DAEMON_UNIT])
+        });
+    if needed {
+        vec![LOG_DAEMON_UNIT.to_owned()]
     } else {
         Vec::new()
     }
 }
 
-fn write(ctx: &Ctx, options: &InstallOptions, items: &[Item<'_>]) -> Result<(), OpsError> {
+fn write(
+    ctx: &Ctx,
+    options: &InstallOptions,
+    items: &[Item<'_>],
+    report: &InstallReport,
+) -> Result<(), OpsError> {
     for item in items.iter().filter(|item| item.action.writes()) {
         put(item).map_err(|error| interrupted(&item.path, &error))?;
     }
     if options.reload {
         systemd::daemon_reload(&ctx.programs).map_err(|error| {
+            // The report is not printed with an error: say what it would have.
+            let replaced = report
+                .replaced_release
+                .as_ref()
+                .map(|release| format!(", in place of {release}"))
+                .unwrap_or_default();
+            let restart = if report.restart_needed.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " ({} then needs a restart)",
+                    report.restart_needed.join(", ")
+                )
+            };
             OpsError::InstallFailed(format!(
-                "the files are installed, but systemd did not reload its units: {error}; it \
-                 keeps the units it had loaded until the command is run again and succeeds"
+                "the files are installed (release {}{replaced}), but systemd did not reload \
+                 its units: {error}; it keeps the units it had loaded until the command is \
+                 run again and succeeds{restart}",
+                report.release
             ))
         })?;
     }
@@ -481,7 +547,7 @@ pub fn install(
     if options.dry_run {
         return Ok(report);
     }
-    let written = write(ctx, options, &items);
+    let written = write(ctx, options, &items, &report);
     if let Some(oplog) = oplog {
         let changed: Vec<&str> = report
             .files
@@ -515,7 +581,22 @@ pub fn install(
 mod tests {
     use std::collections::BTreeSet;
 
-    use super::{CONFIG_TEMPLATE, INSTALLED_BINARY, PREFIX, UNITS};
+    use std::path::Path;
+
+    use super::{CONFIG_TEMPLATE, INSTALLED_BINARY, PREFIX, UNITS, stale};
+
+    #[test]
+    fn a_running_daemon_is_stale_by_what_it_runs_not_by_which_run_switched() {
+        let installed = Path::new("/usr/local/nft-geoblock/releases/b/bin/nft-geoblock");
+        let other = Path::new("/usr/local/nft-geoblock/releases/a/bin/nft-geoblock");
+        // Its process can be read: only the binary it runs and its own unit count.
+        assert!(stale(Some(other), installed, false, false));
+        assert!(!stale(Some(installed), installed, false, true));
+        assert!(stale(Some(installed), installed, true, false));
+        // It cannot: this run's switch is all that is known.
+        assert!(stale(None, installed, false, true));
+        assert!(!stale(None, installed, false, false));
+    }
 
     #[test]
     fn the_units_are_the_ones_doctor_reports_and_start_the_installed_binary() {
