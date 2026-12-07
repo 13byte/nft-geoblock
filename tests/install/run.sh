@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
-# Contract: the README's "Install", "First run", "Units" and "Upgrading from 3.0" sections,
-#   followed to the letter on a fresh host: a Debian container booted with systemd, with its
+# Contract: the README's "Install" (from the binary: `admin install`, upgrading, going back,
+#   "Removing"), "First run", "Units" and "Upgrading from 3.0" sections, followed to the
+#   letter on a fresh host: a Debian container booted with systemd, with its
 #   own network namespace.
 #   Maintainer check for changes to the README, the units or the log daemon; not part of
 #   scripts/check.sh (it needs root, Docker and a network: Debian packages and the DB-IP
-#   dataset are downloaded).
+#   dataset are downloaded). The release workflow runs it with each static binary it
+#   builds, because a static binary behaves differently under the units' sandbox (it
+#   resolves names itself: nft-geoblock-update.service, `SocketBindAllow=udp`).
 #   Usage: tests/install/run.sh [--binary PATH] [--keep]
 #     --binary  the nft-geoblock binary to install (default target/release/nft-geoblock, built
-#               when absent; it must run on Debian 13's glibc)
+#               when absent; it must run on Debian 13's glibc, or be a static release binary)
 #     --keep    leave the container and the image in place for inspection (names on stderr)
 #   Steps:
 #     image    build debian:trixie-slim + systemd, nftables, openssh-server, ca-certificates
@@ -19,9 +22,11 @@
 #     legacy   what a 3.0 host has: a running syslog-ng with the 3.0 snippet and logrotate
 #              file of this tool (tests/install/legacy-3.0, as 3.0 shipped them, placeholders
 #              filled in) next to configuration that is not this tool's.
-#     install  the rows of the README table (the configuration template among them) and
-#              `systemctl daemon-reload`; systemd accepts the units; no unit is enabled, no
-#              table exists.
+#     install  `admin install` from the binary alone: `--dry-run` writes nothing; the
+#              installation puts every row of the README table in place (the configuration
+#              template among them) and systemd has reloaded: it accepts the units; no unit
+#              is enabled, no table exists; a second run changes nothing; both runs are in
+#              the operation log.
 #     first    the README command block: config (the installed template is read and leaves
 #              every default: KR protected); admin migrate-db; update --no-apply (the real
 #              download; still no table; the country index is in the bundle); list (only KR
@@ -30,6 +35,11 @@
 #     units    `systemctl enable --now` of the four units as the README gives it; all active;
 #              the reconcile and update services started once each end with Result=success
 #              under their own sandbox and limits.
+#     reinstall  with the units running: `admin install` of another binary switches the
+#              release, keeps the previous one and the configuration, and names the log
+#              daemon as the one service to restart; restarted, it runs the new binary, and
+#              so does the reconcile unit. The previous release's own `admin install` goes
+#              back.
 #     upgrade  "Upgrading from 3.0": doctor reports legacy_log_config; `admin
 #              remove-legacy-logging` removes the two files and reloads syslog-ng, which keeps
 #              running (the same process) with a valid configuration; every other file under
@@ -48,6 +58,9 @@
 #     reboot   restart the container (a new boot and a new, empty network namespace): the boot
 #              unit applies the whole table (mode full) before anything else is asked, status
 #              is healthy, the log daemon and both timers are active.
+#     remove   "Removing": the units are stopped and gone, the table is deleted, the
+#              installation, the configuration, the state and the logs are removed, and
+#              systemd knows no unit of the tool any more.
 #     host     `nft list tables` of this host is the same before and after.
 #   Outputs: one line per step on stderr, then one JSON line on stdout
 #     {"suite":"install","ok":bool,"steps":[{"name","ok","detail"}]}. Exit 0 only when every
@@ -195,20 +208,49 @@ other_config() {
 }
 other_before="$(other_config)"
 
-# install: the README table
-if box sh -ec '
-install -D -m 0755 /src/nft-geoblock /usr/local/nft-geoblock/current/bin/nft-geoblock
-ln -s /usr/local/nft-geoblock/current/bin/nft-geoblock /usr/local/bin/nft-geoblock
-cp /src/config/systemd/* /etc/systemd/system/
-install -D -o root -g root -m 0644 /src/config/config.toml /etc/nft-geoblock/config.toml
-systemctl daemon-reload
+# install: `admin install`, from the binary alone
+install_step() {
+    box /src/nft-geoblock admin install --dry-run --json > "${work}/plan.json" || return 1
+    js 'd["ok"] is True' 'd["data"]["dry_run"] is True' 'len(d["data"]["files"]) == 10' \
+        'all(f["action"] == "create" for f in d["data"]["files"])' < "${work}/plan.json" || return 1
+    box sh -ec '! test -e /usr/local/nft-geoblock && ! test -e /usr/local/bin/nft-geoblock
+! test -e /etc/nft-geoblock && ! ls /etc/systemd/system/nft-geoblock* > /dev/null 2>&1' \
+        || { echo "the dry run wrote something"; return 1; }
+    box /src/nft-geoblock admin install --json > "${work}/install.json" || return 1
+    js 'd["ok"] is True' 'd["data"]["dry_run"] is False' 'd["data"]["root"] == "/"' \
+        'all(f["action"] == "create" for f in d["data"]["files"])' \
+        'd["data"]["daemon_reload"] is True' 'd["data"]["restart_needed"] == []' \
+        'd["data"]["replaced_release"] is None' < "${work}/install.json" || return 1
+    # The rows of the README table, and what systemd makes of the units.
+    box sh -ec '
+release="$(sha256sum /src/nft-geoblock | cut -d" " -f1)"
+cmp /src/nft-geoblock "/usr/local/nft-geoblock/releases/$release/bin/nft-geoblock"
+[ "$(readlink /usr/local/nft-geoblock/current)" = "releases/$release" ]
+[ "$(readlink /usr/local/bin/nft-geoblock)" = /usr/local/nft-geoblock/current/bin/nft-geoblock ]
+[ "$(stat -c "%a %U:%G" /usr/local/nft-geoblock/current/bin/nft-geoblock)" = "755 root:root" ]
+for unit in /src/config/systemd/*; do
+    cmp "$unit" "/etc/systemd/system/$(basename "$unit")"
+    [ "$(stat -c "%a %U:%G" "/etc/systemd/system/$(basename "$unit")")" = "644 root:root" ]
+done
+cmp /src/config/config.toml /etc/nft-geoblock/config.toml
+[ "$(stat -c "%a %U:%G" /etc/nft-geoblock/config.toml)" = "644 root:root" ]
 systemd-analyze verify /etc/systemd/system/nft-geoblock*.service /etc/systemd/system/nft-geoblock*.timer
 for unit in nft-geoblock.service nft-geoblock-logd.service nft-geoblock-reconcile.timer \
     nft-geoblock-update.timer; do
     [ "$(systemctl is-enabled "$unit")" = disabled ]
+    [ "$(systemctl is-active "$unit")" = inactive ]
 done
-[ -z "$(nft list tables)" ]' > "${work}/install.log" 2>&1; then
-    note install true "files in place, units accepted by systemd; nothing enabled"
+[ -z "$(nft list tables)" ]
+! test -e /var/lib/nft-geoblock' || return 1
+    # Again, through the installed command: nothing to do.
+    box nft-geoblock admin install --json | js 'd["ok"] is True' \
+        '[f["action"] for f in d["data"]["files"]] == ["unchanged"] * 9 + ["keep"]' \
+        'd["data"]["restart_needed"] == []' || return 1
+    [[ "$(box grep -c '"command":"admin install".*"step":"install","ok":true' /var/log/nft-geoblock/ops.jsonl)" -eq 2 ]] \
+        || { echo "the operation log does not hold both installations"; return 1; }
+}
+if install_step > "${work}/install.log" 2>&1; then
+    note install true "admin install: files in place, units accepted by systemd, nothing enabled, no table; repeatable"
 else
     note install false "$(tail -n 3 "${work}/install.log" | tr '\n' ' ')"
     finish
@@ -275,6 +317,47 @@ if units > "${work}/units.log" 2>&1; then
     note units true "boot unit, log daemon and both timers active; reconcile: $(result_of nft-geoblock-reconcile.service); update: $(result_of nft-geoblock-update.service)"
 else
     note units false "$(tail -n 3 "${work}/units.log" | tr '\n' ' ')"
+    finish
+fi
+
+# reinstall: "Upgrading" and going back, with the units running
+logd_binary() { box readlink "/proc/$(box systemctl show nft-geoblock-logd.service -p MainPID --value)/exe"; }
+reinstall() {
+    local first second releases=/usr/local/nft-geoblock/releases
+    first="$(field 'd["data"]["release"]' < "${work}/install.json")"
+    # Another binary: the same program with one byte after it, so another release.
+    box sh -ec 'cp /src/nft-geoblock /var/tmp/nft-geoblock-next
+printf x >> /var/tmp/nft-geoblock-next' || return 1
+    box /var/tmp/nft-geoblock-next admin install --json > "${work}/reinstall.json" || return 1
+    js 'd["ok"] is True' "d['data']['replaced_release'] == '${first}'" \
+        "d['data']['release'] != '${first}'" \
+        '[f["action"] for f in d["data"]["files"]] == ["create", "replace"] + ["unchanged"] * 7 + ["keep"]' \
+        'd["data"]["restart_needed"] == ["nft-geoblock-logd.service"]' \
+        < "${work}/reinstall.json" || return 1
+    second="$(field 'd["data"]["release"]' < "${work}/reinstall.json")"
+    # Nothing was restarted: the log daemon still runs the release it was started from.
+    [[ "$(logd_binary)" == "${releases}/${first}/bin/nft-geoblock" ]] \
+        || { echo "the log daemon was restarted by the installation: $(logd_binary)"; return 1; }
+    box systemctl restart nft-geoblock-logd.service || return 1
+    [[ "$(logd_binary)" == "${releases}/${second}/bin/nft-geoblock" ]] \
+        || { echo "the log daemon does not run the new release: $(logd_binary)"; return 1; }
+    box systemctl start nft-geoblock-reconcile.service || { echo "reconcile failed with the new release"; return 1; }
+    [[ "$(result_of nft-geoblock-reconcile.service)" == "Result=success ExecMainStatus=0 "* ]] || return 1
+    # Back: the installation command of the release to return to.
+    box "${releases}/${first}/bin/nft-geoblock" admin install --json | js 'd["ok"] is True' \
+        "d['data']['release'] == '${first}'" "d['data']['replaced_release'] == '${second}'" \
+        '[f["action"] for f in d["data"]["files"]] == ["unchanged", "replace"] + ["unchanged"] * 7 + ["keep"]' \
+        'd["data"]["restart_needed"] == ["nft-geoblock-logd.service"]' || return 1
+    box systemctl restart nft-geoblock-logd.service || return 1
+    [[ "$(logd_binary)" == "${releases}/${first}/bin/nft-geoblock" ]] \
+        || { echo "the log daemon does not run the first release again: $(logd_binary)"; return 1; }
+    box test -x "${releases}/${second}/bin/nft-geoblock" || { echo "the other release was removed"; return 1; }
+    box nft-geoblock status --json | js 'd["data"]["healthy"] is True' || return 1
+}
+if reinstall > "${work}/reinstall.log" 2>&1; then
+    note reinstall true "another binary installed over a running installation and back; only the log daemon needed a restart"
+else
+    note reinstall false "$(tail -n 3 "${work}/reinstall.log" | tr '\n' ' ')"
     finish
 fi
 
@@ -455,6 +538,30 @@ if reboot > "${work}/reboot.log" 2>&1; then
     note reboot true "boot unit applied the whole table: $(result_of nft-geoblock.service)"
 else
     note reboot false "$(tail -n 3 "${work}/reboot.log" | tr '\n' ' ')"
+    finish
+fi
+
+# remove: "Removing"
+remove() {
+    box sh -ec '
+systemctl disable --now nft-geoblock-reconcile.timer nft-geoblock-update.timer \
+    nft-geoblock-logd.service nft-geoblock.service
+nft delete table inet geoblock
+rm /etc/systemd/system/nft-geoblock*.service /etc/systemd/system/nft-geoblock*.timer
+systemctl daemon-reload
+rm -r /usr/local/bin/nft-geoblock /usr/local/nft-geoblock
+rm -r /etc/nft-geoblock /var/lib/nft-geoblock /var/log/nft-geoblock' || return 1
+    [[ -z "$(box nft list tables)" ]] || { echo "a table is left"; return 1; }
+    [[ -z "$(box systemctl list-units --all --plain --no-legend 'nft-geoblock*')" ]] \
+        || { echo "units are left: $(box systemctl list-units --all --plain --no-legend 'nft-geoblock*')"; return 1; }
+    [[ -z "$(box systemctl list-unit-files --plain --no-legend 'nft-geoblock*')" ]] \
+        || { echo "unit files are left"; return 1; }
+    box sh -c '! command -v nft-geoblock > /dev/null' || { echo "the command is left"; return 1; }
+}
+if remove > "${work}/remove.log" 2>&1; then
+    note remove true "units stopped and gone, table deleted, installation, configuration, state and logs removed"
+else
+    note remove false "$(tail -n 3 "${work}/remove.log" | tr '\n' ' ')"
     finish
 fi
 
