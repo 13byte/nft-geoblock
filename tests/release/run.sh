@@ -129,7 +129,12 @@ installer() {
 
 # install
 install_step() {
-    installer "${work}/dist" --root "${work}/root" --json > "${work}/install.json" || return 1
+    installer "${work}/dist" --root "${work}/root" --json > "${work}/install.json" \
+        2> "${work}/install.err" || return 1
+    # Its closing words are about an installation into this host, which this was not.
+    grep -q '^checksum ok: ' "${work}/install.err" || { cat "${work}/install.err"; return 1; }
+    ! grep -q 'admin install is done' "${work}/install.err" \
+        || { echo "install.sh says an installation below a root changed this host"; return 1; }
     js 'd["ok"] is True' 'd["command"] == "admin install"' 'd["data"]["dry_run"] is False' \
         'd["data"]["daemon_reload"] is False' 'len(d["data"]["files"]) == 10' \
         'all(f["action"] == "create" for f in d["data"]["files"])' \
