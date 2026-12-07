@@ -91,8 +91,16 @@ curl -fsSL https://github.com/13byte/nft-geoblock/releases/latest/download/insta
 `install.sh` chooses the archive of the machine, downloads it and `SHA256SUMS`, refuses an
 archive whose SHA-256 is not the listed one, unpacks it into a temporary directory and runs
 its `nft-geoblock admin install`. Its arguments go to that command
-(`... | sh -s -- --dry-run`); `NFT_GEOBLOCK_VERSION=vX.Y.Z` chooses that release instead of
-the latest. The same by hand:
+(`... | sh -s -- --dry-run`). A variable set for the shell that runs it chooses another
+release than the latest, or another temporary directory than `/tmp` (the binary is run from
+there, so it must not be mounted `noexec`):
+
+```
+curl -fsSL https://github.com/13byte/nft-geoblock/releases/latest/download/install.sh \
+    | NFT_GEOBLOCK_VERSION=vX.Y.Z TMPDIR=/var/tmp sh
+```
+
+The same by hand:
 
 ```
 base=https://github.com/13byte/nft-geoblock/releases/latest/download
@@ -133,13 +141,24 @@ kernel, the database or the dataset: nothing is filtered until "First run".
   data: per path `create`, `replace`, `unchanged` or `keep`.
 - `--root DIR` installs below `DIR`, for an image or a package: it needs no root, writes
   nothing outside `DIR` and does not ask systemd to reload.
-- A path that holds something unexpected (a unit masked with `systemctl mask`, a directory)
-  fails the command before anything is written.
+- A path that holds something it cannot replace (a unit masked with `systemctl mask`, a
+  directory) fails the command before anything is written.
 
 **Upgrading** is the same command from the new binary, or `install.sh` again. The previous
 release stays in `releases/` and the report names it (`replaced_release`). The timers and
 the boot unit start the new binary by themselves; the log daemon runs the old one until
-`systemctl restart nft-geoblock-logd.service` (the report lists it under `restart_needed`).
+`systemctl restart nft-geoblock-logd.service` (the report lists it under `restart_needed`,
+on every run until it runs the installed binary).
+
+On a host where the binary was copied to `/usr/local/nft-geoblock/current/bin/` by hand, as
+the README of 4.0.0 described, `current` is a directory and the command refuses it. Make
+that installation a release once, then install:
+
+```
+cd /usr/local/nft-geoblock && mkdir -p releases && mv current releases/by-hand \
+    && ln -s releases/by-hand current
+```
+
 To go back, run the `admin install` of the release to return to:
 `/usr/local/nft-geoblock/releases/<sha256>/bin/nft-geoblock admin install` (4.0.0 and older
 have no such command; point the link at such a release instead:
