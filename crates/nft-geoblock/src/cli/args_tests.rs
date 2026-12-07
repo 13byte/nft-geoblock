@@ -8,7 +8,7 @@ use geoblock_core::action::{Action, RuleKind, Verdict};
 use geoblock_core::country::CountryCode;
 use geoblock_core::duration::DurationSpec;
 use geoblock_core::error::Code as CoreCode;
-use geoblock_ops::{Code as OpsCode, PolicyRequest};
+use geoblock_ops::{Code as OpsCode, InstallOptions, PolicyRequest};
 
 use crate::cli::args::parse;
 use crate::cli::command::{Command, GlobalOptions, Invocation};
@@ -251,6 +251,31 @@ fn every_command_parses_with_its_minimal_arguments() {
             "admin foreign-view --elements",
             Command::AdminForeignView { elements: true },
         ),
+        (
+            "admin install",
+            Command::AdminInstall(InstallOptions {
+                root: "/".into(),
+                dry_run: false,
+                reload: true,
+            }),
+        ),
+        (
+            "admin install --dry-run --root /mnt/image",
+            Command::AdminInstall(InstallOptions {
+                root: "/mnt/image".into(),
+                dry_run: true,
+                reload: false,
+            }),
+        ),
+        (
+            // Naming / is still a tree nobody asked systemd about (an image being built).
+            "admin install --root /",
+            Command::AdminInstall(InstallOptions {
+                root: "/".into(),
+                dry_run: false,
+                reload: false,
+            }),
+        ),
     ];
     for (line, expected) in table {
         assert_eq!(command(line), expected, "{line}");
@@ -286,6 +311,7 @@ fn every_documented_flag_is_accepted_and_global_flags_go_anywhere() {
                 ("logs", "--verdict") => " accept",
                 ("admin probe-tcp", "--target") => " 192.0.2.1:22",
                 ("admin probe-tcp", "--source") => " 192.0.2.2",
+                ("admin install", "--root") => " /mnt/image",
                 (_, _) if flag.value.is_some() => " x",
                 (_, _) => "",
             };
@@ -374,6 +400,14 @@ fn usage_errors_have_stable_codes() {
         ),
         ("admin probe-tcp", Code::Usage(UsageCode::MissingArgument)),
         ("list --kind other", Code::Usage(UsageCode::InvalidValue)),
+        (
+            "admin install --root image",
+            Code::Usage(UsageCode::InvalidValue),
+        ),
+        (
+            "admin install /mnt",
+            Code::Usage(UsageCode::UnexpectedArgument),
+        ),
         // Validation through the geoblock-core types, before any state is touched.
         (
             "allow ZZZ",

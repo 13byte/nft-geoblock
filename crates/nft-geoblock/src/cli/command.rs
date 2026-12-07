@@ -9,7 +9,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 
 use geoblock_core::action::{Action, RuleKind};
-use geoblock_ops::PolicyRequest;
+use geoblock_ops::{InstallOptions, PolicyRequest};
 
 use crate::cli::spec::CommandSpec;
 use crate::logs::LogsOptions;
@@ -87,6 +87,7 @@ pub enum Command {
     AdminForeignView {
         elements: bool,
     },
+    AdminInstall(InstallOptions),
 }
 
 /// A successful parse.

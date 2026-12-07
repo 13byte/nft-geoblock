@@ -1,15 +1,17 @@
-//! Contract: systemd unit states, and the one request this tool ever makes of another unit:
-//! a configuration reload.
+//! Contract: systemd unit states, the one request this tool ever makes of another unit (a
+//! configuration reload), and the one it makes of the manager (re-read the unit files).
 //! Inputs: `Programs`, unit names or name patterns.
 //! Outputs: one `UnitState` per requested name, in the requested order; the active service
-//! units matching patterns; the result of `systemctl reload <unit>`.
+//! units matching patterns; the result of `systemctl reload <unit>` and of
+//! `systemctl daemon-reload`.
 //! Invariants: states come from `systemctl show <unit> -p LoadState,ActiveState,UnitFileState`
 //! only; any failure (program missing, non-zero exit, missing property) yields `unknown` for
 //! the affected fields instead of an error; an empty property value is reported as `unknown`.
 //! `active_services` lists with `systemctl list-units --type=service --state=active` and
 //! returns nothing when that fails. `reload` asks one named unit to re-read its
 //! configuration (the unit's own `ExecReload`); it is only called for a syslog-ng unit after
-//! this tool's former snippet was removed from its configuration.
+//! this tool's former snippet was removed from its configuration. `daemon_reload` is only
+//! called by `admin install`, after it wrote this tool's unit files.
 //! Must not: start, stop, restart or enable anything.
 
 use std::time::Duration;
@@ -21,6 +23,8 @@ use crate::exec;
 use crate::programs::Programs;
 
 const SYSTEMCTL_TIMEOUT: Duration = Duration::from_secs(15);
+/// The manager re-runs every generator and re-reads every unit of the host.
+const DAEMON_RELOAD_TIMEOUT: Duration = Duration::from_secs(90);
 pub const UNKNOWN: &str = "unknown";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -119,6 +123,20 @@ pub fn reload(programs: &Programs, unit: &str) -> Result<(), KernelError> {
         &["reload", unit],
         None,
         SYSTEMCTL_TIMEOUT,
+    )
+    .map(drop)
+}
+
+/// Ask the system manager to re-read its unit files (`systemctl daemon-reload`).
+///
+/// # Errors
+/// `ProgramMissing`, `ProgramFailed` (systemctl's trimmed stderr), `Timeout`.
+pub fn daemon_reload(programs: &Programs) -> Result<(), KernelError> {
+    exec::run_checked(
+        &programs.systemctl,
+        &["daemon-reload"],
+        None,
+        DAEMON_RELOAD_TIMEOUT,
     )
     .map(drop)
 }

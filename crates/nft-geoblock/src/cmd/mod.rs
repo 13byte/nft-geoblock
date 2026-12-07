@@ -2,12 +2,13 @@
 //! Inputs: the `Invocation`, the process environment, stdout for streaming commands.
 //! Outputs: a `Reply` (what to print and the exit status) or a `CliError`.
 //! Invariants: a command whose spec says `needs_root` fails with `not_root` for a non-root
-//! caller before the environment is read or anything is opened; the `GEOBLOCK_*` variables and
+//! caller before the environment is read or anything is opened (`admin install` only when it
+//! installs into the running system: not with `--dry-run` or `--root`); the `GEOBLOCK_*` variables and
 //! the configuration file they locate are resolved only by commands that build a `Ctx` and by
 //! `config` (`help`, `version`, `schema` and `admin probe-tcp` never read them); the clock is read once per command,
 //! by the caller, and passed down; writer commands open the operation log before calling
 //! `geoblock-ops` and finish it after rendering (ok when the exit status is 0; a failure with
-//! its error code); JSON or text is chosen once from `GlobalOptions::json`.
+//! its error code), and so does `admin install` when it changes the running system; JSON or text is chosen once from `GlobalOptions::json`.
 //! Must not: contain policy, kernel or orchestration logic (that is `geoblock-ops`), or print
 //! (except `logs`, which streams).
 
@@ -160,7 +161,12 @@ pub fn execute(
         json: globals.json,
         command: invocation.spec.name,
     };
-    if invocation.spec.needs_root && geoblock_kernel::effective_uid() != 0 {
+    let needs_root = match &invocation.command {
+        // Only an installation into the running system needs root.
+        Command::AdminInstall(options) => options.changes_host(),
+        _ => invocation.spec.needs_root,
+    };
+    if needs_root && geoblock_kernel::effective_uid() != 0 {
         return Err(OpsError::NotRoot.into());
     }
     let ctx = move || context(env);
@@ -223,5 +229,6 @@ pub fn execute(
             drop_legacy,
         } => admin::migrate_db(&ctx()?, out, database.as_deref(), *drop_legacy),
         Command::AdminForeignView { elements } => admin::foreign_view(&ctx()?, out, *elements),
+        Command::AdminInstall(options) => admin::install(&ctx()?, out, options),
     }
 }

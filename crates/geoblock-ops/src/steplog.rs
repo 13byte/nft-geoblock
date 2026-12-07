@@ -116,6 +116,12 @@ pub(crate) enum StepDetail<'a> {
         reloaded: &'a [String],
         removed: &'a [&'a str],
     },
+    /// `install`: the paths `admin install` created or replaced, and the release it selected.
+    Installed {
+        changed: &'a [&'a str],
+        daemon_reload: bool,
+        release: &'a Sha256Hex,
+    },
 }
 
 impl Detail for StepDetail<'_> {}
@@ -309,6 +315,17 @@ mod tests {
             (
                 StepDetail::SshChecked { sessions: 2 },
                 "{\"sessions\":2}".to_owned(),
+            ),
+            (
+                StepDetail::Installed {
+                    changed: &["/etc/systemd/system/nft-geoblock.service"],
+                    daemon_reload: true,
+                    release: &sha,
+                },
+                format!(
+                    "{{\"changed\":[\"/etc/systemd/system/nft-geoblock.service\"],\
+                     \"daemon_reload\":true,\"release\":\"{a}\"}}"
+                ),
             ),
         ];
         for (detail, expected) in cases {
