@@ -2,8 +2,10 @@
 //! the layout, the modes, what a second run and an upgrade do, what is refused before
 //! anything is written, and when systemd is asked to reload.
 //! Inputs: a temporary directory standing in for `/`; the running test executable standing
-//! in for the binary; `systemctl` replaced by a script that records every call, lists the
-//! log daemon as active and can be told to fail `daemon-reload`.
+//! in for the binary; `systemctl` replaced by a script that records every call, names the
+//! main process of the log daemon (none until the test starts one: a process directory in a
+//! private proc directory whose `exe` link the test sets) and can be told to fail
+//! `daemon-reload`.
 //! Outputs: assertions on the report, the tree, the operation log and the recorded calls.
 //! Must not: write outside the temporary directory, or run the real `systemctl`.
 
@@ -40,6 +42,9 @@ struct Host {
     broken: PathBuf,
 }
 
+/// The process id the recorded `systemctl` reports for a running log daemon.
+const DAEMON_PID: u32 = 4242;
+
 const LOG_DAEMON: &str = "nft-geoblock-logd.service";
 
 fn host(label: &str) -> Host {
@@ -51,12 +56,14 @@ fn host(label: &str) -> Host {
     std::fs::create_dir_all(&dir.0).unwrap();
     let calls = dir.0.join("systemctl-calls");
     let broken = dir.0.join("reload-fails");
+    let pid = dir.0.join("daemon-pid");
     let systemctl = dir.0.join("systemctl");
     std::fs::write(
         &systemctl,
         format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {calls}\ncase \"$1\" in\n  list-units) printf '{LOG_DAEMON} loaded active running Logger\\n' ;;\n  daemon-reload) [ -e {broken} ] && {{ echo 'Failed to reload daemon' >&2; exit 1; }} ;;\nesac\nexit 0\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {calls}\ncase \"$1\" in\n  show) cat {pid} 2>/dev/null || echo 0 ;;\n  daemon-reload) [ -e {broken} ] && {{ echo 'Failed to reload daemon' >&2; exit 1; }} ;;\nesac\nexit 0\n",
             calls = calls.display(),
+            pid = pid.display(),
             broken = broken.display(),
         ),
     )
@@ -70,6 +77,10 @@ fn host(label: &str) -> Host {
         (
             "GEOBLOCK_SYSTEMCTL".to_owned(),
             systemctl.display().to_string(),
+        ),
+        (
+            "GEOBLOCK_PROC_DIR".to_owned(),
+            dir.0.join("proc").display().to_string(),
         ),
     ]);
     let ctx = Ctx::from_map(&env).unwrap();
@@ -117,6 +128,15 @@ impl Host {
 
     fn path(&self, relative: &str) -> PathBuf {
         self.root.join(relative)
+    }
+
+    /// The log daemon is running, and `executable` is what its process runs.
+    fn daemon_runs(&self, executable: &Path) {
+        let process = self.dir.0.join("proc").join(DAEMON_PID.to_string());
+        std::fs::create_dir_all(&process).unwrap();
+        let _ = std::fs::remove_file(process.join("exe"));
+        std::os::unix::fs::symlink(executable, process.join("exe")).unwrap();
+        std::fs::write(self.dir.0.join("daemon-pid"), format!("{DAEMON_PID}\n")).unwrap();
     }
 }
 
@@ -267,6 +287,7 @@ fn an_upgrade_switches_the_release_keeps_the_old_one_and_the_configuration() {
     let config = host.path("etc/nft-geoblock/config.toml");
     std::fs::create_dir_all(config.parent().unwrap()).unwrap();
     std::fs::write(&config, "protected_countries = [\"US\"]\n").unwrap();
+    host.daemon_runs(&old_binary);
 
     let report = host.live().unwrap();
     assert_eq!(report.replaced_release.as_deref(), Some(old.as_str()));
@@ -307,13 +328,8 @@ fn an_upgrade_switches_the_release_keeps_the_old_one_and_the_configuration() {
     // The running log daemon still has the old binary: said, not restarted.
     assert!(report.daemon_reload);
     assert_eq!(report.restart_needed, [LOG_DAEMON]);
-    assert_eq!(
-        host.calls(),
-        [
-            format!("list-units --type=service --state=active --plain --no-legend {LOG_DAEMON}"),
-            "daemon-reload".to_owned(),
-        ]
-    );
+    let query = format!("show {LOG_DAEMON} -p MainPID --value");
+    assert_eq!(host.calls(), [query.as_str(), "daemon-reload"]);
     let log = std::fs::read_to_string(&host.ctx.settings.ops_log_file).unwrap();
     let step = log
         .lines()
@@ -326,7 +342,8 @@ fn an_upgrade_switches_the_release_keeps_the_old_one_and_the_configuration() {
     assert_eq!(step["detail"]["daemon_reload"], true);
     assert_eq!(step["detail"]["changed"].as_array().unwrap().len(), 9);
 
-    // Again on the running system: nothing to write or restart; systemd reloads all the same.
+    // Again on the running system: nothing to write, and systemd reloads all the same. The
+    // daemon was not restarted, so it still runs the old release, and that is still said.
     let again = host.live().unwrap();
     assert!(
         again
@@ -334,9 +351,13 @@ fn an_upgrade_switches_the_release_keeps_the_old_one_and_the_configuration() {
             .iter()
             .all(|file| matches!(file.action, InstallAction::Unchanged | InstallAction::Keep))
     );
-    assert!(again.restart_needed.is_empty());
-    assert_eq!(host.calls().len(), 3);
-    assert_eq!(host.calls()[2], "daemon-reload");
+    assert_eq!(again.replaced_release, None);
+    assert_eq!(again.restart_needed, [LOG_DAEMON]);
+    assert_eq!(host.calls()[2..], [query.as_str(), "daemon-reload"]);
+
+    // Restarted: it runs the binary behind `current`, and nothing is left to do.
+    host.daemon_runs(&prefix.join(format!("releases/{}/bin/nft-geoblock", report.release)));
+    assert!(host.live().unwrap().restart_needed.is_empty());
 }
 
 #[test]
@@ -365,14 +386,59 @@ fn a_destination_of_the_wrong_type_is_refused_before_anything_is_written() {
 }
 
 #[test]
+fn an_installation_copied_into_current_by_hand_is_refused_with_the_way_on() {
+    let host = host("by-hand");
+    // What the 4.0.0 README described: the binary copied to current/bin, no releases.
+    let prefix = host.path("usr/local/nft-geoblock");
+    std::fs::create_dir_all(prefix.join("current/bin")).unwrap();
+    std::fs::write(prefix.join("current/bin/nft-geoblock"), "4.0.0").unwrap();
+    let before = tree(&host.root);
+    let error = host.staged(false).unwrap_err();
+    assert_eq!(error.code().as_str(), "install_failed");
+    let text = error.to_string();
+    assert!(
+        text.contains(&format!(
+            "cd {} && mkdir -p releases && mv current releases/by-hand && ln -s \
+             releases/by-hand current",
+            prefix.display()
+        )),
+        "{text}"
+    );
+    assert!(text.contains("nothing was changed"), "{text}");
+    assert_eq!(tree(&host.root), before);
+
+    // The steps the message gives, then the same command: the old binary is a release.
+    std::fs::create_dir_all(prefix.join("releases")).unwrap();
+    std::fs::rename(prefix.join("current"), prefix.join("releases/by-hand")).unwrap();
+    std::os::unix::fs::symlink("releases/by-hand", prefix.join("current")).unwrap();
+    let report = host.staged(false).unwrap();
+    assert_eq!(report.replaced_release.as_deref(), Some("by-hand"));
+    assert_eq!(
+        std::fs::read_to_string(prefix.join("releases/by-hand/bin/nft-geoblock")).unwrap(),
+        "4.0.0"
+    );
+    assert_eq!(
+        std::fs::read_link(prefix.join("current")).unwrap(),
+        PathBuf::from(format!("releases/{}", report.release))
+    );
+}
+
+#[test]
 fn a_failed_reload_fails_the_command_and_the_next_run_completes_it() {
     let host = host("reload");
+    // A log daemon started from somewhere else is running.
+    host.daemon_runs(Path::new(
+        "/usr/local/nft-geoblock/releases/old/bin/nft-geoblock",
+    ));
     std::fs::write(&host.broken, "").unwrap();
     let error = host.live().unwrap_err();
     assert_eq!(error.code().as_str(), "install_failed");
+    // The report is not printed with the error, so the error says what matters of it.
+    let text = error.to_string();
+    assert!(text.contains("the files are installed (release "), "{text}");
     assert!(
-        error.to_string().contains("the files are installed"),
-        "{error}"
+        text.contains(&format!("({LOG_DAEMON} then needs a restart)")),
+        "{text}"
     );
     assert!(host.path("usr/local/nft-geoblock/current").exists());
     let log = std::fs::read_to_string(&host.ctx.settings.ops_log_file).unwrap();
@@ -387,6 +453,8 @@ fn a_failed_reload_fails_the_command_and_the_next_run_completes_it() {
             .all(|file| matches!(file.action, InstallAction::Unchanged | InstallAction::Keep))
     );
     assert_eq!(host.calls().last().unwrap(), "daemon-reload");
+    // Nothing was written by this run, and the daemon still needs its restart.
+    assert_eq!(report.restart_needed, [LOG_DAEMON]);
 }
 
 #[test]
