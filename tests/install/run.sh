@@ -333,6 +333,9 @@ fi
 
 # reinstall: "Upgrading" and going back, with the units running
 logd_binary() { box readlink "/proc/$(box systemctl show nft-geoblock-logd.service -p MainPID --value)/exe"; }
+# logd_runs <path>: the log daemon's process is that binary. After a restart this is polled:
+# `systemctl restart` returns once the process exists, which is before it runs the binary.
+logd_runs() { [[ "$(logd_binary 2> /dev/null)" == "$1" ]]; }
 reinstall() {
     local first second releases=/usr/local/nft-geoblock/releases
     first="$(field 'd["data"]["release"]' < "${work}/install.json")"
@@ -354,7 +357,7 @@ printf x >> /var/tmp/nft-geoblock-next' || return 1
         '[f["action"] for f in d["data"]["files"]] == ["unchanged"] * 9 + ["keep"]' \
         'd["data"]["restart_needed"] == ["nft-geoblock-logd.service"]' || return 1
     box systemctl restart nft-geoblock-logd.service || return 1
-    [[ "$(logd_binary)" == "${releases}/${second}/bin/nft-geoblock" ]] \
+    until_true 15 logd_runs "${releases}/${second}/bin/nft-geoblock" \
         || { echo "the log daemon does not run the new release: $(logd_binary)"; return 1; }
     box nft-geoblock admin install --json | js 'd["data"]["restart_needed"] == []' || return 1
     box systemctl start nft-geoblock-reconcile.service || { echo "reconcile failed with the new release"; return 1; }
@@ -365,7 +368,7 @@ printf x >> /var/tmp/nft-geoblock-next' || return 1
         '[f["action"] for f in d["data"]["files"]] == ["unchanged", "replace"] + ["unchanged"] * 7 + ["keep"]' \
         'd["data"]["restart_needed"] == ["nft-geoblock-logd.service"]' || return 1
     box systemctl restart nft-geoblock-logd.service || return 1
-    [[ "$(logd_binary)" == "${releases}/${first}/bin/nft-geoblock" ]] \
+    until_true 15 logd_runs "${releases}/${first}/bin/nft-geoblock" \
         || { echo "the log daemon does not run the first release again: $(logd_binary)"; return 1; }
     box test -x "${releases}/${second}/bin/nft-geoblock" || { echo "the other release was removed"; return 1; }
     box nft-geoblock status --json | js 'd["data"]["healthy"] is True' || return 1
