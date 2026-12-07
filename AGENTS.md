@@ -93,7 +93,7 @@ libvirt, anything else), the FORWARD path, sshd, the log analysis tool that read
 | Same verdict as the Python implementation | `geoblock_core::verdict::decide` (literal model of its rule list), property tests against the kernel-order evaluation of the compiled `TablePlan` (`crates/geoblock-core/tests/common`), the committed verdict vectors |
 | State readable by the Python implementation | vector tests in `geoblock-state` and `geoblock-dataset` (formats recorded from it) |
 | Foreign tables never change | namespace suites compare the foreign view byte for byte around every step |
-| An installation never enables or starts a unit, never touches the kernel or the state, keeps an existing configuration file, and replaces each path whole or not at all | `geoblock_ops::install` (every path examined before the first write, then renamed into place; the only program it runs is `systemctl daemon-reload`), `crates/geoblock-ops/tests/install.rs`, `tests/release/run.sh`, `tests/install/run.sh` (a real systemd: units disabled, no table) |
+| An installation never enables or starts a unit, never touches the kernel or the state, keeps an existing configuration file, and replaces each path whole or not at all | `geoblock_ops::install` (every path examined before the first write, then renamed into place; the only programs it runs are two requests of systemd, the query for the log daemon's process and `daemon-reload`), `crates/geoblock-ops/tests/install.rs`, `tests/release/run.sh`, `tests/install/run.sh` (a real systemd: units disabled, no table) |
 | No `unsafe`, no panics in production paths | workspace lints (`unsafe_code = forbid`, clippy `unwrap_used`, `expect_used`, `panic`) |
 
 A change that weakens a row of this table needs a new enforcement of the same strength.
@@ -200,18 +200,24 @@ of `config/systemd/` and the template `config/config.toml` are compiled into it.
   -> `/usr/local/nft-geoblock/current/bin/nft-geoblock` (the path every unit starts), the
   units 0644 in `/etc/systemd/system`, the configuration template 0644 only when
   `/etc/nft-geoblock/config.toml` does not exist.
-- Every path is examined first; one that is neither absent nor of the expected type (a
-  masked unit, a directory) fails the command with `install_failed` and nothing written.
-  Then each file or link is written next to its place and renamed over it. A second run
+- Every path is examined first. Anything but a regular file where a file belongs (a masked
+  unit, a directory), or a directory where a link belongs, fails the command with
+  `install_failed` and nothing written; for a `current` directory (a binary copied there by
+  hand, as the 4.0.0 README described) the message gives the steps that make it a release.
+  Another link or a file where a link belongs is replaced. Then each file or link is
+  written next to its place and renamed over it. A second run
   reports every path `unchanged` (the configuration `keep`). Older releases are never
   removed; `replaced_release` names the one `current` pointed to.
 - Into the running system (no `--root`): root; recorded in `ops.jsonl` (`admin install`,
   step `install`: `release`, `changed`, `daemon_reload`); `systemctl daemon-reload` at the
-  end, on every run; `restart_needed` lists `nft-geoblock-logd.service` when it is active
-  and its binary or unit was replaced (the command restarts nothing). It takes no writer
+  end, on every run; `restart_needed` lists `nft-geoblock-logd.service` when it is running
+  and its process is not the installed binary (`systemctl show -p MainPID`, then
+  `<proc>/<pid>/exe`: so every run says it until the restart) or its unit was replaced by
+  this run (the command restarts nothing). It takes no writer
   lock and never opens the database: it is not a writer of state.
 - `--root DIR`: only the files, below `DIR`; no root, no operation log, no `systemctl`.
-  `--dry-run`: the same report, nothing written.
+  `--dry-run`: the same report, nothing written (without `--root` it still asks systemd
+  for the log daemon's process).
 - It never enables or starts a unit and never touches the kernel: filtering still begins
   with the first policy command, behind the SSH pre-check.
 - Releases: a tag `vX.Y.Z` equal to the workspace version runs
