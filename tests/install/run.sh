@@ -18,7 +18,9 @@
 #              second namespace to send packets from) and syslog-ng-core and logrotate (the
 #              host a 3.0 installation ran on).
 #     boot     start it with systemd as PID 1. Not privileged: CAP_SYS_ADMIN and CAP_NET_ADMIN
-#              are added, /proc/sys stays read-only, so no host-wide setting can change.
+#              are added, /proc/sys stays read-only, so no host-wide setting can change. On a
+#              host with AppArmor the container runs without a profile: Docker's default one
+#              denies the mounts systemd needs.
 #     legacy   what a 3.0 host has: a running syslog-ng with the 3.0 snippet and logrotate
 #              file of this tool (tests/install/legacy-3.0, as 3.0 shipped them, placeholders
 #              filled in) next to configuration that is not this tool's.
@@ -37,8 +39,8 @@
 #              under their own sandbox and limits.
 #     reinstall  with the units running: `admin install` of another binary switches the
 #              release, keeps the previous one and the configuration, and names the log
-#              daemon as the one service to restart; restarted, it runs the new binary, and
-#              so does the reconcile unit. The previous release's own `admin install` goes
+#              daemon as the one service to restart, on every run until it is restarted;
+#              restarted, it runs the new binary, and so does the reconcile unit. The previous release's own `admin install` goes
 #              back.
 #     upgrade  "Upgrading from 3.0": doctor reports legacy_log_config; `admin
 #              remove-legacy-logging` removes the two files and reloads syslog-ng, which keeps
@@ -177,8 +179,15 @@ else
 fi
 
 # boot
+# Docker's default AppArmor profile denies every mount inside a container, the remount of
+# its own control group tree by ngbt-init among them: on a host with AppArmor the container
+# runs without a profile (as it does on a host without AppArmor).
+apparmor=()
+if [[ "$(cat /sys/module/apparmor/parameters/enabled 2> /dev/null)" == Y ]]; then
+    apparmor=(--security-opt apparmor=unconfined)
+fi
 docker run -d --name "${box}" --cap-add SYS_ADMIN --cap-add NET_ADMIN \
-    --security-opt seccomp=unconfined --cgroupns private \
+    --security-opt seccomp=unconfined "${apparmor[@]}" --cgroupns private \
     --tmpfs /run --tmpfs /run/lock --tmpfs /tmp -e container=docker \
     -v "${root}/config:/src/config:ro" -v "${binary}:/src/nft-geoblock:ro" \
     -v "${root}/tests/install:/src/test:ro" \
@@ -188,7 +197,7 @@ if until_true 60 running && ! box touch /proc/sys/kernel/sysrq 2> /dev/null \
     && [[ -z "$(box nft list tables)" ]]; then
     note boot true "$(box systemctl --version | head -n 1), /proc/sys read-only, no table"
 else
-    note boot false "systemd did not come up, or the container is not isolated as expected"
+    note boot false "systemd did not come up, or the container is not isolated as expected: $(box systemctl is-system-running 2>&1 | head -n 1); $(docker logs "${box}" 2>&1 | tail -n 6 | tr '\n' ' ')"
     finish
 fi
 
@@ -213,8 +222,10 @@ install_step() {
     box /src/nft-geoblock admin install --dry-run --json > "${work}/plan.json" || return 1
     js 'd["ok"] is True' 'd["data"]["dry_run"] is True' 'len(d["data"]["files"]) == 10' \
         'all(f["action"] == "create" for f in d["data"]["files"])' < "${work}/plan.json" || return 1
-    box sh -ec '! test -e /usr/local/nft-geoblock && ! test -e /usr/local/bin/nft-geoblock
-! test -e /etc/nft-geoblock && ! ls /etc/systemd/system/nft-geoblock* > /dev/null 2>&1' \
+    box sh -ec '[ ! -e /usr/local/nft-geoblock ]
+[ ! -e /usr/local/bin/nft-geoblock ]
+[ ! -e /etc/nft-geoblock ]
+[ -z "$(ls /etc/systemd/system/nft-geoblock* 2> /dev/null)" ]' \
         || { echo "the dry run wrote something"; return 1; }
     box /src/nft-geoblock admin install --json > "${work}/install.json" || return 1
     js 'd["ok"] is True' 'd["data"]["dry_run"] is False' 'd["data"]["root"] == "/"' \
@@ -241,7 +252,7 @@ for unit in nft-geoblock.service nft-geoblock-logd.service nft-geoblock-reconcil
     [ "$(systemctl is-active "$unit")" = inactive ]
 done
 [ -z "$(nft list tables)" ]
-! test -e /var/lib/nft-geoblock' || return 1
+[ ! -e /var/lib/nft-geoblock ]' || return 1
     # Again, through the installed command: nothing to do.
     box nft-geoblock admin install --json | js 'd["ok"] is True' \
         '[f["action"] for f in d["data"]["files"]] == ["unchanged"] * 9 + ["keep"]' \
@@ -335,12 +346,17 @@ printf x >> /var/tmp/nft-geoblock-next' || return 1
         'd["data"]["restart_needed"] == ["nft-geoblock-logd.service"]' \
         < "${work}/reinstall.json" || return 1
     second="$(field 'd["data"]["release"]' < "${work}/reinstall.json")"
-    # Nothing was restarted: the log daemon still runs the release it was started from.
+    # Nothing was restarted: the log daemon still runs the release it was started from, and
+    # a second run, which has nothing to write, still says so.
     [[ "$(logd_binary)" == "${releases}/${first}/bin/nft-geoblock" ]] \
         || { echo "the log daemon was restarted by the installation: $(logd_binary)"; return 1; }
+    box /var/tmp/nft-geoblock-next admin install --json | js 'd["ok"] is True' \
+        '[f["action"] for f in d["data"]["files"]] == ["unchanged"] * 9 + ["keep"]' \
+        'd["data"]["restart_needed"] == ["nft-geoblock-logd.service"]' || return 1
     box systemctl restart nft-geoblock-logd.service || return 1
     [[ "$(logd_binary)" == "${releases}/${second}/bin/nft-geoblock" ]] \
         || { echo "the log daemon does not run the new release: $(logd_binary)"; return 1; }
+    box nft-geoblock admin install --json | js 'd["data"]["restart_needed"] == []' || return 1
     box systemctl start nft-geoblock-reconcile.service || { echo "reconcile failed with the new release"; return 1; }
     [[ "$(result_of nft-geoblock-reconcile.service)" == "Result=success ExecMainStatus=0 "* ]] || return 1
     # Back: the installation command of the release to return to.
