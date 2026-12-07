@@ -219,6 +219,7 @@ with `not_root` (exit 6) before anything is opened.
 | `help [COMMAND]...` | help for `nft-geoblock` or one command (also `--help`, `-h`) |
 | `logd` | the log daemon of `nft-geoblock-logd.service`: nflog to `access.jsonl` and `drop.jsonl` (section 13) |
 | `admin boot-restore`, `admin recover-publication`, `admin migrate-db`, `admin probe-tcp`, `admin foreign-view`, `admin remove-legacy-logging` | boot path and support commands; the last removes the 3.0 log pipeline's files on an upgraded host |
+| `admin install [--dry-run] [--root DIR]` | install the running binary, the units it carries and the configuration template (section 14) |
 
 Envelope (`--json`, one document on stdout; `logs` emits the stored objects, one per line, instead):
 
@@ -708,3 +709,42 @@ part of the proof (`logging`), so changing them replaces the table at the next r
   host's files. `tests/install/run.sh` runs the upgrade next to a real syslog-ng.
 - Existing `access.jsonl` and `drop.jsonl` continue; rotated files of logrotate have the names
   the daemon uses and age out by `keep_files`.
+
+## 14. Releases and installation (after 4.0.0)
+
+4.0.0 had no installer and no binaries: a host needed the Rust toolchain, and the README
+listed the files to copy.
+
+- `admin install` is the installer, inside the binary. The units and the configuration
+  template are compiled in (`include_str!` of `config/`), so the binary cannot install units
+  of another version than its own. The layout is the one the units already assumed: a
+  release directory named by the SHA-256 of its binary, selected by the `current` link.
+  Every path is examined before the first write and then replaced by a rename; an existing
+  configuration file is kept; older releases stay, and going back is the old binary's own
+  `admin install`. It enables nothing and never touches the kernel: the first policy command
+  stays the moment filtering begins, with the SSH pre-check in front of it.
+- It is not a writer of state: no writer lock, no database. Into the running system it
+  needs root, is recorded in the operation log and ends with `systemctl daemon-reload`; with
+  `--root DIR` (an image, a package) it only writes the files below `DIR`.
+- There is no uninstall command. Removing the table ends the filter, and leaving it without
+  the tool that maintains it is worse; the README lists the steps instead.
+- Releases are built by `.github/workflows/release.yml` on a tag `vX.Y.Z` that equals the
+  workspace version: `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`, each on a
+  runner of its own architecture, with the pinned toolchain. musl because the result is one
+  static file that runs on every distribution; measured against the glibc build on the full
+  dataset it is about 10 % slower (`render`: 0.42 s against 0.38 s) with the same memory.
+- One unit had to change for it. A static binary resolves names with musl's resolver, which
+  binds its UDP socket before it sends; under `SocketBindDeny=any` that bind is refused and
+  the update unit failed with `fetch_failed` (operation not permitted). The update unit now
+  has `SocketBindAllow=udp`: UDP sockets may be bound, TCP stays denied (the narrower
+  `udp:0` is only understood by newer systemd; 249 and 252 ignore it). The other units
+  resolve nothing and keep `SocketBindDeny=any` alone.
+  The archive name carries no version, so `releases/latest/download/<name>` is stable, and
+  `scripts/package-release.sh` makes the archive reproducible from the binary and the commit.
+- `install.sh` (attached to each release) downloads the archive of the machine, compares its
+  SHA-256 with `SHA256SUMS` and runs the archive's `admin install`. The checksum guards the
+  download, not the release: both files come from the same place.
+- `tests/release/run.sh` (part of `scripts/check.sh`) packages a built binary and lets
+  `install.sh` install it below a temporary root, offline; the release workflow runs it with
+  each static binary, and on pull requests that touch what a release is made of.
+  `tests/install/run.sh` installs with `admin install` under a real systemd.

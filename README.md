@@ -8,6 +8,27 @@ command-line tool written in Rust; every command has `--json`, and there is no i
 mode. The repository is written to be operated and maintained by agents:
 [AGENTS.md](AGENTS.md) is the primary document.
 
+## Quick start
+
+On a Linux host with nftables, systemd and sshd (x86_64 or aarch64), as root:
+
+```
+curl -fsSL https://github.com/13byte/nft-geoblock/releases/latest/download/install.sh | sh
+nft-geoblock admin migrate-db          # creates the policy database
+nft-geoblock update --no-apply         # downloads the dataset; the kernel is still untouched
+nft-geoblock allow US                  # FIRST policy command: applies the table. From now on
+                                       # only KR (protected by default) and US get in
+systemctl enable --now nft-geoblock.service nft-geoblock-logd.service \
+    nft-geoblock-reconcile.timer nft-geoblock-update.timer
+```
+
+The first line downloads the release for the machine, checks its SHA-256 and runs
+`nft-geoblock admin install`: the binary, the systemd units and a configuration template are
+put in place, no unit is enabled and nothing is filtered. **Put the country you connect from
+in place of `US`**, or protect it (`protected_countries`): from the first policy command on,
+every country the policy does not allow is dropped. A command that would shut out the SSH
+session it is run from is refused. "Install" and "First run" say what each step does.
+
 ## What it does
 
 - Filters **inbound** traffic by the country of the source address. It owns exactly one kernel
@@ -40,7 +61,9 @@ mode. The repository is written to be operated and maintained by agents:
 - OpenSSH `sshd` (the SSH ports are read from `sshd -T`).
 - A kernel with nflog (`nfnetlink_log`, in every distribution kernel), for the packet logs.
   No syslog daemon and no logrotate are needed.
-- Rust 1.100.1 to build (`rust-toolchain.toml`).
+- An x86_64 or aarch64 machine for the released binaries, which are static: they use no
+  library of the distribution. Any other machine builds from source with Rust 1.100.1
+  (`rust-toolchain.toml`).
 - Memory: applying the full DB-IP dataset with a few countries allowed takes about 160 MB at
   its peak (the tool and `nft` together, kernel memory included) and well under a second;
   the worst policy, half of the countries on each side, about 340 MB and 3 s. The units allow
@@ -56,20 +79,92 @@ scripts/check.sh            # format, clippy, tests, repository scans
 
 ## Install
 
-There is no installer for a new host; the files are few. As root:
+### From a release
 
-| File | Destination |
+A release carries a static binary for x86_64 and for aarch64 Linux, `install.sh` and
+`SHA256SUMS`. No Rust toolchain is needed. As root:
+
+```
+curl -fsSL https://github.com/13byte/nft-geoblock/releases/latest/download/install.sh | sh
+```
+
+`install.sh` chooses the archive of the machine, downloads it and `SHA256SUMS`, refuses an
+archive whose SHA-256 is not the listed one, unpacks it into a temporary directory and runs
+its `nft-geoblock admin install`. Its arguments go to that command
+(`... | sh -s -- --dry-run`); `NFT_GEOBLOCK_VERSION=vX.Y.Z` chooses that release instead of
+the latest. The same by hand:
+
+```
+base=https://github.com/13byte/nft-geoblock/releases/latest/download
+curl -fsSLO "$base/nft-geoblock-x86_64-unknown-linux-musl.tar.gz"     # or aarch64-unknown-linux-musl
+curl -fsSLO "$base/SHA256SUMS"
+sha256sum -c --ignore-missing SHA256SUMS
+tar -xzf nft-geoblock-x86_64-unknown-linux-musl.tar.gz
+./nft-geoblock-*/nft-geoblock admin install
+```
+
+### From source
+
+```
+cargo +1.100.1 build --release --locked -p nft-geoblock
+target/release/nft-geoblock admin install
+```
+
+### What `admin install` does
+
+`nft-geoblock admin install` installs the binary it is run from. The units and the
+configuration template are inside the binary, so that one file is all it needs. As root:
+
+| Path | What |
 |---|---|
-| `target/release/nft-geoblock` | `/usr/local/nft-geoblock/current/bin/nft-geoblock` (the path the units start), linked from `/usr/local/bin/nft-geoblock` |
-| `config/systemd/*` | `/etc/systemd/system/` |
-| `config/config.toml` (optional) | `/etc/nft-geoblock/config.toml`, root:root 0644: every key is commented out and shows its default; edit it to change a setting (see "Configuration") |
+| `/usr/local/nft-geoblock/releases/<sha256>/bin/nft-geoblock` | the binary, in a directory named by its SHA-256 |
+| `/usr/local/nft-geoblock/current` | link to that release; the units start `/usr/local/nft-geoblock/current/bin/nft-geoblock` |
+| `/usr/local/bin/nft-geoblock` | link to the binary of the current release |
+| `/etc/systemd/system/nft-geoblock*.service`, `nft-geoblock*.timer` | the six units of `config/systemd/` |
+| `/etc/nft-geoblock/config.toml` | the template `config/config.toml`, root:root 0644, **only when no file is there**: every key is commented out and shows its default (see "Configuration"). An existing file is never touched |
 
-Then `systemctl daemon-reload`. Do not enable the units yet.
+Then it runs `systemctl daemon-reload`. It enables and starts no unit and does not touch the
+kernel, the database or the dataset: nothing is filtered until "First run".
+
+- Every file and link is put in place by a rename of a complete copy, so nothing ever reads
+  half of one, and running the command again changes nothing (each path is reported
+  `unchanged`).
+- `--dry-run` reports what would be done and needs no root. `--json` prints the report as
+  data: per path `create`, `replace`, `unchanged` or `keep`.
+- `--root DIR` installs below `DIR`, for an image or a package: it needs no root, writes
+  nothing outside `DIR` and does not ask systemd to reload.
+- A path that holds something unexpected (a unit masked with `systemctl mask`, a directory)
+  fails the command before anything is written.
+
+**Upgrading** is the same command from the new binary, or `install.sh` again. The previous
+release stays in `releases/` and the report names it (`replaced_release`). The timers and
+the boot unit start the new binary by themselves; the log daemon runs the old one until
+`systemctl restart nft-geoblock-logd.service` (the report lists it under `restart_needed`).
+To go back, run the `admin install` of the release to return to:
+`/usr/local/nft-geoblock/releases/<sha256>/bin/nft-geoblock admin install` (4.0.0 and older
+have no such command; point the link at such a release instead:
+`ln -sfn releases/<sha256> /usr/local/nft-geoblock/current`).
+
+### Removing
+
+There is no uninstall command: removing the table opens the host to every country again, and
+that is not something to do in passing. By hand, as root:
+
+```
+systemctl disable --now nft-geoblock-reconcile.timer nft-geoblock-update.timer \
+    nft-geoblock-logd.service nft-geoblock.service
+nft delete table inet geoblock     # the filter ends here: every source is accepted again
+rm /etc/systemd/system/nft-geoblock*.service /etc/systemd/system/nft-geoblock*.timer
+systemctl daemon-reload
+rm -r /usr/local/bin/nft-geoblock /usr/local/nft-geoblock
+rm -r /etc/nft-geoblock /var/lib/nft-geoblock /var/log/nft-geoblock   # configuration, state, logs
+```
 
 ### Upgrading from 3.0
 
 Version 3.0 wrote the packet logs through the kernel log, a syslog-ng snippet and a logrotate
-file. They are no longer used. After installing the new binary and units as above:
+file. They are no longer used. After installing the new binary and units (`admin install`,
+as above):
 
 ```
 systemctl daemon-reload
@@ -225,6 +320,7 @@ nft-geoblock reconcile [--deep] [--force-full]
 nft-geoblock update [--no-apply] [--url URL]
 nft-geoblock config                                # every setting, its value and its source
 nft-geoblock logs [--stream drop|access|ops|update|all] [--lines N] [--follow]
+nft-geoblock admin install [--dry-run] [--root DIR]   # install or upgrade the binary and the units
 ```
 
 `allow`, `block`, `remove`, `allow-all`, `block-all`, `reconcile` and `update` take
@@ -334,6 +430,8 @@ policy (`ssh.sessions`) and reports `ssh_session_blocked` for one that could not
 - `scripts/check.sh --netns` adds the namespace suites (root; they never touch the host's
   network namespace). Like the unit, property, golden and compatibility-vector tests of
   `scripts/check.sh`, they need nothing outside this repository.
+- A tag `vX.Y.Z` builds and publishes a release (`.github/workflows/release.yml`); see
+  [CONTRIBUTING.md](CONTRIBUTING.md), "Releases".
 
 ## Licence
 
