@@ -13,13 +13,19 @@
 #     NFT_GEOBLOCK_VERSION   the release to install, a tag (vX.Y.Z; default: the latest)
 #     NFT_GEOBLOCK_BASE_URL  the directory that holds the release files (default: the
 #                            release of this repository on github.com); for a mirror
-#   Output: stdout is that of `admin install` (one JSON document with --json); progress and
-#     the next step go to stderr.
+#     TMPDIR                 where the temporary directory is made (mktemp); the binary is
+#                            run from it, so it must not be mounted noexec
+#     Set them for the shell that runs this script: curl ... | NFT_GEOBLOCK_VERSION=vX.Y.Z sh
+#   Output: stdout is that of `admin install` (one JSON document with --json); progress
+#     goes to stderr.
 #   Exit status: that of `admin install` (0 installed, 6 not root, ...); 1 when a download,
-#     the checksum or the archive fails; 2 on a machine no release is built for.
-#   Must not: write anything except a temporary directory (removed on exit) and what `admin
-#     install` writes; enable or start a unit; touch the kernel. Nothing is filtered after
-#     this script: the table exists only after the first policy command (README, "First run").
+#     the checksum or the archive fails; 2 on a machine no release is built for; 126 when
+#     the unpacked binary cannot be executed (a noexec temporary directory).
+#   Must not: write anything except a temporary directory (removed on exit, also when the
+#     script is interrupted) and what `admin install` writes; enable, start or restart a
+#     unit; touch the kernel. On a host that never ran the tool nothing is filtered after
+#     this script: the table exists only after the first policy command (README, "First
+#     run"). On a host that does, the units and the table stay as they are.
 set -eu
 
 say() {
@@ -58,7 +64,7 @@ main() {
             exit 2
             ;;
     esac
-    for tool in tar sha256sum awk sed mktemp; do
+    for tool in tar sha256sum awk mktemp; do
         command -v "${tool}" > /dev/null 2>&1 || die "${tool} is needed"
     done
 
@@ -74,6 +80,10 @@ main() {
 
     work="$(mktemp -d)"
     trap 'rm -rf -- "${work}"' EXIT
+    # dash and busybox run the EXIT trap only on an exit of their own.
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
     say "downloading ${base}/${archive}"
     fetch "${base}/${archive}" "${work}/${archive}" || die "cannot download ${base}/${archive}"
     fetch "${base}/SHA256SUMS" "${work}/SHA256SUMS" || die "cannot download ${base}/SHA256SUMS"
@@ -91,13 +101,21 @@ main() {
     mkdir "${work}/release"
     tar -xzf "${work}/${archive}" -C "${work}/release" --strip-components=1 --no-same-owner \
         || die "cannot unpack ${archive}"
-    [ -x "${work}/release/nft-geoblock" ] || die "${archive} holds no nft-geoblock binary"
+    [ -f "${work}/release/nft-geoblock" ] || die "${archive} holds no nft-geoblock binary"
 
     status=0
     "${work}/release/nft-geoblock" admin install "$@" || status=$?
-    if [ "${status}" -eq 0 ]; then
-        say "nft-geoblock $("${work}/release/nft-geoblock" version | sed -n 's/^version: //p'): done. No unit is enabled and nothing is filtered yet."
-        say "Next: https://github.com/${repo}#first-run"
+    if [ "${status}" -eq 126 ]; then
+        say "install.sh: ${work}/release/nft-geoblock cannot be executed. When ${work%/*} is mounted noexec, set TMPDIR to a directory that is not and run this again; nothing was installed"
+    elif [ "${status}" -eq 0 ]; then
+        # Only what an installation into this host did; a dry run and --root did not.
+        for argument in "$@"; do
+            case "${argument}" in
+                --dry-run | --root | --root=*) exit 0 ;;
+            esac
+        done
+        say "admin install is done: it enabled, started and restarted no unit and did not touch the kernel."
+        say "First installation? Continue with https://github.com/${repo}#first-run"
     fi
     exit "${status}"
 }
