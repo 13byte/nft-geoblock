@@ -1,0 +1,127 @@
+name: release
+
+# A version tag builds the static binaries, packages them and publishes a GitHub release:
+#   nft-geoblock-x86_64-unknown-linux-musl.tar.gz, nft-geoblock-aarch64-unknown-linux-musl.tar.gz,
+#   install.sh, SHA256SUMS.
+# A pull request that touches what a release is made of runs the same build and the install
+# tests (tests/release: the archive and install.sh; tests/install: the README on a fresh
+# Debian with systemd, so each static binary has run under the units' sandbox), and
+# publishes nothing.
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - scripts/package-release.sh
+      - install.sh
+      - tests/release/**
+      - tests/install/**
+      - config/**
+      - crates/**
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            runner: ubuntu-24.04
+          - target: aarch64-unknown-linux-musl
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: The tag is the version of the workspace
+        if: github.ref_type == 'tag'
+        run: |
+          version="$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)"
+          if [ "v${version}" != "${GITHUB_REF_NAME}" ]; then
+            echo "::error::tag ${GITHUB_REF_NAME} does not name the workspace version ${version}"
+            exit 1
+          fi
+      - name: Install the pinned toolchain with the musl target
+        run: rustup toolchain install 1.100.1 --profile minimal --target "${TARGET}"
+      - name: Install the musl C compiler (SQLite and ring are C)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
+      - name: Build
+        env:
+          TARGET_CC: musl-gcc
+        run: cargo +1.100.1 build --release --locked -p nft-geoblock --target "${TARGET}"
+      - name: The binary is static and runs
+        run: |
+          binary="target/${TARGET}/release/nft-geoblock"
+          if readelf -l "${binary}" | grep -q 'Requesting program interpreter' \
+            || readelf -d "${binary}" | grep -q '(NEEDED)'; then
+            echo "::error::${binary} is not statically linked"
+            exit 1
+          fi
+          "${binary}" version --json
+      - name: Package, and install from the package with install.sh
+        run: tests/release/run.sh --binary "target/${TARGET}/release/nft-geoblock"
+      - name: The README on a fresh systemd host, with this binary under the units' sandbox
+        run: |
+          sudo apt-get install -y --no-install-recommends nftables
+          sudo tests/install/run.sh --binary "target/${TARGET}/release/nft-geoblock"
+      - name: Package
+        run: scripts/package-release.sh --target "${TARGET}" --binary "target/${TARGET}/release/nft-geoblock" --out dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-${{ matrix.target }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: |
+          cp install.sh dist/install.sh
+          cd dist
+          sha256sum nft-geoblock-*.tar.gz install.sh > SHA256SUMS
+          cat SHA256SUMS
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          flags=()
+          case "${GITHUB_REF_NAME}" in
+            *-*) flags+=(--prerelease) ;;
+          esac
+          gh release create "${GITHUB_REF_NAME}" --verify-tag --title "nft-geoblock ${GITHUB_REF_NAME#v}" \
+            --generate-notes "${flags[@]}" \
+            dist/nft-geoblock-*.tar.gz dist/install.sh dist/SHA256SUMS
