@@ -463,8 +463,6 @@ fixes, PR, merge.
 
 - The element dump costs kernel time in proportion to the maps (section 2.5) and stays a daily
   tier; the per-minute tier relies on the listing fingerprint and the kernel's element counts.
-- The MMDB conversion reproduces Python's output byte for byte: converting the month file behind
-  the deployed dataset gave the same dataset hash (`crates/geoblock-dataset/examples/parity.rs`).
 - A full apply costs time and memory in proportion to the elements (section 13): about 0.7 s
   and 160 MB for the full dataset with a few countries allowed, about 3 s and 340 MB with
   half of the countries on each side (the tool, `nft` and the new table's kernel memory;
