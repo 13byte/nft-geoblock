@@ -1,21 +1,25 @@
-# PLAN: nft-geoblock, a country-based inbound filter on native nftables, in Rust (3.0)
+# PLAN: nft-geoblock, a country-based inbound filter on native nftables, in Rust
 
-Status: plan of record of the 3.0 rewrite. Readers and maintainers are AI agents.
+Status: design record (kernel layout 2). Readers and maintainers are AI agents.
 The Python 2.1.0 implementation (the legacy tool this work replaced; its sources are not part
-of this repository) is the behavioural oracle.
+of this repository) is the behavioural oracle. It cannot be run any more: what it specified is
+kept as committed compatibility vectors (section 6).
+Source comments cite sections by number, so the numbers are stable; a removed section's number
+is not reused. The operator reference is in `docs/`; the git and release rules are in
+`CONTRIBUTING.md`.
 
 ## 0. Premises
 
 1. Operated and maintained by agents: CLI only, no TUI, bare `nft-geoblock` prints help.
 2. Every command has `--json` (stable versioned envelope), stable error codes, documented exit codes.
 3. Everything the old TUI did is a subcommand.
-4. Operation log as JSON lines. Kernel LOG prefix tokens, levels and rate limits are unchanged
-   (the prefix word is `GEOBLOCK-` instead of `GEOIP-`, section 11).
+4. Operation log and packet logs as JSON lines (sections 4 and 13.3).
 5. Invariants live in types and tests.
 6. Small modules with contract comments, explicit error enums, deterministic ordering,
    `unsafe` forbidden, clippy warnings are errors.
 7. `AGENTS.md` is the primary document.
-8. Same policy + same dataset => same per-packet verdict as the Python implementation.
+8. Same policy + same dataset => same per-packet verdict as the Python implementation, except
+   its Cloudflare ranges (section 2.3).
 9. Rust pinned to exactly 1.100.1, edition 2024.
 
 ## 1. Facts this plan relies on (checked 2026-12-02)
@@ -25,14 +29,9 @@ of this repository) is the behavioural oracle.
   dropped. `doctor` reports any rule in those chains as a warning (`foreign_input_rule`).
 - Input hooks today: `sshguard` and `friends_sandbox` at `filter - 10`, iptables-nft `filter` at 0.
 - Dataset: 251 countries, about 0.60 M IPv4 and 0.81 M IPv6 CIDRs.
-- Measured in a throwaway namespace (nft 1.1.7, kernel 7.3): atomic full replace of a table with two
-  interval verdict maps and 504 chains: 10.9 s before range merging, 5.5 s after (the `nft`
-  process peaks at about 620 MB); rewrite of all 504 policy
-  chains in one transaction: 0.16 s; `nft -s -t list table`: 0.01 s (elements omitted).
+- `nft -s -t list table` (elements omitted) takes 0.01 s (nft 1.1.7, kernel 7.3).
 - `nft list`/`nft -j` of the map elements is unusable (10 s to 60 s); elements are read over netlink.
-- `nf_log_all_netns=0` on the host and is not changed: tests prove log behaviour with rule counters.
 - nftables: `drop` is final across base chains, `accept` ends only the current base chain.
-- Python 3.14 is on the host, so the Python implementation runs as the oracle in a namespace.
 
 ## 2. Kernel design
 
@@ -117,7 +116,7 @@ static networks (private then Cloudflare) log+accept, country sets sorted by cod
   hashlimit tables `gfwacc4`/`gfwacc6` (key source address + source port, burst 1, 65536
   entries, idle expiry equal to the rate period), and the drop limit is per family instead of
   Python's per country and family.
-- Known, accepted differences (documented in AGENTS.md, covered by tests where observable):
+- Known, accepted differences (covered by tests where observable):
   the log record names the country from the dataset (`UNKNOWN` when no country lists the
   source), where Python and layout 1 named the rule (`OTHER` for a non-participating country);
   for port-less protocols the dedup key uses the first two transport bytes instead of zero;
@@ -205,52 +204,23 @@ Binary: `nft-geoblock`. Global flag: `--json`. Bare `nft-geoblock` prints help, 
 and `schema` never read the environment. A command that needs root refuses a non-root caller
 with `not_root` (exit 6) before anything is opened.
 
-| Command | Purpose |
-|---|---|
-| `status` | policy counts, revision, dataset, shallow kernel state |
-| `doctor [--deep]` | one document: version, table fingerprint, drift, dataset age, lock holder, unit states, foreign tables, hook order, sshd ports, log pipeline (the four log files, the nflog group and log rates, files left from the 3.0 pipeline), last operations |
-| `list [--filter TEXT] [--action allow\|block] [--kind default\|permanent\|override]` | countries with effective action, kind, expiry, counts, names; filter matches code or name |
-| `allow CC [--duration D] [--reason T]`, `block CC [--duration D] [--reason T]` | permanent, or temporary with `--duration` (`Nm|Nh|Nd|Nw`); `--reason` needs `--duration` |
-| `remove CC [--keep-overrides]` | drop the permanent rule and, unless kept, overrides |
-| `allow-all`, `block-all [--except CC]...` | bulk policies; protected countries stay allowed |
-| `explain IP` | country, matched rule, verdict, and the prefix and `cc` of the log record for a source address (pure) |
-| `counters [--nonzero]` | per-chain packet counters from the kernel (layout 2 has no chain per country) |
-| `render [--include-script]`, `check` | print the nft script; validate it with `nft -c` (a rejected script is `data.ok=false` with nft's stderr, exit 3) |
-| `reconcile [--deep] [--force-full]` | expire overrides, verify, apply what is needed; exit 3 when the deep check stopped on an error (`deep.error_code`) |
-| `update [--no-apply] [--url URL]` | fetch, validate and publish a dataset, then reconcile |
-| `logs [--stream drop\|access\|ops\|update\|all] [--lines N] [--follow] [--country CC] [--verdict V] [--src PREFIX] [--since-start]` | kernel log records and operation events, one human line each; `--json`: the stored JSON objects |
-| `schema` | machine-readable list of commands, flags, error codes, exit codes, schema versions |
-| `version` | version, toolchain, layout version |
-| `help [COMMAND]...` | help for `nft-geoblock` or one command (also `--help`, `-h`) |
-| `logd` | the log daemon of `nft-geoblock-logd.service`: nflog to `access.jsonl` and `drop.jsonl` (section 13) |
-| `admin boot-restore`, `admin recover-publication`, `admin migrate-db`, `admin probe-tcp`, `admin foreign-view`, `admin remove-legacy-logging` | boot path and support commands; the last removes the 3.0 log pipeline's files on an upgraded host |
-| `admin install [--dry-run] [--root DIR]` | install the running binary, the units it carries and the configuration template (section 14) |
+The reference of every command, flag, the envelope, the error codes and the exit codes is
+`docs/cli-schema.md`, generated by `nft-geoblock schema --markdown` from the same tables the
+parser and the error enums use; a test fails when the file differs from the generated text.
 
-Envelope (`--json`, one document on stdout; `logs` emits the stored objects, one per line, instead):
-
-```json
-{"schema":"geoblock.v1","command":"allow","ok":true,"data":{...}}
-{"schema":"geoblock.v1","command":"allow","ok":false,"error":{"code":"protected_country","message":"KR is always allowed","exit_code":2,"detail":{}}}
-```
-
-Mutations return `revision_old`, `revision_new`, `policy_hash_old`, `policy_hash_new`, `changed`,
-`apply {mode: none|policy|full, duration_ms, kernel_state}`, and the affected countries.
-Without `--json`: short `key: value` lines on stdout, errors as `error[<code>]: <message>` on stderr.
-
-Exit codes (tested, listed by `nft-geoblock schema`):
-
-| Code | Meaning |
-|---|---|
-| 0 | success |
-| 1 | operation failed (I/O, kernel, network) |
-| 2 | usage or validation error (unknown flag, bad country, bad duration, protected country, refused fetch URL) |
-| 3 | unhealthy: the `status`/`doctor`/`check` report says unhealthy or the `reconcile` deep check stopped on an error (the document is still `ok:true`), or an apply left a table that does not verify (`kernel_unhealthy`) |
-| 4 | busy: writer lock held by another process |
-| 5 | a policy change or a published dataset was saved but its apply or verification failed |
-| 6 | precondition: missing database or dataset, not root, installer transaction pending, a change refused by the SSH pre-check (section 12) |
-
-Error codes are lower snake case, unique, defined in one enum per crate with `code()`, and listed
-by `nft-geoblock schema`. A test asserts the documented table equals the code.
+- `--json` prints one `geoblock.v1` envelope on stdout (`logs` prints the stored objects
+  instead, one per line); without it, short `key: value` lines on stdout and
+  `error[<code>]: <message>` on stderr. Fields are only ever added within `geoblock.v1`
+  (the goldens in `crates/nft-geoblock/tests/golden/` pin them). A mutation returns
+  `revision_old`, `revision_new`, `policy_hash_old`, `policy_hash_new`, `changed`, the
+  affected `countries` and its `apply` report (`mode`: `none`, `full` or `rescue`, the
+  verification tier, `kernel_state`, `duration_ms`, steps).
+- Exit codes: 0 success, 1 failed, 2 usage, 3 unhealthy, 4 busy, 5 saved but not applied,
+  6 precondition (a change refused by the SSH pre-check among them, section 12). Health is
+  carried by the exit code alone: `status`, `doctor`, `check` and `reconcile` print their full
+  report with `ok:true` whenever the command itself worked.
+- Error codes are lower snake case and unique, defined in one enum per crate whose `code()`
+  returns that crate's `Code`; `geoblock_ops::Code::class` maps each to its exit code.
 
 ## 4. State compatibility
 
@@ -293,7 +263,7 @@ default `/var/lib/nft-geoblock`; the Python implementation keeps `GEOIP_VAR_DIR`
 - Packet logging: nflog (`log prefix "GEOBLOCK-ACCEPT"|"GEOBLOCK-DROP" group N`), received
   by the log daemon; nothing is written to the kernel log. 3.0 used printk lines with the
   prefix `GEOBLOCK-(ACCEPT|DROP)-<TOKEN>: ` (the Python implementation's `GEOIP-` word
-  replaced), parsed by syslog-ng. Unit names are new (section 11).
+  replaced), parsed by syslog-ng.
 - Log layout (new in 3.0; the Python paths are neither reused nor removed): every log lives in one directory,
   `GEOBLOCK_LOG_DIR` (default `/var/log/nft-geoblock` when the state directory is the default
   one, `<state dir>/logs` for any other state directory, so a test or harness that only moves
@@ -318,6 +288,11 @@ committed vectors prove by adding Python's two lists back. A hash recorded by Py
 4.1.0 and older, therefore never equals a new one, so the first reconcile after the upgrade
 applies in full and the Cloudflare ranges leave the kernel.
 
+Names that belong to the Python implementation keep their spelling forever, because they name
+what it wrote or read: its paths (`/var/lib/geoip-firewall`, `geoip-rules.db`), its `GEOIP_*`
+variables, its `GEOIP-ACCEPT-`/`GEOIP-DROP-` prefixes and its Python package `geoip_firewall`.
+A rename never touches these by substring: search for `geoip` and `gfw` and decide each hit.
+
 ## 5. Code layout
 
 Cargo workspace (virtual manifest at the root, `resolver = "3"`, edition 2024,
@@ -336,11 +311,12 @@ Crate boundaries are the layering rules; the compiler enforces them.
 Rules for every source file:
 
 - starts with a contract comment: `//! Contract:` inputs, outputs, invariants, must-not.
-- `#![forbid(unsafe_code)]` in every crate; workspace lints: `clippy::all`, `clippy::pedantic`
-  selections as errors, `warnings` denied in `scripts/check.sh` and CI.
+- `#![forbid(unsafe_code)]` in every crate; workspace lints (`Cargo.toml`): `clippy::all`,
+  `unwrap_used`, `expect_used`, `panic`, `todo`, `unimplemented`, `dbg_macro` and the lossy
+  cast lints as errors, `warnings` denied in `scripts/check.sh` and CI.
 - errors: one explicit `enum` per crate (`CoreError`, `StateError`, `DatasetError`,
-  `KernelError`, `OpsError`, `CliError`), hand-written `Display`, `code() -> &'static str`; no `anyhow`,
-  no `thiserror`, no `Box<dyn Error>`.
+  `KernelError`, `OpsError`, `CliError`), hand-written `Display`, `code()` returning the
+  crate's `Code` enum; no `anyhow`, no `thiserror`, no `Box<dyn Error>`.
 - no `dyn Trait` or generic strategy injection for control flow; side effects are reached through
   concrete structs that take `&Settings`. Tests substitute programs by path (`GEOBLOCK_NFT`, ...) or
   run in a namespace.
@@ -348,22 +324,19 @@ Rules for every source file:
 - macros: `serde` derives for data shapes and the test-only `proptest!` are allowed; no macro
   that hides control flow, no `clap` derive (arguments are parsed with `lexopt` in one explicit `match`).
 - dependencies (minimal, all pinned by `Cargo.lock`): `serde`, `serde_json`, `sha2`, `rusqlite`
-  (`bundled`), `rustix` (geoblock-state: symlink-free opens, owner checks, monotonic clock), `jiff`
-  (geoblock-state: the local UTC offset of log timestamps), `lexopt`,
-  `ureq`, `flate2`, `maxminddb`, `netlink-sys`, `socket2` (geoblock-kernel: netlink socket options,
-  TCP probe); dev: `proptest`.
+  (`bundled`), `rustix` (symlink-free opens, owner checks, monotonic clock, process and socket
+  calls), `jiff` (geoblock-state: the local UTC offset of log timestamps), `toml`
+  (geoblock-state: the configuration file), `lexopt`, `ureq`, `flate2`, `maxminddb`,
+  `netlink-sys`, `socket2` (geoblock-kernel: netlink socket options, TCP probe); dev: `proptest`.
 
-Rust 1.100.1 usage (from the release notes 1.85 to 1.100.1, read 2026-12-02):
+Rust 1.100.1 usage:
 
 - edition 2024, `resolver = "3"`, `[workspace.lints]` with `lints.workspace = true` in members,
   `rustfmt.toml` with `style_edition = "2024"`.
-- std file locking (`File::lock`, `try_lock` with `TryLockError::WouldBlock`, 1.89) for the
-  writer lock; no `fs2`/`libc`.
-- let chains (1.88) and `if let` match guards (1.95) where they flatten nesting; `strict_*`
-  integer operations (1.91) or `checked_*` for address arithmetic, never wrapping by accident;
-  `is_multiple_of`, `Duration::from_mins` (1.91), `Ipv4Addr::from_octets`/`Ipv6Addr::from_octets`
-  (1.91), `u32::from(Ipv4Addr)`/`to_bits`, `Vec::extract_if`, `Path::file_prefix`,
-  `fmt::from_fn` (1.93), `Result::flatten` (1.89), `assert_matches!` (1.96).
+- std file locking (`File::lock`, `try_lock` with `TryLockError::WouldBlock`) for the writer
+  lock; no `fs2`/`libc`.
+- let chains where they flatten nesting; `strict_*` or `checked_*` integer operations for
+  address arithmetic, never wrapping by accident.
 - avoided: `std::i32::MAX`-style legacy modules, `std::char` free functions, `env::set_var`
   (unsafe in 2024; configuration is passed as a `Settings` value, never by mutating the
   environment), `static mut`, mixed lifetime elision styles (`mismatched_lifetime_syntaxes`).
@@ -386,16 +359,18 @@ Invariants as types:
 `scripts/check.sh` runs, in order, and prints one JSON summary line
 (`{"check":"nft-geoblock","ok":bool,"steps":[{"name","ok","seconds"}]}`), exit non-zero on any failure:
 `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
-`cargo test --workspace`, golden freshness, docs/schema consistency, secret/host-data scan of the
-tree. `scripts/check.sh --netns` adds the namespace suites (root required).
+`cargo test --workspace`, the contract headers, a host-data scan of the tree, docs/schema
+consistency (`scripts/check-docs.sh`) and the release archive installed by `install.sh`
+(`tests/release/run.sh`). `scripts/check.sh --netns` adds the namespace suites (root required).
 
 - unit tests per module; property tests (`proptest`): interval flatten/merge equals the linear
   reference model for random overlapping datasets, policies and addresses (including range
   edges, `0.0.0.0`, `255.255.255.255`, `::`, all-ones); canonical JSON; time round-trips;
   protected countries are never blocked for any stored rows.
 - golden tests: every script variant (`full` drop-default, `full` accept-default, overlapping
-  dataset, `policy`, `rescue`, `delete`) and every JSON envelope, under `tests/golden/`;
-  `GEOBLOCK_BLESS=1` rewrites them. `nft -c` validates each golden script when `nft` is present.
+  dataset, `full` with log limits, `rescue`, `delete`) and every JSON envelope, under
+  `tests/golden/`; `GEOBLOCK_BLESS=1` rewrites them. `nft -c` validates each golden script
+  when the tests run as root and `nft` is present.
 - compatibility vectors (`crates/*/tests/vectors`): policy hash, dataset hash and bytes, catalog
   identity, bundle validation, MMDB conversion, address and time formatting, database schema
   and runtime values, as recorded from the oracle. They are fixed data: the oracle cannot be
@@ -413,51 +388,8 @@ tree. `scripts/check.sh --netns` adds the namespace suites (root required).
      every 20 ms through full apply, policy change, dataset change and drift repair: zero failures.
   4. `cli`: the binary end to end, including the boot path.
 - `cargo test` alone never changes a kernel: namespace suites run only with `GEOBLOCK_NETNS_TESTS=1`.
-
-## 7. Git rules (also written to CONTRIBUTING.md)
-
-- `main` is always releasable; no direct pushes, no force-push, no history rewrite.
-- Branches: `feat/<topic>`, `fix/<topic>`, `docs/<topic>`, `chore/<topic>`, `test/<topic>`.
-- Commits: Conventional Commits `type(scope): subject` (`feat|fix|docs|test|refactor|chore|ci|build`),
-  scope = crate or area; imperative, lower case, no trailing period; body says why and names
-  the invariant or test. One logical change per commit; generated goldens go with the change
-  that causes them; no work-in-progress commits on a PR branch at merge time.
-- Before every push: `scripts/check.sh` clean. Before a PR that changes `geoblock-kernel`,
-  `geoblock-core::compile`, `geoblock-ops` or `tests/netns`: `scripts/check.sh --netns`
-  clean. Fixes that need isolation are developed in git worktrees under `target/wt/` and reach
-  the branch by cherry-pick.
-- PRs: title is a Conventional Commit subject; body lists what changed, how it was verified
-  (commands and results), and the line "Merging does not deploy". Merge by merge commit when
-  every commit is clean, otherwise squash. The author may merge when CI is green and the
-  required local suites passed. Branch deleted after merge.
-- Releases: SemVer tags `vX.Y.Z` on `main`, annotated; pre-releases `vX.Y.Z-rc.N`.
-- Never commit: secrets, dataset bundles, databases, real addresses or host names of any
-  deployment (examples use `192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`, `2001:db8::/32`),
-  anything under `target/`.
-- CI (`.github/workflows/ci.yml`): `scripts/check.sh` on push and PR with the pinned toolchain;
-  actions pinned to commit SHAs, checkout without persisted credentials.
-  No automated dependency-update service: a dependency or action changes only by an ordinary
-  commit under these rules.
-
-## 8. Documentation
-
-- `AGENTS.md`: what the tool owns, invariants and where each is enforced, the verifying command,
-  namespace suites, what must not be touched on a live host, map of concerns to files, error and
-  exit codes, how to change the layout or the JSON schema.
-- `README.md` and `CONTRIBUTING.md`: short, point to `AGENTS.md`.
-- `docs/cli-schema.md` (generated from `nft-geoblock schema`, checked by a test).
-- Removed: every Python-era file and text (`src/geoip_firewall`, `tests/` Python suites,
-  `install.sh`, `pyproject.toml`, `uv.lock`, the old README).
-
-## 9. Work breakdown
-
-Wave 0 (lead): workspace scaffold, shared types and signatures that other crates compile against.
-Wave 1 (parallel, one owner per crate): `geoblock-core`; `geoblock-state`; `geoblock-dataset`; `geoblock-kernel`;
-log parsing and following.
-Wave 2 (parallel): orchestration + CLI commands; namespace suites; documents, CI,
-`scripts/check.sh`, unit files.
-Wave 3: independent review (correctness, security, invariants), fixes, second review pass on the
-fixes, PR, merge.
+- Test artifacts (veth links, tmpfs mounts, temporary directories, helpers) are named `ngbt*`,
+  `NGBT_*`, `ngbr`, `ngbk`.
 
 ## 10. Open risks
 
@@ -504,37 +436,11 @@ fixes, PR, merge.
   verification, so the next run re-verifies (a killed update's candidate files are removed by a
   later update once older than an hour).
 
-## 11. Names
+## 12. Configuration file and SSH pre-check
 
-The tool was first called geoip-firewall (CLI `geoip`), the name the Python implementation keeps.
-It is now nft-geoblock, so both can be named on one host without ambiguity. Map, old -> new:
-
-| Old | New |
-|---|---|
-| binary and crate `geoip` (`crates/geoip`) | `nft-geoblock` (`crates/nft-geoblock`, library `nft_geoblock`) |
-| crates `gfw-core`, `gfw-state`, `gfw-dataset`, `gfw-kernel`, `gfw-ops` | `geoblock-core`, `geoblock-state`, `geoblock-dataset`, `geoblock-kernel`, `geoblock-ops` |
-| environment prefix `GEOIP_` | `GEOBLOCK_` |
-| state directory `/var/lib/geoip-firewall`, database `geoip-rules.db` | `/var/lib/nft-geoblock`, `rules.db` (same format) |
-| install prefix `/usr/local/geoip-firewall`, link `/usr/local/bin/geoip` | `/usr/local/nft-geoblock`, `/usr/local/bin/nft-geoblock` |
-| `table inet geoip_firewall`, markers `geoip-firewall:{dataset,policy,rescue}` | `table inet geoblock`, `nft-geoblock:{dataset,policy,rescue}` (layout 1) |
-| log prefixes `GEOIP-ACCEPT-<TOKEN>: `, `GEOIP-DROP-<TOKEN>: ` (kernel log) | nflog prefixes `GEOBLOCK-ACCEPT`, `GEOBLOCK-DROP`; the token is the record's `cc` (3.0: `GEOBLOCK-ACCEPT-<TOKEN>: `, `GEOBLOCK-DROP-<TOKEN>: ` in the kernel log) |
-| schemas `geoip.v1`, `geoip.log.v1`, `geoip.op.v1` | `geoblock.v1`, `geoblock.op.v1`; no log wrapper schema (`logs --json` emits the stored objects as they are) |
-| logs `$GEOIP_LOG_DIR/geoip-firewall` (`GEOIP_FIREWALL_LOG_DIR`) | one directory `GEOBLOCK_LOG_DIR`, default `/var/log/nft-geoblock`, `<state dir>/logs` for any other state directory |
-| Python log files `/var/log/iptables/access.log`, `drop.log` (syslog text), `<var>/logs/geoip-update.log` | `access.jsonl`, `drop.jsonl`, `ops.jsonl`, `update.jsonl` in `GEOBLOCK_LOG_DIR` (JSON Lines, section 4); the Python files stay and are not read |
-| units `geoip-firewall.service`, `geoip-reconcile.*`, `geoip-update.*` | `nft-geoblock.service`, `nft-geoblock-reconcile.*`, `nft-geoblock-update.*`, and `nft-geoblock-logd.service` (no counterpart) |
-| `config/syslog-ng-geoip.conf`, `config/logrotate-geoip` | none: the log daemon writes and rotates the packet logs (3.0 shipped `config/syslog-ng-nft-geoblock.conf` and `config/logrotate-nft-geoblock`; `admin remove-legacy-logging` removes their installed copies) |
-| test artifacts `gfwt*`, `GFWT_*` (veth links, tmpfs mounts, temp directories), helpers `gfwr`, `gfwk` | `ngbt*`, `NGBT_*`, `ngbr`, `ngbk` |
-
-Keep-list rule: a name that belongs to the Python implementation keeps its old spelling forever,
-because it names what that implementation wrote or read: its paths
-(`/var/lib/geoip-firewall`, `geoip-rules.db`), its `GEOIP_*` variables, its
-`GEOIP-ACCEPT-`/`GEOIP-DROP-` prefixes and its Python package `geoip_firewall`. A rename never touches these by substring: search for `geoip` and `gfw` and decide
-each hit.
-
-## 12. Configuration file and SSH pre-check (added after 3.0.1)
-
-Sections 0 to 11 describe 3.0, where `KR` was a compile-time constant. This section records
-what changed to make the tool usable where `KR` is not the operator's country, and why.
+In 3.0 `KR` was a compile-time constant. This section records how the tool is made usable
+where `KR` is not the operator's country, and why. The operator reference is
+`docs/configuration.md` and `docs/ssh.md`.
 
 **Protected countries are a value, not a constant.** `geoblock_core::country::ProtectedCountries`
 (at least one code, ascending, no duplicates; default `[KR]`) is carried by `Settings` and
@@ -598,7 +504,7 @@ or applied (`geoblock_ops::sshguard`), with `--allow-lockout` as the explicit wa
   README enables the units after the first command. A login without any process (`ssh -N`)
   is not seen.
 
-## 13. Allow-only layout and the log daemon (layout 2, after 3.0.1)
+## 13. Allow-only layout and the log daemon (layout 2)
 
 Decided on 2026-12-04 from measurements on the deployed dataset (251 countries, 365,610 IPv4
 and 341,895 IPv6 intervals after merging; `KR` protected, one more country allowed).
@@ -716,10 +622,9 @@ part of the proof (`logging`), so changing them replaces the table at the next r
 - Existing `access.jsonl` and `drop.jsonl` continue; rotated files of logrotate have the names
   the daemon uses and age out by `keep_files`.
 
-## 14. Releases and installation (after 4.0.0)
+## 14. Releases and installation
 
-4.0.0 had no installer and no binaries: a host needed the Rust toolchain, and the README
-listed the files to copy.
+The operator reference is `docs/install.md`.
 
 - `admin install` is the installer, inside the binary. The units and the configuration
   template are compiled in (`include_str!` of `config/`), so the binary cannot install units
