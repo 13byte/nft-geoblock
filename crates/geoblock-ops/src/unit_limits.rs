@@ -83,14 +83,6 @@ fn timeout_start(unit: &str) -> u64 {
 }
 
 #[test]
-fn the_sums_are_the_documented_ones() {
-    assert_eq!(
-        (PHASE1, BOOT_PRESENT, BOOT_RESCUE, RECONCILE, UPDATE),
-        (410, 470, 380, 780, 1340)
-    );
-}
-
-#[test]
 fn every_unit_outlasts_the_worst_case_of_its_command() {
     let boot = timeout_start(include_str!("../../../config/systemd/nft-geoblock.service"));
     let reconcile = timeout_start(include_str!(

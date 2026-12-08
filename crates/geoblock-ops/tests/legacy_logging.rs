@@ -12,27 +12,21 @@
     reason = "the setup helper fails the test on any error"
 )]
 
+mod common;
+
 use std::collections::BTreeMap;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+use common::{TempDir, write_program};
 use geoblock_ops::{Ctx, LegacyOutcome, remove_legacy_logging};
 use geoblock_state::OpLog;
-
-struct Dir(PathBuf);
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 /// The first lines of the two files as 3.0 shipped them.
 const SNIPPET: &str = "# Contract: route the kernel log lines of nft-geoblock (prefix `GEOBLOCK-ACCEPT-<TOKEN>: ` or\n# ...\nlog { source(s_local); };\n";
 const LOGROTATE: &str = "# Contract: rotate the kernel logs that syslog-ng writes for nft-geoblock (access.jsonl,\n/var/log/nft-geoblock/access.jsonl {\n}\n";
 
 struct Host {
-    dir: Dir,
+    dir: TempDir,
     ctx: Ctx,
     snippet: PathBuf,
     logrotate: PathBuf,
@@ -40,11 +34,7 @@ struct Host {
 }
 
 fn host(label: &str) -> Host {
-    let dir = Dir(std::env::temp_dir().join(format!(
-        "geoblock-ops-legacy-{label}-{}",
-        std::process::id()
-    )));
-    let _ = std::fs::remove_dir_all(&dir.0);
+    let dir = TempDir::new(&format!("legacy-{label}"));
     let conf_d = dir.0.join("etc/syslog-ng/conf.d");
     let logrotate_d = dir.0.join("etc/logrotate.d");
     std::fs::create_dir_all(&conf_d).unwrap();
@@ -54,15 +44,13 @@ fn host(label: &str) -> Host {
     std::fs::write(logrotate_d.join("nginx"), "/var/log/nginx/*.log { }\n").unwrap();
     let calls = dir.0.join("systemctl-calls");
     let systemctl = dir.0.join("systemctl");
-    std::fs::write(
+    write_program(
         &systemctl,
-        format!(
+        &format!(
             "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {calls}\ncase \"$1\" in\n  list-units) printf 'syslog-ng@default.service loaded active running Logger\\nsyslog-ng.service loaded active running Logger\\n' ;;\n  reload) [ \"$2\" = syslog-ng.service ] && {{ echo 'Job failed' >&2; exit 1; }} ;;\nesac\nexit 0\n",
             calls = calls.display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&systemctl, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let var = dir.0.join("var");
     let env = BTreeMap::from([
         ("GEOBLOCK_VAR_DIR".to_owned(), var.display().to_string()),
