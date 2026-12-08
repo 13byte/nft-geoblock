@@ -13,6 +13,10 @@ scripts/check.sh --netns   # the above plus the namespace suites (root; never th
 Both print one JSON summary line and exit non-zero on failure. No namespace suite is ever
 skipped: each one passes or fails.
 
+CI (`.github/workflows/ci.yml`) runs `scripts/check.sh` on every push to `main` and every pull
+request, with the pinned toolchain; its actions are pinned to commit SHAs and check out without
+persisted credentials.
+
 ## Branches
 
 - `main` is always releasable. No direct pushes, no force-push, no history rewrite.
