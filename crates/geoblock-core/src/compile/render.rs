@@ -1,4 +1,4 @@
-//! Contract: nft script text for the three transactions of PLAN 2.4, as `NftScript` values.
+//! Contract: nft script text for the transactions of PLAN 2.4 (full, rescue; delete for tests).
 //! Inputs: `TablePlan`, `ManagementPorts` (never empty, so a rescue table always accepts a
 //! management port). Outputs: `NftScript` (validated by `script::validate_owned_only`).
 //! Invariants: rule lines use the form nft 1.1.7 lists back (`nft -s list`); every log rule
