@@ -13,7 +13,7 @@ All logs are JSON Lines in `/var/log/nft-geoblock/`.
   - The table sends accepted new connections and dropped packets to an nflog group.
   - `nft-geoblock-logd.service` receives them, looks up the country of the source address in
     an index of the active dataset and appends the record.
-  - `cc` is a country code, `STATIC` for the private and Cloudflare networks, or `UNKNOWN` for
+  - `cc` is a country code, `STATIC` for the private networks, or `UNKNOWN` for
     an address no country lists.
   - Each file is rotated by size: `<file>.1`, then `<file>.2.gz` and older, compressed.
 - `ops.jsonl`, `update.jsonl`: the tool's own operation and update events, rotated by the

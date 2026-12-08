@@ -6,7 +6,8 @@
 //! Invariants (oracle order, per family of the source address):
 //! 1. each protected country of the shape (ascending): accept-log, then accept;
 //! 2. `ct state related,established` accept; 3. `-i lo` accept;
-//! 4. static networks (private then Cloudflare): accept-log `STATIC`, then accept;
+//! 4. static networks (the private networks; the oracle also listed Cloudflare's ranges here,
+//!    which this tool does not, see `statics`): accept-log `STATIC`, then accept;
 //! 5. every country with a set, ascending code, skipping protected ones: under a drop default
 //!    every catalog country has a set, under an accept default only the exceptions; action is
 //!    the exception action for exceptions, else the default; drop logs carry the code;

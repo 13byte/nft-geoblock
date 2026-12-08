@@ -134,6 +134,7 @@ mod tests {
     use std::fs;
 
     use geoblock_core::net::parse_addr;
+    use sha2::{Digest, Sha256};
 
     use super::{
         INDEX_FILE, IndexOrigin, ensure_active_index, ensure_active_index_from, load_active_index,
@@ -235,6 +236,33 @@ mod tests {
         assert_eq!(
             load_active_index(settings).unwrap().origin,
             IndexOrigin::Built
+        );
+    }
+
+    #[test]
+    fn an_index_file_of_4_1_0_for_the_same_dataset_is_rebuilt() {
+        // 4.1.0 wrote `NGBCIDX1` files in which Cloudflare's ranges are `STATIC`; after an
+        // upgrade the bundle (same dataset) still holds one, intact and of the right dataset.
+        let fx = published("index-old-format");
+        let settings = &fx.settings;
+        assert!(ensure_active_index(settings).unwrap());
+        let path = settings.dataset_current.join(INDEX_FILE);
+        let current = fs::read(&path).unwrap();
+        let mut old = current[..current.len() - 32].to_vec();
+        old[..8].copy_from_slice(b"NGBCIDX1");
+        let digest = Sha256::digest(&old);
+        old.extend_from_slice(&digest);
+        fs::write(&path, &old).unwrap();
+
+        assert_eq!(
+            load_active_index(settings).unwrap().origin,
+            IndexOrigin::Built
+        );
+        assert!(ensure_active_index(settings).unwrap());
+        assert_eq!(fs::read(&path).unwrap(), current);
+        assert_eq!(
+            load_active_index(settings).unwrap().origin,
+            IndexOrigin::File
         );
     }
 

@@ -45,8 +45,9 @@ systemctl enable --now nft-geoblock.service nft-geoblock-logd.service \
   from (see [Configuration](#configuration)). There is always at least one, and a dataset in
   which one of them has no ranges is refused.
 - **Always accepted, whatever the policy:** established and related connections, the loopback
-  interface, private networks (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`,
-  `169.254.0.0/16`, `fc00::/7`, `fe80::/10`) and Cloudflare's published ranges.
+  interface and private networks (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`,
+  `169.254.0.0/16`, `fc00::/7`, `fe80::/10`). Nothing else: Cloudflare's published ranges,
+  which 4.1.0 and older also accepted, follow the policy of their country like any address.
 - **A new installation blocks every country except the protected ones,** and the first policy
   command already enforces the table. Protect the country you connect from, or make that
   first command the one that allows it (see [First run](#first-run)).

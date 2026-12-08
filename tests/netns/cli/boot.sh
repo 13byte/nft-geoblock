@@ -4,7 +4,7 @@
 #   Inputs: $1 = nft-geoblock binary, $2 = results file, $3 = good|corrupt.
 #     good: a valid dataset and stored policy -> the policy table (mode full), status exit 0.
 #     corrupt: the published country-ranges.json is damaged -> the rescue table (mode rescue,
-#     degraded): only established, lo, private/Cloudflare sources and the sshd ports (shim:
+#     degraded): only established, lo, private sources and the sshd ports (shim:
 #     22) pass; status exit 3. Checked by listing markers and by real connections from the
 #     peer namespace with `nft-geoblock admin probe-tcp` (KR and US sources to port 22 connect, to
 #     port 2222 do not; a private source connects to both).

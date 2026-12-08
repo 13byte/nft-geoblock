@@ -3,7 +3,7 @@
 //! the oracle's log token, the deciding rule), the compiled plan (`common::lookup`: verdict and
 //! whether a log rule fires) and the country index (the `cc` a record of the packet carries)
 //! against them.
-//! Inputs: the fixture below (documentation addresses, Cloudflare and private constants).
+//! Inputs: the fixture below (documentation addresses and private networks).
 //! Outputs: test failures naming the row.
 //! Must not: derive an expectation from either implementation.
 
@@ -19,14 +19,14 @@ use geoblock_core::policy::shape::policy_shape;
 use geoblock_core::rate::LogSettings;
 use geoblock_core::verdict::{CtState, Matched, Packet, decide};
 
-/// KR has a Cloudflare /24; US has another one. CA/GB and DE/FR overlap.
+/// KR lists a private /24; US lists another one. CA/GB and DE/FR overlap.
 fn fixture() -> DatasetRanges {
     dataset(
         "model-table",
         &[
             (
                 "KR",
-                &["203.0.113.0/24", "104.16.0.0/24"],
+                &["203.0.113.0/24", "10.9.0.0/24"],
                 &["2001:db8:1::/48"],
             ),
             ("CA", &["198.18.0.0/24"], &[]),
@@ -36,7 +36,7 @@ fn fixture() -> DatasetRanges {
             ("JP", &["198.51.100.0/25"], &["2001:db8:3::/48"]),
             (
                 "US",
-                &["198.51.100.128/25", "104.17.0.0/24"],
+                &["198.51.100.128/25", "10.8.0.0/24"],
                 &["2001:db8:2::/48"],
             ),
         ],
@@ -168,15 +168,15 @@ fn common_rows() -> Vec<Row> {
         ),
         // The kernel accepts it as a protected source; the record names the static network.
         row_cc(
-            "Cloudflare under KR",
-            packet("104.16.0.9", New),
+            "private under KR",
+            packet("10.9.0.9", New),
             Some("ACCEPT-KR"),
             Matched::Protected(KR),
             "STATIC",
         ),
         row(
-            "Cloudflare under blocked US",
-            packet("104.17.0.9", New),
+            "private under blocked US",
+            packet("10.8.0.9", New),
             Some("ACCEPT-STATIC"),
             Matched::Static,
         ),
@@ -454,7 +454,7 @@ fn only_the_exceptions_to_the_default_are_compiled() {
             .iter()
             .all(|(_, kind)| *kind == ChainKind::Deny)
     );
-    // DE and GB (192.0.2.0/24, 198.18.0.128/25) and US outside Cloudflare (198.51.100.128/25).
+    // DE and GB (192.0.2.0/24, 198.18.0.128/25) and US outside the private networks (198.51.100.128/25).
     assert_eq!(accepting.src4().len(), 3);
     for plan in [&dropping, &accepting] {
         assert!(

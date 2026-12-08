@@ -297,8 +297,26 @@ fn static_networks_and_settings() {
     };
     assert_eq!(list("private4"), statics::PRIVATE_NETWORKS_V4);
     assert_eq!(list("private6"), statics::PRIVATE_NETWORKS_V6);
-    assert_eq!(list("cloudflare4"), statics::CLOUDFLARE_NETWORKS_V4);
-    assert_eq!(list("cloudflare6"), statics::CLOUDFLARE_NETWORKS_V6);
+    // The oracle's Cloudflare ranges are deliberately not static networks here: no address of
+    // them, first or last, is in a static range.
+    let static4 = statics::static_ranges4();
+    let cloudflare4 = list("cloudflare4");
+    assert!(!cloudflare4.is_empty());
+    for text in &cloudflare4 {
+        let range = parse_cidr4(text).unwrap_or_else(|e| panic!("{text}: {e}"));
+        for addr in [range.first(), range.last()] {
+            assert!(!static4.iter().any(|r| r.contains(addr)), "{text}");
+        }
+    }
+    let static6 = statics::static_ranges6();
+    let cloudflare6 = list("cloudflare6");
+    assert!(!cloudflare6.is_empty());
+    for text in &cloudflare6 {
+        let range = parse_cidr6(text).unwrap_or_else(|e| panic!("{text}: {e}"));
+        for addr in [range.first(), range.last()] {
+            assert!(!static6.iter().any(|r| r.contains(addr)), "{text}");
+        }
+    }
     let protected: Vec<String> = ProtectedCountries::default()
         .iter()
         .map(|code| code.to_string())
