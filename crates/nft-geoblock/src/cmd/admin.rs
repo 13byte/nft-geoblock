@@ -1,8 +1,11 @@
 //! Contract: the `admin` support commands: `boot-restore`, `recover-publication`,
-//! `migrate-db` (writers), `foreign-view` (reader) and `probe-tcp` (no state at all).
+//! `remove-legacy-logging`, `migrate-db` (writers), `install` (writes the installation, no
+//! state), `foreign-view` (reader) and `probe-tcp` (no state at all).
 //! Inputs: `Ctx` (except `probe-tcp`), each command's flags, the clock reading.
-//! Outputs: each report as data (text: `key: value` lines). `probe-tcp` always exits 0: the
-//! probe outcome (`connected`, `matched`) is data.
+//! Outputs: each report as data (text: `key: value` lines; `install`: its files as a table
+//! between them). `probe-tcp` always exits 0: the probe outcome (`connected`, `matched`) is
+//! data. `install` is recorded in the operation log only when it changes the running system
+//! (not with `--dry-run` or `--root`).
 //! Must not: touch the kernel itself (that is `geoblock-ops`); the TCP probe only connects.
 
 use std::net::{IpAddr, SocketAddr};
@@ -10,8 +13,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use geoblock_core::time::UtcSecond;
-use geoblock_ops::Ctx;
+use geoblock_ops::{Ctx, InstallOptions, InstallReport};
 
+use crate::cli::text;
 use crate::cmd::{Out, Reply, write};
 use crate::error::CliError;
 use crate::exit::ExitStatus;
@@ -55,6 +59,63 @@ pub fn migrate_db(
         |log| geoblock_ops::migrate_db(ctx, log, database, drop_legacy),
         |report| out.plain(report, ExitStatus::Success),
     )
+}
+
+/// The text of an installation report: the release, one line per file, what is left to do.
+fn install_text(report: &InstallReport) -> String {
+    let rows: Vec<Vec<String>> = report
+        .files
+        .iter()
+        .map(|file| {
+            let path = match &file.target {
+                Some(target) => format!("{} -> {target}", file.path),
+                None => file.path.clone(),
+            };
+            vec![
+                file.action.as_str().to_owned(),
+                file.kind.as_str().to_owned(),
+                path,
+            ]
+        })
+        .collect();
+    let list = |names: &[String]| {
+        if names.is_empty() {
+            "-".to_owned()
+        } else {
+            names.join(", ")
+        }
+    };
+    format!(
+        "version: {}\nrelease: {}\nreplaced_release: {}\nroot: {}\ndry_run: {}\n{}\
+         daemon_reload: {}\nrestart_needed: {}\n",
+        report.version,
+        report.release,
+        report.replaced_release.as_deref().unwrap_or("-"),
+        report.root,
+        report.dry_run,
+        text::table(&["ACTION", "KIND", "PATH"], &rows),
+        report.daemon_reload,
+        list(&report.restart_needed),
+    )
+}
+
+/// The reply of `admin install`.
+#[must_use]
+pub fn install_reply(out: Out, report: &InstallReport) -> Reply {
+    out.data(report, ExitStatus::Success, install_text)
+}
+
+pub fn install(ctx: &Ctx, out: Out, options: &InstallOptions) -> Result<Reply, CliError> {
+    if options.changes_host() {
+        return write(
+            ctx,
+            out,
+            |log| geoblock_ops::install(ctx, options, Some(log)),
+            |report| install_reply(out, report),
+        );
+    }
+    let report = geoblock_ops::install(ctx, options, None)?;
+    Ok(install_reply(out, &report))
 }
 
 pub fn foreign_view(ctx: &Ctx, out: Out, elements: bool) -> Result<Reply, CliError> {
