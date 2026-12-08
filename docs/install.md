@@ -107,6 +107,15 @@ Upgrading is the same command from the new binary, or `install.sh` again.
 - The log daemon runs the old binary until `systemctl restart nft-geoblock-logd.service`.
   The report lists it under `restart_needed`, on every run until it runs the installed
   binary.
+- From 4.1.0 or older: those releases also accepted Cloudflare's published ranges whatever
+  the policy; this one does not. The policy hash no longer covers them, so the next
+  reconcile (the timer's next run, every minute, or `nft-geoblock reconcile`) rebuilds the
+  table, and from then on those sources follow the policy of their country. The SSH
+  pre-check does not hold this rebuild back: a logged-in session from a Cloudflare address
+  in a blocked country keeps its connection but cannot log in again. The dataset's country
+  index is rebuilt too (its old file counts them as `STATIC`): once the log daemon is
+  restarted, their records name their country. A host that is reached through Cloudflare's
+  proxy needs the countries of the proxy addresses allowed, or the proxy is refused.
 
 ### Over an installation made by hand
 

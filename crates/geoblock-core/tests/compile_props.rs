@@ -33,22 +33,24 @@ use proptest::prelude::*;
 
 const POOL: [&str; 7] = ["AA", "BB", "CN", "DE", "FR", "US", "ZZ"];
 
-/// Anchors: 0, 10.0.0.0 (private), 104.16.0.0 and 104.24.0.0 (Cloudflare, adjacent),
-/// 192.0.2.0, 198.51.100.0, the top of the space.
+/// Anchors: 0, 10.0.0.0 and 169.254.0.0 (private), 16 addresses before the end of 10.0.0.0/8
+/// (ranges there cross out of the static network and touch it), 192.0.2.0, 198.51.100.0, the
+/// top of the space.
 const ANCHORS4: [u32; 7] = [
     0,
     0x0a00_0000,
-    0x6810_0000,
-    0x6818_0000,
+    0xa9fe_0000,
+    0x0aff_fff0,
     0xc000_0200,
     0xc633_6400,
     u32::MAX - 40,
 ];
-/// Anchors: ::, fc00:: (private), 2400:cb00:: (Cloudflare), 2001:db8::, the top of the space.
+/// Anchors: ::, fc00:: (private), 16 addresses before the end of fc00::/7 (as above),
+/// 2001:db8::, the top of the space.
 const ANCHORS6: [u128; 5] = [
     0,
     0xfc00 << 112,
-    0x2400_cb00 << 96,
+    (0xfe00 << 112) - 16,
     0x2001_0db8 << 96,
     u128::MAX - 40,
 ];

@@ -431,8 +431,6 @@ mod tests {
             .iter()
             .map(|(range, kind)| (format_range4_nft(*range), *kind))
             .filter(|(text, _)| text.starts_with("19") && !text.starts_with("192.168"))
-            .filter(|(text, _)| !text.starts_with("190.") && !text.starts_with("197."))
-            .filter(|(text, _)| !text.starts_with("198.41."))
             .collect()
     }
 
