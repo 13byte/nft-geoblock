@@ -4,8 +4,9 @@
 #   Output: DIR/nft-geoblock-TRIPLE.tar.gz (its path on stdout) holding one directory,
 #     nft-geoblock-VERSION-TRIPLE/: nft-geoblock (the binary, 0755), config/systemd/* and
 #     config/config.toml (what the binary itself installs with `admin install`, for reading),
-#     README.md, AGENTS.md, docs/cli-schema.md, LICENSE. VERSION is what the binary reports
-#     (`version --json`), so the binary must run on this machine.
+#     README.md, AGENTS.md, CONTRIBUTING.md, PLAN.md, docs/*.md, LICENSE: every document the
+#     README links, so no link of the archive leads out of it. VERSION is what the binary
+#     reports (`version --json`), so the binary must run on this machine.
 #   Invariants: the archive depends only on the binary and the committed files: entries are
 #     sorted, owned by 0:0, with fixed modes and the time of the last commit
 #     (SOURCE_DATE_EPOCH when set), and gzip stores no name or time. The archive name carries
@@ -41,8 +42,11 @@ stage="$(mktemp -d)"
 trap 'rm -rf -- "${stage}"' EXIT
 name="nft-geoblock-${version}-${target}"
 install -D -m 0755 "${binary}" "${stage}/${name}/nft-geoblock"
-for file in config/config.toml README.md AGENTS.md docs/cli-schema.md LICENSE; do
+for file in config/config.toml README.md AGENTS.md CONTRIBUTING.md PLAN.md LICENSE; do
     install -D -m 0644 "${root}/${file}" "${stage}/${name}/${file}"
+done
+for doc in "${root}"/docs/*.md; do
+    install -D -m 0644 "${doc}" "${stage}/${name}/docs/$(basename "${doc}")"
 done
 for unit in "${root}"/config/systemd/*; do
     install -D -m 0644 "${unit}" "${stage}/${name}/config/systemd/$(basename "${unit}")"
