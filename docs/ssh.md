@@ -51,8 +51,8 @@ values (client address and port, server address and port) are an established TCP
   force already drops (you blocked it on purpose with `--allow-lockout`) does not hold later
   changes back.
 - On a host where nothing is applied yet, every source counts as accepted.
-- Never locked out: sessions from a protected country, from the private and Cloudflare
-  networks, and through the loopback interface.
+- Never locked out: sessions from a protected country, from the private networks, and
+  through the loopback interface.
 - The established session itself always stays open (established connections are accepted
   first); what the check protects is the next login.
 - The check only refuses. It never chooses or changes the protected countries: an address
@@ -74,8 +74,8 @@ on every port, and the protected countries are always accepted. The ports matter
 When `nft-geoblock.service` cannot apply the stored policy and no table of its own exists, it
 installs a rescue table instead:
 
-- Accepted: established connections, loopback, the private and Cloudflare networks and the
-  sshd ports (from any source).
+- Accepted: established connections, loopback, the private networks and the sshd ports
+  (from any source).
 - Dropped: everything else, including traffic from a protected country to other ports.
 
 `nft-geoblock doctor` reports this state, and `nft-geoblock reconcile` replaces the rescue

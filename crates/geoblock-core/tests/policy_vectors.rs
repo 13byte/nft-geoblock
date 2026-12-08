@@ -1,7 +1,11 @@
 //! Contract: proves `policy::{effective, shape, hash}` reproduce the committed compatibility
 //! vectors: policy shape, policy hash, effective rules and their listing, as recorded from the
-//! Python implementation. The vectors are fixed data; nothing regenerates them.
-//! Inputs: `tests/vectors/policy.jsonl`, `tests/vectors/effective.jsonl`.
+//! Python implementation. The oracle's hash also covered its Cloudflare ranges, which this tool
+//! left out: the hashed object plus those two keys (from `statics.jsonl`) gives the oracle's
+//! hash, and the tool's own hash differs from it. The vectors are fixed data; nothing
+//! regenerates them.
+//! Inputs: `tests/vectors/policy.jsonl`, `tests/vectors/effective.jsonl`,
+//! `tests/vectors/statics.jsonl`.
 //! Outputs: test failures naming the differing row.
 //! Must not: rewrite vectors or call Python.
 
@@ -14,15 +18,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use geoblock_core::action::{Action, Verdict};
-use geoblock_core::canon::Sha256Hex;
+use geoblock_core::canon::{Sha256Hex, canonical_json, sha256_hex};
 use geoblock_core::country::{CountryCode, ProtectedCountries};
 use geoblock_core::dataset::CatalogCounts;
 use geoblock_core::error::CoreError;
 use geoblock_core::policy::effective::{OverrideInput, actions, effective_rules};
-use geoblock_core::policy::hash::shape_hash;
+use geoblock_core::policy::hash::{shape_hash, shape_object};
 use geoblock_core::policy::shape::policy_shape;
 use geoblock_core::time::UtcSecond;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 fn rows(name: &str) -> Vec<Value> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -60,6 +64,14 @@ fn rules_of(value: &Value) -> BTreeMap<CountryCode, Action> {
 
 #[test]
 fn policy_shape_and_hash_match_the_oracle() {
+    let statics = rows("statics.jsonl").swap_remove(0);
+    let oracle_cloudflare: Map<String, Value> = ["cloudflare4", "cloudflare6"]
+        .into_iter()
+        .map(|key| {
+            assert!(statics[key].as_array().is_some_and(|list| !list.is_empty()));
+            (key.to_owned(), statics[key].clone())
+        })
+        .collect();
     let rows = rows("policy.jsonl");
     assert!(rows.len() >= 200);
     let mut shapes = BTreeSet::new();
@@ -85,8 +97,21 @@ fn policy_shape_and_hash_match_the_oracle() {
                 .map(code)
                 .collect();
             assert_eq!(shape.exceptions, exceptions, "{row}");
+            // The oracle hashed the same object plus its Cloudflare ranges, which this tool
+            // left out (see `policy::hash`): with them added back the hash is the oracle's.
+            let object = shape_object(&shape, &dataset);
             assert_eq!(
+                shape_hash(&shape, &dataset),
+                sha256_hex(canonical_json(&Value::Object(object.clone())).as_bytes())
+            );
+            assert_ne!(
                 Some(shape_hash(&shape, &dataset).as_str()),
+                row["hash"].as_str()
+            );
+            let mut oracle = object;
+            oracle.extend(oracle_cloudflare.clone());
+            assert_eq!(
+                Some(sha256_hex(canonical_json(&Value::Object(oracle)).as_bytes()).as_str()),
                 row["hash"].as_str(),
                 "{row}"
             );

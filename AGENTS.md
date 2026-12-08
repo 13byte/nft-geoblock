@@ -90,7 +90,7 @@ libvirt, anything else), the FORWARD path, sshd, the log analysis tool that read
 | The kernel holds only the exceptions to the default verdict, and no address changes its verdict for it (addresses outside the dataset included) | `geoblock_core::compile::plan` (one map per family: allowed ranges under a drop default, blocked ranges under an accept default, merged), the property tests below (every address class, both defaults), `crates/geoblock-core/tests/model_table.rs` |
 | A packet record carries the verdict of the rule that logged it and the country of its source | `geoblock_ops::logd::record` (verdict from the nflog prefix, `cc` from `geoblock_core::ccindex` of the active dataset), `crates/geoblock-core/tests/log_records.rs` (the 3.0 records as vectors), `logd::records_packets_with_their_country` and `tests/netns/cli/logd.sh` (real packets through the applied table) |
 | Lost log messages are counted, never silent | `geoblock_kernel::nflog` (sequence numbers per group, `ENOBUFS`), `geoblock_ops::logd` (`lost` events), `doctor` (`log_records_lost`) |
-| Same verdict as the Python implementation | `geoblock_core::verdict::decide` (literal model of its rule list), property tests against the kernel-order evaluation of the compiled `TablePlan` (`crates/geoblock-core/tests/common`), the committed verdict vectors |
+| Same verdict as the Python implementation, except its Cloudflare ranges, which are no static networks here (`PLAN.md` 2.3) | `geoblock_core::verdict::decide` (literal model of its rule list), property tests against the kernel-order evaluation of the compiled `TablePlan` (`crates/geoblock-core/tests/common`), the committed verdict vectors |
 | State readable by the Python implementation | vector tests in `geoblock-state` and `geoblock-dataset` (formats recorded from it) |
 | Foreign tables never change | namespace suites compare the foreign view byte for byte around every step |
 | An installation never enables or starts a unit, never touches the kernel or the state, keeps an existing configuration file, and replaces each path whole or not at all | `geoblock_ops::install` (every path examined before the first write, then renamed into place; the only programs it runs are two requests of systemd, the query for the log daemon's process and `daemon-reload`), `crates/geoblock-ops/tests/install.rs`, `tests/release/run.sh`, `tests/install/run.sh` (a real systemd: units disabled, no table) |
@@ -387,8 +387,8 @@ minute), full element dump (deep, daily and after a full apply; its kernel time 
 fraction of a second for a usual policy).
 
 Rescue: when boot cannot apply the policy and no owned table exists, `admin boot-restore`
-installs a rescue table that accepts established, `lo`, the static networks (private,
-Cloudflare) and the sshd ports. It does so only when the sshd ports are known; when they are
+installs a rescue table that accepts established, `lo`, the static networks (the private
+networks) and the sshd ports. It does so only when the sshd ports are known; when they are
 not, boot installs nothing and fails, leaving the kernel open, as the Python implementation
 does.
 
