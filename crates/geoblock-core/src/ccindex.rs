@@ -8,15 +8,19 @@
 //!   `UNKNOWN`; the index does not depend on the policy or on the protected countries;
 //! - intervals are sorted by first address and pairwise disjoint in each family; a lookup is
 //!   one binary search;
-//! - file layout (little endian): magic `NGBCIDX1`, the dataset SHA-256 as 64 hex characters,
+//! - file layout (little endian): magic `NGBCIDX2`, the dataset SHA-256 as 64 hex characters,
 //!   `u16` token count, 8 zero-padded bytes per token, `u32` IPv4 and `u32` IPv6 interval counts,
 //!   IPv4 first addresses, last addresses (`u32` each) and token ids (`u16`), the same for IPv6
 //!   (`u128` addresses), then the SHA-256 (32 raw bytes) of everything before it;
 //! - `decode` returns `None` for anything `encode` would not have written (wrong magic, length,
 //!   checksum, token text, token id, interval order), so a damaged file is rebuilt, never
-//!   trusted; `decode(encode(x)) == x`.
+//!   trusted; `decode(encode(x)) == x`;
+//! - the file is keyed by the dataset only, so the magic also names the static networks it
+//!   was built with: `NGBCIDX1` (4.1.0 and older) included Cloudflare's ranges, and a file of
+//!   the same dataset written by such a release is rebuilt, never trusted.
 //!
-//! Must not: do I/O, or resolve a lookup through anything but the interval arrays.
+//! Must not: do I/O, or resolve a lookup through anything but the interval arrays; keep the
+//! magic when the static networks change.
 
 use std::collections::BTreeMap;
 
@@ -34,7 +38,9 @@ pub const TOKEN_UNKNOWN: &str = "UNKNOWN";
 /// Token of the static networks.
 pub const TOKEN_STATIC: &str = "STATIC";
 
-const MAGIC: &[u8; 8] = b"NGBCIDX1";
+/// Format and static networks of the file: `NGBCIDX1` files (4.1.0 and older) count
+/// Cloudflare's ranges as `STATIC`, so they are rebuilt rather than read.
+const MAGIC: &[u8; 8] = b"NGBCIDX2";
 const TOKEN_WIDTH: usize = 8;
 const DIGEST_LEN: usize = 32;
 
