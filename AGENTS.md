@@ -417,7 +417,8 @@ does.
 | Tier decision (pure), apply, reconcile, boot, update, doctor | `crates/geoblock-ops/src/` |
 | Arguments, envelope, exit codes, commands, log reading and following, schema | `crates/nft-geoblock/src/` |
 | Namespace suites | `tests/netns/` |
-| Units and the configuration template | `config/` (unit sandbox and limits tested by `tests/systemd/run.sh`, the log daemon's unit among them; timeouts by `geoblock_ops::unit_limits`; the README's install, upgrade from 3.0 and first run on a fresh host by `tests/install/run.sh`) |
+| Units and the configuration template | `config/` (unit sandbox and limits tested by `tests/systemd/run.sh`, the log daemon's unit among them; timeouts by `geoblock_ops::unit_limits`; the install, upgrade from 3.0 and first run of the README and `docs/install.md` on a fresh host by `tests/install/run.sh`) |
+| Documents for the operator | `README.md` (the short form; released versions name its sections "Build", "First run", "Upgrading from 3.0" and "Configuration", which therefore keep their titles), `docs/{install,configuration,units,logs,ssh}.md` (the reference), `docs/cli-schema.md` (generated); the release archive carries them all, and `tests/release/run.sh` fails on a link that leaves it |
 
 Dependency direction: `geoblock-core` <- `geoblock-state` <- `geoblock-dataset`; `geoblock-core` <- `geoblock-kernel`;
 all four <- `geoblock-ops` <- `nft-geoblock`. `geoblock-core` does no I/O; `geoblock-kernel` never opens the database;
@@ -431,7 +432,7 @@ all four <- `geoblock-ops` <- `nft-geoblock`. `geoblock-core` does no I/O; `geob
 - Every source file starts with a `//! Contract:` comment. Keep it true.
 - A new setting: a variable in `Settings::from_map` (or `Programs`), its key in
   `geoblock_state::config::KEYS`, its value in `geoblock_ops::config::fixed_value`, a
-  commented line in `config/config.toml`, a row in the README table. The tests of
+  commented line in `config/config.toml`, an entry in `docs/configuration.md`. The tests of
   `geoblock_state::config` and `geoblock_ops::config` fail when one of them is missing.
 - A new error: add a variant to that crate's error enum and to its `Code` enum (`as_str` text,
   `ALL`); the compiler then asks for its class in `geoblock_ops::Code::class`. The schema test
@@ -456,9 +457,9 @@ all four <- `geoblock-ops` <- `nft-geoblock`. `geoblock-core` does no I/O; `geob
   throw-away network namespace with a private state directory, so it is safe on a host that
   runs the tool; it is not part of `scripts/check.sh` (root and systemd). A longer timeout in
   the code needs a longer `TimeoutStartSec` (`cargo test -p geoblock-ops unit_limits`).
-- A change to the README's install, upgrade, first-run or removal steps, to `admin install`,
-  to a unit's `[Unit]` or `[Install]` section, to the log daemon or the configuration
-  template: run `tests/install/run.sh` as root.
+- A change to the install, upgrade, first-run or removal steps (the README,
+  `docs/install.md`), to `admin install`, to a unit's `[Unit]` or `[Install]` section, to the
+  log daemon or the configuration template: run `tests/install/run.sh` as root.
   It follows the README on a fresh Debian container booted with systemd (its own network
   namespace, not privileged, `/proc/sys` read-only), installs with `admin install`,
   downloads the real dataset, enables the units, upgrades to another binary and goes back,

@@ -1,0 +1,182 @@
+# Configuration
+
+Everything has a default. This page lists every setting: its key in the configuration file,
+its environment variable, its default and what it means.
+
+- [Where a value comes from](#where-a-value-comes-from)
+- [Example](#example)
+- [Settings](#settings)
+- [The file is strict](#the-file-is-strict)
+- [Which file is read](#which-file-is-read)
+- [When a change takes effect](#when-a-change-takes-effect)
+
+## Where a value comes from
+
+A setting is resolved in this order, the later one winning:
+
+1. the built-in default,
+2. the configuration file `/etc/nft-geoblock/config.toml` (TOML; `config/config.toml` is a
+   template with every key and its default),
+3. the `GEOBLOCK_*` environment variable of the setting.
+
+`nft-geoblock config` prints every effective value with its source (`default`, `file` or
+`env`); it needs no root.
+
+A host without a configuration file behaves exactly as before the file existed.
+
+The units set `GEOBLOCK_VAR_DIR` and `GEOBLOCK_LOG_DIR` explicitly, so those two cannot be
+moved by the file alone (the units' sandbox writes nowhere else).
+
+## Example
+
+```toml
+protected_countries = ["US", "DE"]     # always accepted, never blockable; at least one
+
+[dataset.sanity.US]                    # limits of a new dataset, per protected country
+min_ipv4_ranges = 20000
+max_ipv4_addresses = 2000000000
+
+[reconcile]
+deep_interval = 86400
+```
+
+## Settings
+
+### Protected countries
+
+**`protected_countries`**
+
+- Variable: `GEOBLOCK_PROTECTED_COUNTRIES` (codes separated by commas)
+- Default: `["KR"]`
+
+The countries that are always accepted and cannot be blocked. Each needs IPv4 and IPv6 ranges
+in the dataset.
+
+### Dataset sanity limits
+
+**`dataset.sanity.<CC>.min_ipv4_ranges`**, **`dataset.sanity.<CC>.max_ipv4_addresses`**
+
+- Variables: `GEOBLOCK_<CC>_MIN_IPV4_THRESHOLD`, `GEOBLOCK_<CC>_MAX_IPV4_ADDRESSES`
+- Defaults: `1000` and `268435456` for `KR`; none for any other country
+
+A new dataset is refused when the protected country `<CC>` has fewer IPv4 ranges or covers
+more IPv4 addresses than this. The numbers describe one country's address space, so only `KR`
+has them built in.
+
+### Logging
+
+**`logging.accept_log_rate`**
+
+- Variable: `GEOBLOCK_ACCEPT_LOG_RATE`
+- Default: `unlimited`
+
+Accepted connections: at most this many records per source address and source port
+(`N/sec`, `N/min`, `N/hour`, `N/day`).
+
+**`logging.drop_log_rate`**
+
+- Variable: `GEOBLOCK_DROP_LOG_RATE`
+- Default: `unlimited`
+
+Dropped packets: at most this many records per address family, with a burst of 10.
+
+**`logging.nflog_group`**
+
+- Variable: `GEOBLOCK_NFLOG_GROUP`
+- Default: `4237`
+
+The nflog group the table logs to and the log daemon listens on. Change it only when another
+program uses that group.
+
+**`logging.max_file_bytes`**, **`logging.keep_files`**
+
+- Variables: `GEOBLOCK_LOG_MAX_BYTES`, `GEOBLOCK_LOG_KEEP_FILES`
+- Defaults: `67108864` (64 MiB), `8`
+
+A packet log is rotated before it grows past this size; this many rotated files are kept of
+each.
+
+What the rates mean for disk and processor use is in [Logs](logs.md#log-volume).
+
+### Reconcile and update
+
+**`reconcile.deep_interval`**
+
+- Variable: `GEOBLOCK_RECONCILE_DEEP_INTERVAL`
+- Default: `86400`
+
+Seconds between full element comparisons.
+
+**`reconcile.lock_timeout`**, **`update.lock_timeout`**
+
+- Variables: `GEOBLOCK_RECONCILE_LOCK_TIMEOUT`, `GEOBLOCK_UPDATE_LOCK_TIMEOUT`
+- Defaults: `30`, `300`
+
+Seconds to wait for the writer lock (`inf` waits forever).
+
+### Paths
+
+**`paths.var_dir`**
+
+- Variable: `GEOBLOCK_VAR_DIR`
+- Default: `/var/lib/nft-geoblock`
+
+State: `rules.db`, `datasets/`, `dataset-current`, `locks/`.
+
+**`paths.log_dir`**
+
+- Variable: `GEOBLOCK_LOG_DIR`
+- Default: `/var/log/nft-geoblock` with the default state directory, else `<state dir>/logs`
+
+Every log file.
+
+Individual paths (`paths.db_path`, `paths.datasets_dir`, `paths.lock_dir`,
+`paths.ops_log_file`, `paths.update_log_file`, ...; `GEOBLOCK_DB_PATH`, ...) can be set too:
+`nft-geoblock config` lists every key with its variable.
+
+### Programs
+
+**`programs.nft`**, **`programs.sshd`**, **`programs.systemctl`**
+
+- Variables: `GEOBLOCK_NFT`, `GEOBLOCK_SSHD`, `GEOBLOCK_SYSTEMCTL`
+- Defaults: `/usr/sbin/nft`, `/usr/sbin/sshd`, `/usr/bin/systemctl`
+
+Program paths.
+
+## The file is strict
+
+These are errors (`invalid_config`, exit 1) that name the file and the key, and no command
+runs until the file is fixed:
+
+- an unknown table or key,
+- a value of the wrong type,
+- a country code that is not two upper-case letters,
+- an empty or repeating `protected_countries`,
+- a sanity table of a country that is not protected,
+- a relative path.
+
+The file must be a regular file owned by root (or the user running the command) and not
+writable by group or others.
+
+## Which file is read
+
+- By default: `/etc/nft-geoblock/config.toml`.
+- `GEOBLOCK_CONFIG` names another file, which must then exist.
+- With a state directory that is not the default one (`GEOBLOCK_VAR_DIR` set to something
+  else) the file is `<state dir>/config.toml`, so a second instance or a test never reads the
+  host's `/etc`.
+
+## When a change takes effect
+
+- `logging.accept_log_rate`, `logging.drop_log_rate`, `logging.nflog_group`: a changed value
+  reaches the kernel with the next `reconcile`, which replaces the table.
+- `logging.nflog_group`, `logging.max_file_bytes`, `logging.keep_files`: the log daemon reads
+  its settings when it starts. After changing one, run
+  `systemctl restart nft-geoblock-logd.service`.
+- `protected_countries`: changing it changes the policy. The next `reconcile` (the timer runs
+  it every minute) replaces the whole table. A country that is no longer protected follows
+  its own rule again, and is blocked when it has none; run `nft-geoblock list` after the
+  change.
+
+The error codes of the sanity limits keep the names they got when `KR` was the only protected
+country (`dataset_kr_sanity`, `dataset_kr_ceiling`); their messages name the country.

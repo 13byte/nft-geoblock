@@ -1,0 +1,177 @@
+# Installing, upgrading and removing
+
+The short form is in the [README](../README.md#install). This page is the reference:
+
+- [From a release](#from-a-release)
+- [From source](#from-source)
+- [What `admin install` does](#what-admin-install-does)
+- [Upgrading](#upgrading)
+- [Going back](#going-back)
+- [Upgrading from 3.0](#upgrading-from-30)
+- [Removing](#removing)
+
+## From a release
+
+A release carries a static binary for x86_64 and for aarch64 Linux, `install.sh` and
+`SHA256SUMS`. No Rust toolchain is needed. As root:
+
+```
+curl -fsSL https://github.com/13byte/nft-geoblock/releases/latest/download/install.sh | sh
+```
+
+`install.sh`:
+
+1. chooses the archive of the machine,
+2. downloads it and `SHA256SUMS`,
+3. refuses an archive whose SHA-256 is not the listed one,
+4. unpacks it into a temporary directory,
+5. runs its `nft-geoblock admin install`.
+
+Its arguments go to that command (`... | sh -s -- --dry-run`).
+
+A variable set for the shell that runs it changes what it uses:
+
+- `NFT_GEOBLOCK_VERSION=vX.Y.Z`: another release than the latest.
+- `TMPDIR=/var/tmp`: another temporary directory than `/tmp`. The binary is run from there,
+  so it must not be mounted `noexec`.
+
+```
+curl -fsSL https://github.com/13byte/nft-geoblock/releases/latest/download/install.sh \
+    | NFT_GEOBLOCK_VERSION=vX.Y.Z TMPDIR=/var/tmp sh
+```
+
+The same by hand:
+
+```
+base=https://github.com/13byte/nft-geoblock/releases/latest/download
+curl -fsSLO "$base/nft-geoblock-x86_64-unknown-linux-musl.tar.gz"     # or aarch64-unknown-linux-musl
+curl -fsSLO "$base/SHA256SUMS"
+sha256sum -c --ignore-missing SHA256SUMS
+tar -xzf nft-geoblock-x86_64-unknown-linux-musl.tar.gz
+./nft-geoblock-*/nft-geoblock admin install
+```
+
+## From source
+
+```
+cargo +1.100.1 build --release --locked -p nft-geoblock
+target/release/nft-geoblock admin install
+```
+
+## What `admin install` does
+
+`nft-geoblock admin install` installs the binary it is run from. The units and the
+configuration template are inside the binary, so that one file is all it needs.
+
+As root, it puts these in place:
+
+- `/usr/local/nft-geoblock/releases/<sha256>/bin/nft-geoblock`
+  The binary, in a directory named by its SHA-256.
+- `/usr/local/nft-geoblock/current`
+  Link to that release. The units start `/usr/local/nft-geoblock/current/bin/nft-geoblock`.
+- `/usr/local/bin/nft-geoblock`
+  Link to the binary of the current release.
+- `/etc/systemd/system/nft-geoblock*.service`, `nft-geoblock*.timer`
+  The six units of `config/systemd/`.
+- `/etc/nft-geoblock/config.toml`
+  The template `config/config.toml`, root:root 0644, **only when no file is there**: every
+  key is commented out and shows its default (see [Configuration](configuration.md)). An
+  existing file is never touched.
+
+Then it runs `systemctl daemon-reload`.
+
+It enables and starts no unit and does not touch the kernel, the database or the dataset:
+nothing is filtered until the [first run](../README.md#first-run).
+
+How it writes:
+
+- Every file and link is put in place by a rename of a complete copy, so nothing ever reads
+  half of one.
+- Running the command again changes nothing: each path is reported `unchanged`.
+- A path that holds something it cannot replace (a unit masked with `systemctl mask`, a
+  directory) fails the command before anything is written.
+
+Options:
+
+- `--dry-run` reports what would be done and needs no root.
+- `--json` prints the report as data: per path `create`, `replace`, `unchanged` or `keep`.
+- `--root DIR` installs below `DIR`, for an image or a package. It needs no root, writes
+  nothing outside `DIR` and does not ask systemd to reload.
+
+## Upgrading
+
+Upgrading is the same command from the new binary, or `install.sh` again.
+
+- The previous release stays in `releases/`, and the report names it (`replaced_release`).
+- The timers and the boot unit start the new binary by themselves.
+- The log daemon runs the old binary until `systemctl restart nft-geoblock-logd.service`.
+  The report lists it under `restart_needed`, on every run until it runs the installed
+  binary.
+
+### Over an installation made by hand
+
+On a host where the binary was copied to `/usr/local/nft-geoblock/current/bin/` by hand, as
+the README of 4.0.0 described, `current` is a directory and the command refuses it. Make
+that installation a release once, then install:
+
+```
+cd /usr/local/nft-geoblock && mkdir -p releases && mv current releases/by-hand \
+    && ln -s releases/by-hand current
+```
+
+## Going back
+
+Run the `admin install` of the release to return to:
+
+```
+/usr/local/nft-geoblock/releases/<sha256>/bin/nft-geoblock admin install
+```
+
+4.0.0 and older have no such command. Point the link at such a release instead:
+
+```
+ln -sfn releases/<sha256> /usr/local/nft-geoblock/current
+```
+
+## Upgrading from 3.0
+
+Version 3.0 wrote the packet logs through the kernel log, a syslog-ng snippet and a logrotate
+file. They are no longer used. After installing the new binary and units (`admin install`,
+as above):
+
+```
+systemctl daemon-reload
+nft-geoblock reconcile                      # replaces the table; it logs through nflog from now on
+systemctl enable --now nft-geoblock-logd.service
+nft-geoblock admin remove-legacy-logging    # removes /etc/syslog-ng/conf.d/10-nft-geoblock.conf and
+                                            # /etc/logrotate.d/nft-geoblock, reloads syslog-ng
+nft-geoblock doctor
+```
+
+`admin remove-legacy-logging`:
+
+- removes those two files only, and only when they are the ones this tool shipped (their
+  first line says so). A file somebody replaced is left in place and reported.
+- reloads a running syslog-ng only when it removed the snippet.
+- changes nothing else of syslog-ng's or logrotate's configuration.
+
+Until it has run, `doctor` reports `legacy_log_config`.
+
+Existing `access.jsonl` and `drop.jsonl` files stay as they are; the log daemon appends to
+them and rotates them from now on. syslog-ng and logrotate themselves are not removed: other
+software of the host may use them.
+
+## Removing
+
+There is no uninstall command: removing the table opens the host to every country again, and
+that is not something to do in passing. By hand, as root:
+
+```
+systemctl disable --now nft-geoblock-reconcile.timer nft-geoblock-update.timer \
+    nft-geoblock-logd.service nft-geoblock.service
+nft delete table inet geoblock     # the filter ends here: every source is accepted again
+rm /etc/systemd/system/nft-geoblock*.service /etc/systemd/system/nft-geoblock*.timer
+systemctl daemon-reload
+rm -r /usr/local/bin/nft-geoblock /usr/local/nft-geoblock
+rm -r /etc/nft-geoblock /var/lib/nft-geoblock /var/log/nft-geoblock   # configuration, state, logs
+```
