@@ -326,6 +326,19 @@ Usage: `nft-geoblock admin migrate-db [--database PATH] [--drop-legacy]`
 
 Writes state: yes. Needs root: yes. Exit codes: 0, 1, 2, 4, 6.
 
+### `nft-geoblock admin install`
+
+install this binary under /usr/local/nft-geoblock/releases/<sha256> and select it (the current link, /usr/local/bin/nft-geoblock), write the systemd units it carries and, when there is none, the configuration template, then systemctl daemon-reload; enables no unit and leaves the kernel alone.
+
+Usage: `nft-geoblock admin install [--dry-run] [--root DIR]`
+
+| Flag | Value | Required | Repeatable | Summary |
+|---|---|---|---|---|
+| `--dry-run` | - | no | no | report what would be done and change nothing (needs no root) |
+| `--root` | `DIR` | no | no | install below DIR instead of / (the tree of an image or a package): needs no root, writes nothing outside DIR and does not ask systemd to reload |
+
+Writes state: no. Needs root: yes. Exit codes: 0, 1, 2, 6.
+
 ### `nft-geoblock admin probe-tcp`
 
 connect to ADDR:PORT and read the banner (exit 0 either way).
@@ -377,6 +390,7 @@ Writes state: no. Needs root: yes. Exit codes: 0, 1, 2, 6.
 | `foreign_object_refused` | `failed` | 1 |
 | `foreign_table_in_script` | `failed` | 1 |
 | `host_netns_refused` | `precondition` | 6 |
+| `install_failed` | `failed` | 1 |
 | `install_transaction_pending` | `precondition` | 6 |
 | `integrity_check_failed` | `failed` | 1 |
 | `invalid_action` | `usage` | 2 |

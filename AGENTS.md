@@ -46,7 +46,9 @@ the compatibility tests it is called the oracle.
   `nft-geoblock-update.service` + `.timer` (monthly: the 2nd at 03:00, up to 1 h random delay,
   persistent), `nft-geoblock-logd.service` (the log daemon, always running, restarted when
   it ends). Each service runs sandboxed (read-only system, system-call filter, no new
-  namespaces; boot and reconcile with `IPAddressDeny=any`). The three commands have
+  namespaces; boot and reconcile with `IPAddressDeny=any`; no unit may bind a TCP or UDP
+  port, except that the update unit may bind UDP sockets, which the resolver of a static
+  binary does before it asks for a name). The three commands have
   `MemoryMax=2G` and a `TimeoutStartSec` above the worst case of their own timeouts (boot
   780 s, reconcile 1200 s, update 1800 s). The log daemon has `MemoryMax=512M`, the single
   capability `CAP_NET_ADMIN` (to bind the nflog group), `IPAddressDeny=any`, and no write
@@ -56,9 +58,14 @@ the compatibility tests it is called the oracle.
   `datasets/<sha256>/country-index.bin`, the lookup index the log daemon reads, written at
   publication (and by an apply when missing); the daemon rebuilds it in memory from the
   ranges when the file is absent or damaged.
+- The installation, written only by `admin install` (see "Installation and releases"):
+  `/usr/local/nft-geoblock/releases/<sha256>/bin/nft-geoblock`, the link
+  `/usr/local/nft-geoblock/current`, the link `/usr/local/bin/nft-geoblock`, the six unit
+  files in `/etc/systemd/system`, and `/etc/nft-geoblock/config.toml` when there is none.
 
-It reads, and never writes, the configuration file `/etc/nft-geoblock/config.toml` (see
-"Configuration") and, for the SSH pre-check, `/proc` (`<pid>/environ`, `net/tcp`, `net/tcp6`).
+It reads the configuration file `/etc/nft-geoblock/config.toml` (see "Configuration") and
+never changes one that exists (`admin install` creates it from the template when it is
+absent). For the SSH pre-check it reads `/proc` (`<pid>/environ`, `net/tcp`, `net/tcp6`).
 
 It writes nothing outside these, with one exception that exists for upgrades: `admin
 remove-legacy-logging` removes the two files the 3.0 log pipeline installed
@@ -86,6 +93,7 @@ libvirt, anything else), the FORWARD path, sshd, the log analysis tool that read
 | Same verdict as the Python implementation | `geoblock_core::verdict::decide` (literal model of its rule list), property tests against the kernel-order evaluation of the compiled `TablePlan` (`crates/geoblock-core/tests/common`), the committed verdict vectors |
 | State readable by the Python implementation | vector tests in `geoblock-state` and `geoblock-dataset` (formats recorded from it) |
 | Foreign tables never change | namespace suites compare the foreign view byte for byte around every step |
+| An installation never enables or starts a unit, never touches the kernel or the state, keeps an existing configuration file, and replaces each path whole or not at all | `geoblock_ops::install` (every path examined before the first write, then renamed into place; the only programs it runs are two requests of systemd, the query for the log daemon's process and `daemon-reload`), `crates/geoblock-ops/tests/install.rs`, `tests/release/run.sh`, `tests/install/run.sh` (a real systemd: units disabled, no table) |
 | No `unsafe`, no panics in production paths | workspace lints (`unsafe_code = forbid`, clippy `unwrap_used`, `expect_used`, `panic`) |
 
 A change that weakens a row of this table needs a new enforcement of the same strength.
@@ -94,7 +102,7 @@ A change that weakens a row of this table needs a new enforcement of the same st
 
 ```
 scripts/check.sh           # fmt, clippy -D warnings, all tests, contract headers, host-data scan,
-                           # docs
+                           # docs, the release archive installed by install.sh (tests/release)
 scripts/check.sh --netns   # plus the namespace suites; needs root
 ```
 
@@ -162,6 +170,9 @@ Reading live state is fine: `nft-geoblock status --json`, `nft-geoblock doctor -
   `nft-geoblock-logd.service` runs; `doctor` reports the unit when it is not active, lost
   records (`log_records_lost`), unlimited log rates (`log_rate_unlimited`, information) and
   what is left of the 3.0 pipeline (`legacy_log_config`).
+- Install or upgrade the binary and the units: `nft-geoblock admin install [--dry-run]
+  [--root DIR]` from the new binary (see "Installation and releases"); `--dry-run --json` is
+  the plan. On a live host it needs the owner's go, like every other change there.
 - Repair: `nft-geoblock reconcile` (add `--deep` to compare every map element, `--force-full` to
   rebuild the table). A deep mismatch is repaired by one full apply (`deep.repaired`), which is
   dumped again in the same run; when it still differs, drift is recorded and reconcile fails
@@ -178,6 +189,44 @@ A command that needs root refuses a non-root caller with exit 6 before it opens 
 `install_transaction_pending`; the Python implementation lets some phases through), with one
 exception: at boot, with the marker present and no owned table, `admin boot-restore` installs
 the rescue table (when the sshd ports are known) and reports `degraded`.
+
+## Installation and releases
+
+`geoblock_ops::install`, `nft-geoblock admin install`. The binary installs itself: the units
+of `config/systemd/` and the template `config/config.toml` are compiled into it.
+
+- Layout: `/usr/local/nft-geoblock/releases/<sha256>/bin/nft-geoblock` (the SHA-256 of the
+  binary names its release), `current` -> `releases/<sha256>`, `/usr/local/bin/nft-geoblock`
+  -> `/usr/local/nft-geoblock/current/bin/nft-geoblock` (the path every unit starts), the
+  units 0644 in `/etc/systemd/system`, the configuration template 0644 only when
+  `/etc/nft-geoblock/config.toml` does not exist.
+- Every path is examined first. Anything but a regular file where a file belongs (a masked
+  unit, a directory), or a directory where a link belongs, fails the command with
+  `install_failed` and nothing written; for a `current` directory (a binary copied there by
+  hand, as the 4.0.0 README described) the message gives the steps that make it a release.
+  Another link or a file where a link belongs is replaced. Then each file or link is
+  written next to its place and renamed over it. A second run
+  reports every path `unchanged` (the configuration `keep`). Older releases are never
+  removed; `replaced_release` names the one `current` pointed to.
+- Into the running system (no `--root`): root; recorded in `ops.jsonl` (`admin install`,
+  step `install`: `release`, `changed`, `daemon_reload`); `systemctl daemon-reload` at the
+  end, on every run; `restart_needed` lists `nft-geoblock-logd.service` when it is running
+  and its process is not the installed binary (`systemctl show -p MainPID`, then
+  `<proc>/<pid>/exe`: so every run says it until the restart) or its unit was replaced by
+  this run (the command restarts nothing). It takes no writer
+  lock and never opens the database: it is not a writer of state.
+- `--root DIR`: only the files, below `DIR`; no root, no operation log, no `systemctl`.
+  `--dry-run`: the same report, nothing written (without `--root` it still asks systemd
+  for the log daemon's process).
+- It never enables or starts a unit and never touches the kernel: filtering still begins
+  with the first policy command, behind the SSH pre-check.
+- Releases: a tag `vX.Y.Z` equal to the workspace version runs
+  `.github/workflows/release.yml`: static binaries for `x86_64-unknown-linux-musl` and
+  `aarch64-unknown-linux-musl` built with the pinned toolchain, packaged by
+  `scripts/package-release.sh` (`nft-geoblock-<target>.tar.gz`: the binary, `config/`, the
+  documents), published with `install.sh` and `SHA256SUMS`. `install.sh` downloads the
+  archive of the machine, refuses it unless its SHA-256 is the listed one, and runs its
+  `admin install`. Tags and releases are published only on the owner's word.
 
 ## Configuration
 
@@ -363,6 +412,8 @@ does.
 | nflog listener (nfnetlink_log over a netlink socket, wire format, interface names) | `crates/geoblock-kernel/src/nflog/` |
 | Log daemon (records, files and rotation, loss accounting) | `crates/geoblock-ops/src/logd/` |
 | Removal of the 3.0 log pipeline's files | `crates/geoblock-ops/src/legacy.rs` |
+| Installation of the binary, the units and the configuration template | `crates/geoblock-ops/src/install.rs` |
+| Release archive, installer script, release workflow | `scripts/package-release.sh`, `install.sh`, `.github/workflows/release.yml`; tested by `tests/release/run.sh` |
 | Tier decision (pure), apply, reconcile, boot, update, doctor | `crates/geoblock-ops/src/` |
 | Arguments, envelope, exit codes, commands, log reading and following, schema | `crates/nft-geoblock/src/` |
 | Namespace suites | `tests/netns/` |
@@ -393,21 +444,30 @@ all four <- `geoblock-ops` <- `nft-geoblock`. `geoblock-core` does no I/O; `geob
 - A change to a packet record: the schema of "Log records" is a contract with the log analysis
   tool that reads the files. Add keys, never rename or retype one; the vectors in
   `crates/geoblock-core/tests/vectors/logrecords/` are the 3.0 records and stay as they are.
+- A unit file (`config/systemd/`) and `config/config.toml` reach a host through the binary,
+  which carries them (`geoblock_ops::install`); a new unit file is added to its `UNITS` and
+  to `geoblock_ops::UNITS` (doctor), which a test compares.
+- A change to the release archive, `install.sh` or the release workflow: run
+  `tests/release/run.sh` (no root, no network; part of `scripts/check.sh`). The workflow
+  itself runs on a pull request that touches it, without publishing.
 - A change to a unit file (`config/systemd/`): run `tests/systemd/run.sh` as root, with
   `--dataset <full-size bundle>` when memory is concerned and `--online-update` when the update
   unit's sandbox is. It runs each unit's command under the unit's own directives in a
   throw-away network namespace with a private state directory, so it is safe on a host that
   runs the tool; it is not part of `scripts/check.sh` (root and systemd). A longer timeout in
   the code needs a longer `TimeoutStartSec` (`cargo test -p geoblock-ops unit_limits`).
-- A change to the README's install, upgrade or first-run steps, to a unit's `[Unit]` or
-  `[Install]` section, to the log daemon or the configuration template: run
-  `tests/install/run.sh` as root.
+- A change to the README's install, upgrade, first-run or removal steps, to `admin install`,
+  to a unit's `[Unit]` or `[Install]` section, to the log daemon or the configuration
+  template: run `tests/install/run.sh` as root.
   It follows the README on a fresh Debian container booted with systemd (its own network
-  namespace, not privileged, `/proc/sys` read-only), downloads the real dataset, enables the
-  units, removes a 3.0 log pipeline next to a running syslog-ng, sends real packets from a
-  second namespace and reads their records, rotates, and restarts the container to see the
-  boot unit apply the table. It is not part of `scripts/check.sh` (root, Docker and a
-  network).
+  namespace, not privileged, `/proc/sys` read-only), installs with `admin install`,
+  downloads the real dataset, enables the units, upgrades to another binary and goes back,
+  removes a 3.0 log pipeline next to a running syslog-ng, sends real packets from a
+  second namespace and reads their records, rotates, restarts the container to see the
+  boot unit apply the table, and removes the installation. It is not part of
+  `scripts/check.sh` (root, Docker and a network); the release workflow runs it with each
+  static binary, which is the build a host gets: run it locally with `--binary` and a
+  static binary after a change to a unit's sandbox.
 - A change to JSON output: additive fields only within `geoblock.v1`; re-bless
   `crates/nft-geoblock/tests/golden/`.
 - The compatibility vectors (`crates/*/tests/vectors`) are never regenerated: see "Namespace

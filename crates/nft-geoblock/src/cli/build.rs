@@ -5,7 +5,9 @@
 //! Invariants: country codes go
 //! through `CountryCode::parse`, durations through `parse_duration` (whether a country may be
 //! blocked depends on the configuration, which `geoblock-ops` checks before it opens anything);
-//! `--reason` without `--duration` is `missing_argument` (only temporary rules store it).
+//! `--reason` without `--duration` is `missing_argument` (only temporary rules store it);
+//! `admin install` without `--root` installs into `/`, the running system, whose systemd
+//! reloads, and with `--root` (an absolute path) into a tree no systemd runs from.
 //! Must not: read the environment, touch files, or call `geoblock-ops` functions.
 
 use std::net::{IpAddr, SocketAddr};
@@ -14,7 +16,7 @@ use std::path::PathBuf;
 use geoblock_core::action::{Action, RuleKind, Verdict};
 use geoblock_core::country::CountryCode;
 use geoblock_core::duration::{DurationSpec, parse_duration};
-use geoblock_ops::PolicyRequest;
+use geoblock_ops::{InstallOptions, PolicyRequest};
 
 use crate::cli::args::Collected;
 use crate::cli::command::{Command, DEFAULT_PROBE_TIMEOUT_MS};
@@ -277,4 +279,15 @@ pub(crate) fn admin_foreign_view(collected: &Collected) -> Result<Command, CliEr
     Ok(Command::AdminForeignView {
         elements: collected.switch("--elements"),
     })
+}
+
+pub(crate) fn admin_install(collected: &Collected) -> Result<Command, CliError> {
+    let root = parsed(collected, "--root", "an absolute directory path", |text| {
+        Some(PathBuf::from(text)).filter(|path| path.is_absolute())
+    })?;
+    Ok(Command::AdminInstall(InstallOptions {
+        reload: root.is_none(),
+        root: root.unwrap_or_else(|| PathBuf::from("/")),
+        dry_run: collected.switch("--dry-run"),
+    }))
 }

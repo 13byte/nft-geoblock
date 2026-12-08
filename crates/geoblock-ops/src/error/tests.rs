@@ -81,6 +81,7 @@ fn classes_follow_the_contract() {
             ErrorClass::SavedNotApplied,
         ),
         (OpsError::RescueFailed(String::new()), ErrorClass::Failed),
+        (OpsError::InstallFailed(String::new()), ErrorClass::Failed),
         (
             OpsError::DeepRepairUnverified(vec![geoblock_core::compile::plan::MapName::Src4]),
             ErrorClass::Unhealthy,

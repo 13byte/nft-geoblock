@@ -1,6 +1,7 @@
 //! Contract: crate root of `geoblock-ops`, the orchestration layer (PLAN.md sections 2.4, 2.5, 4):
 //! desired state, apply (full, policy, rescue), reconcile tiers, mutate-and-apply, the SSH
-//! pre-check, status, doctor, the effective configuration, boot restore and update. Every operation returns data
+//! pre-check, status, doctor, the effective configuration, boot restore, update and the
+//! installation of the binary and its units. Every operation returns data
 //! (`Serialize` reports) or `OpsError`.
 //! Inputs: `Ctx` (settings + program paths), an `OpLog` for writers, `now`.
 //! Invariants: writers take the writer lock themselves; the kernel is written only through
@@ -19,6 +20,7 @@ mod desired;
 mod doctor;
 mod error;
 mod explain;
+mod install;
 mod legacy;
 mod list;
 mod logd;
@@ -47,6 +49,10 @@ pub use doctor::{
 };
 pub use error::{Code, ErrorClass, OpsError};
 pub use explain::{Explanation, MatchedRule, explain};
+pub use install::{
+    INSTALLED_BINARY, InstallAction, InstallFile, InstallKind, InstallOptions, InstallReport,
+    install,
+};
 pub use legacy::{LegacyFile, LegacyLoggingReport, LegacyOutcome, remove_legacy_logging};
 pub use list::{CountryRow, list};
 pub use logd::{LOGD_COMMAND, LogdReport, Tally, logd};

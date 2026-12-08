@@ -73,6 +73,9 @@ pub enum OpsError {
     SshLockout {
         sessions: Vec<LockedOutSession>,
     },
+    /// `admin install` could not put the installation in place; the text says which path,
+    /// why, and what state it left.
+    InstallFailed(String),
 }
 
 impl From<CoreError> for OpsError {
@@ -119,11 +122,12 @@ pub enum Code {
     RescueFailed,
     DeepRepairUnverified,
     SshLockout,
+    InstallFailed,
 }
 
 impl Code {
     /// This crate's own codes.
-    const OWN: [Code; 8] = [
+    const OWN: [Code; 9] = [
         Self::NotRoot,
         Self::EmptyCatalog,
         Self::UnknownExceptCountry,
@@ -132,6 +136,7 @@ impl Code {
         Self::RescueFailed,
         Self::DeepRepairUnverified,
         Self::SshLockout,
+        Self::InstallFailed,
     ];
 
     /// Every code an `OpsError` can carry. `DatasetError::Core`/`State` are unwrapped by
@@ -168,6 +173,7 @@ impl Code {
             Self::RescueFailed => "rescue_failed",
             Self::DeepRepairUnverified => "deep_repair_unverified",
             Self::SshLockout => "ssh_lockout",
+            Self::InstallFailed => "install_failed",
         }
     }
 
@@ -254,7 +260,8 @@ impl Code {
                 | KernelCode::Io
                 | KernelCode::InvalidProgramPath,
             )
-            | Self::RescueFailed => ErrorClass::Failed,
+            | Self::RescueFailed
+            | Self::InstallFailed => ErrorClass::Failed,
         }
     }
 }
@@ -282,6 +289,7 @@ impl OpsError {
             Self::RescueFailed(_) => Code::RescueFailed,
             Self::DeepRepairUnverified(_) => Code::DeepRepairUnverified,
             Self::SshLockout { .. } => Code::SshLockout,
+            Self::InstallFailed(_) => Code::InstallFailed,
         }
     }
 
@@ -358,6 +366,7 @@ impl fmt::Display for OpsError {
             Self::RescueFailed(text) => {
                 write!(f, "boot rescue table could not be installed: {text}")
             }
+            Self::InstallFailed(text) => write!(f, "installation failed: {text}"),
             Self::DeepRepairUnverified(maps) => write!(
                 f,
                 "the table applied to repair a deep mismatch still differs in map elements: {}; \
