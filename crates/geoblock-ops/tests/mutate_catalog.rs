@@ -8,89 +8,32 @@
 //! Outputs: assertions on the stored policies.
 //! Must not: write outside the temporary directory or run a kernel-changing program.
 
-#![expect(
-    clippy::unwrap_used,
-    reason = "the setup helper fails the test on any error"
-)]
+mod common;
 
-use std::collections::BTreeMap;
-use std::path::PathBuf;
-use std::time::Duration;
+use std::path::Path;
 
+use common::{TempDir, now, publish_dataset, state_ctx};
 use geoblock_core::action::Action;
-use geoblock_core::canon::Sha256Hex;
 use geoblock_core::country::CountryCode;
-use geoblock_core::time::UtcSecond;
-use geoblock_dataset::{RawCountry, SourceInfo, encode_dataset, publish};
-use geoblock_ops::{Ctx, PolicyRequest, apply_request};
-use geoblock_state::{OpLog, Store, WriterLock};
-
-fn publish_dataset(ctx: &Ctx, countries: &[(&str, &str, &str)], tag: &str, now: UtcSecond) {
-    let raw: BTreeMap<String, RawCountry> = countries
-        .iter()
-        .map(|(code, v4, v6)| {
-            (
-                (*code).to_owned(),
-                RawCountry {
-                    v4: vec![(*v4).to_owned()],
-                    v6: vec![(*v6).to_owned()],
-                },
-            )
-        })
-        .collect();
-    let encoded = encode_dataset(raw).unwrap();
-    let mut store = Store::open(&ctx.settings).unwrap();
-    let lock = WriterLock::acquire(&ctx.settings, Some(Duration::from_secs(5))).unwrap();
-    let source = SourceInfo {
-        source_url: format!("fixture-{tag}"),
-        validators: geoblock_dataset::Validators {
-            etag: Some(format!("\"{tag}\"")),
-            ..Default::default()
-        },
-        raw_sha256: Sha256Hex::parse(&"a".repeat(64)).unwrap(),
-        compressed_sha256: None,
-        last_check: String::new(),
-    };
-    publish(&ctx.settings, &mut store, &lock, &encoded, &source, now).unwrap();
-}
+use geoblock_ops::{PolicyRequest, apply_request};
+use geoblock_state::{OpLog, Store};
 
 #[test]
 fn a_request_is_validated_against_the_repaired_catalog() {
-    let dir = PathBuf::from(format!(
-        "{}/geoblock-ops-mutate-catalog-{}",
-        std::env::temp_dir().display(),
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let var = dir.join("var");
-    let env = BTreeMap::from([
-        ("GEOBLOCK_VAR_DIR".to_owned(), var.display().to_string()),
-        (
-            "GEOBLOCK_LOG_DIR".to_owned(),
-            var.join("logs").display().to_string(),
-        ),
-        ("GEOBLOCK_KR_MIN_IPV4_THRESHOLD".to_owned(), "1".to_owned()),
-        (
-            "GEOBLOCK_PROC_DIR".to_owned(),
-            var.join("proc").display().to_string(),
-        ),
-        ("GEOBLOCK_NFT".to_owned(), "/bin/false".to_owned()),
-        ("GEOBLOCK_SSHD".to_owned(), "/bin/false".to_owned()),
-    ]);
-    let ctx = Ctx::from_map(&env).unwrap();
-    Store::create_or_migrate(&ctx.settings.db_path, false).unwrap();
-    let now = UtcSecond::from_unix(1_800_000_000).unwrap();
+    let dir = TempDir::new("mutate-catalog");
+    let var = dir.0.join("var");
+    let ctx = state_ctx(&var, &var.join("proc"), Path::new("/bin/false"), &[]);
+    let now = now();
     let kr = ("KR", "198.18.0.0/24", "2001:db8:1::/48");
     let jp = ("JP", "198.51.100.0/24", "2001:db8:2::/48");
     let us = ("US", "203.0.113.0/24", "2001:db8:3::/48");
 
-    publish_dataset(&ctx, &[kr, jp], "a", now);
+    publish_dataset(&ctx, &[kr, jp], "fixture-a", "a", now);
     let old_catalog = Store::open(&ctx.settings)
         .unwrap()
         .list_countries()
         .unwrap();
-    publish_dataset(&ctx, &[kr, jp, us], "b", now);
+    publish_dataset(&ctx, &[kr, jp, us], "fixture-b", "b", now);
     // The pointer names the new bundle, the store still holds the old catalog.
     Store::open(&ctx.settings)
         .unwrap()
@@ -119,5 +62,4 @@ fn a_request_is_validated_against_the_repaired_catalog() {
         "a country new in the active dataset must be covered: {policies:?}"
     );
     drop(oplog);
-    let _ = std::fs::remove_dir_all(&dir);
 }
