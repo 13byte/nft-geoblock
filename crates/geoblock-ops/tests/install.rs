@@ -14,10 +14,13 @@
     reason = "the setup helper fails the test on any error"
 )]
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+use common::{TempDir, write_program};
 use geoblock_core::canon::sha256_hex;
 use geoblock_ops::{
     Ctx, INSTALLED_BINARY, InstallAction, InstallKind, InstallOptions, InstallReport, OpsError,
@@ -25,16 +28,8 @@ use geoblock_ops::{
 };
 use geoblock_state::OpLog;
 
-struct Dir(PathBuf);
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 struct Host {
-    dir: Dir,
+    dir: TempDir,
     ctx: Ctx,
     root: PathBuf,
     calls: PathBuf,
@@ -48,27 +43,20 @@ const DAEMON_PID: u32 = 4242;
 const LOG_DAEMON: &str = "nft-geoblock-logd.service";
 
 fn host(label: &str) -> Host {
-    let dir = Dir(std::env::temp_dir().join(format!(
-        "geoblock-ops-install-{label}-{}",
-        std::process::id()
-    )));
-    let _ = std::fs::remove_dir_all(&dir.0);
-    std::fs::create_dir_all(&dir.0).unwrap();
+    let dir = TempDir::new(&format!("install-{label}"));
     let calls = dir.0.join("systemctl-calls");
     let broken = dir.0.join("reload-fails");
     let pid = dir.0.join("daemon-pid");
     let systemctl = dir.0.join("systemctl");
-    std::fs::write(
+    write_program(
         &systemctl,
-        format!(
+        &format!(
             "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {calls}\ncase \"$1\" in\n  show) cat {pid} 2>/dev/null || echo 0 ;;\n  daemon-reload) [ -e {broken} ] && {{ echo 'Failed to reload daemon' >&2; exit 1; }} ;;\nesac\nexit 0\n",
             calls = calls.display(),
             pid = pid.display(),
             broken = broken.display(),
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&systemctl, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let env = BTreeMap::from([
         (
             "GEOBLOCK_VAR_DIR".to_owned(),

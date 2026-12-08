@@ -16,23 +16,23 @@
     reason = "the setup helpers and the assertions fail the test on any error"
 )]
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::net::IpAddr;
-use std::path::PathBuf;
-use std::time::Duration;
+use std::path::Path;
 
+use common::{TempDir, now, publish_dataset, state_ctx};
 use geoblock_core::action::{Action, Verdict};
 use geoblock_core::canon::Sha256Hex;
 use geoblock_core::country::CountryCode;
-use geoblock_core::time::UtcSecond;
-use geoblock_dataset::{RawCountry, SourceInfo, encode_dataset, publish};
 use geoblock_kernel::sessions::SshSession;
 use geoblock_kernel::sessions::fixture::write_live;
 use geoblock_ops::{
     Ctx, OpsError, PolicyRequest, ReconcileOptions, apply_request, doctor, reconcile, update,
 };
 use geoblock_state::runtime::{ACTIVE_POLICY_HASH, NFT_PROOF, NftProof};
-use geoblock_state::{OpLog, Store, WriterLock};
+use geoblock_state::{OpLog, Store};
 
 /// The host's own address in every fixture session.
 const HOST: &str = "198.18.0.1";
@@ -43,18 +43,8 @@ const JP_SOURCE: &str = "2001:db8:4::9";
 const NOWHERE: &str = "198.18.200.1";
 
 struct State {
-    dir: PathBuf,
+    _dir: TempDir,
     ctx: Ctx,
-}
-
-impl Drop for State {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
-}
-
-fn now() -> UtcSecond {
-    UtcSecond::from_unix(1_800_000_000).unwrap()
 }
 
 fn cc(text: &str) -> CountryCode {
@@ -64,62 +54,26 @@ fn cc(text: &str) -> CountryCode {
 impl State {
     /// A database and a published dataset of KR, US, JP and DE; `extra` variables on top.
     fn new(label: &str, extra: &[(&str, &str)]) -> State {
-        let dir = std::env::temp_dir().join(format!(
-            "geoblock-ops-ssh-guard-{label}-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        let var = dir.join("var");
-        std::fs::create_dir_all(&var).unwrap();
-        let mut env = BTreeMap::from([
-            ("GEOBLOCK_VAR_DIR".to_owned(), var.display().to_string()),
-            (
-                "GEOBLOCK_LOG_DIR".to_owned(),
-                var.join("logs").display().to_string(),
-            ),
-            (
-                "GEOBLOCK_PROC_DIR".to_owned(),
-                dir.join("proc").display().to_string(),
-            ),
-            ("GEOBLOCK_KR_MIN_IPV4_THRESHOLD".to_owned(), "1".to_owned()),
-            ("GEOBLOCK_NFT".to_owned(), "/bin/false".to_owned()),
-            ("GEOBLOCK_SSHD".to_owned(), "/bin/false".to_owned()),
-        ]);
-        for (name, value) in extra {
-            env.insert((*name).to_owned(), (*value).to_owned());
-        }
-        let ctx = Ctx::from_map(&env).unwrap();
-        Store::create_or_migrate(&ctx.settings.db_path, false).unwrap();
-        let raw: BTreeMap<String, RawCountry> = [
-            ("KR", "192.0.2.0/24", "2001:db8:1::/48"),
-            ("US", "203.0.113.0/24", "2001:db8:3::/48"),
-            ("JP", "198.51.100.0/24", "2001:db8:4::/48"),
-            ("DE", "198.18.7.0/24", "2001:db8:2::/48"),
-        ]
-        .into_iter()
-        .map(|(code, v4, v6)| {
-            let ranges = RawCountry {
-                v4: vec![v4.to_owned()],
-                v6: vec![v6.to_owned()],
-            };
-            (code.to_owned(), ranges)
-        })
-        .collect();
-        let mut store = Store::open(&ctx.settings).unwrap();
-        let lock = WriterLock::acquire(&ctx.settings, Some(Duration::from_secs(5))).unwrap();
-        let source = SourceInfo {
-            source_url: "fixture".to_owned(),
-            validators: geoblock_dataset::Validators {
-                etag: Some("\"a\"".to_owned()),
-                ..Default::default()
-            },
-            raw_sha256: Sha256Hex::parse(&"a".repeat(64)).unwrap(),
-            compressed_sha256: None,
-            last_check: String::new(),
-        };
-        let encoded = encode_dataset(raw).unwrap();
-        publish(&ctx.settings, &mut store, &lock, &encoded, &source, now()).unwrap();
-        State { dir, ctx }
+        let dir = TempDir::new(&format!("ssh-guard-{label}"));
+        let ctx = state_ctx(
+            &dir.0.join("var"),
+            &dir.0.join("proc"),
+            Path::new("/bin/false"),
+            extra,
+        );
+        publish_dataset(
+            &ctx,
+            &[
+                ("KR", "192.0.2.0/24", "2001:db8:1::/48"),
+                ("US", "203.0.113.0/24", "2001:db8:3::/48"),
+                ("JP", "198.51.100.0/24", "2001:db8:4::/48"),
+                ("DE", "198.18.7.0/24", "2001:db8:2::/48"),
+            ],
+            "fixture",
+            "a",
+            now(),
+        );
+        State { _dir: dir, ctx }
     }
 
     /// Make exactly these sources the live SSH sessions of the host.
