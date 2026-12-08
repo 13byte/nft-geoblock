@@ -110,7 +110,9 @@ Upgrading is the same command from the new binary, or `install.sh` again.
 - From 4.1.0 or older: those releases also accepted Cloudflare's published ranges whatever
   the policy; this one does not. The policy hash no longer covers them, so the next
   reconcile (within a minute, from the timer) rebuilds the table, and from then on those
-  sources follow the policy of their country. A host that is reached through Cloudflare's
+  sources follow the policy of their country. The dataset's country index is rebuilt too
+  (its old file counts them as `STATIC`): once the log daemon is restarted, their records
+  name their country. A host that is reached through Cloudflare's
   proxy needs the countries of the proxy addresses allowed, or the proxy is refused.
 
 ### Over an installation made by hand

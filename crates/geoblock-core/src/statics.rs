@@ -6,7 +6,8 @@
 //! Inputs: none. Outputs: the literal text lists and their parsed ranges.
 //! Invariants: the text equals `settings.PRIVATE_NETWORKS_V4/V6` byte for byte (it feeds the
 //! policy hash); every entry is a strict CIDR network (tested), so parsing cannot drop an entry.
-//! Must not: reorder or re-spell an entry; add a network that is not private.
+//! Must not: reorder or re-spell an entry; add a network that is not private; change a list
+//! without a new `ccindex` magic (index files are keyed by the dataset only).
 
 use crate::net::{Range4, Range6, parse_cidr4, parse_cidr6};
 
