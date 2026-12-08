@@ -13,6 +13,10 @@ scripts/check.sh --netns   # the above plus the namespace suites (root; never th
 Both print one JSON summary line and exit non-zero on failure. No namespace suite is ever
 skipped: each one passes or fails.
 
+CI (`.github/workflows/ci.yml`) runs `scripts/check.sh` on every push to `main` and every pull
+request, with the pinned toolchain; its actions are pinned to commit SHAs and check out without
+persisted credentials.
+
 ## Branches
 
 - `main` is always releasable. No direct pushes, no force-push, no history rewrite.
@@ -53,6 +57,7 @@ skipped: each one passes or fails.
 
 - SemVer tags on `main`, annotated: `vX.Y.Z`; pre-releases `vX.Y.Z-rc.N`.
 - A release tag states which commit was deployed and verified.
+- Tags and releases are published only on the owner's word.
 - Pushing the tag publishes the release (`.github/workflows/release.yml`): static binaries
   for x86_64 and aarch64, `install.sh` and `SHA256SUMS`. The tag must be the version of
   `Cargo.toml` (`[workspace.package]`), so the release commit bumps it first.

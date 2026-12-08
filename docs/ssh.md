@@ -29,7 +29,11 @@ values (client address and port, server address and port) are an established TCP
 - That is what sshd leaves behind for a login: its shell carries the variable whatever runs
   inside it (`sudo`, `su`, a terminal multiplexer).
 - A scanner holding the port open is not a session.
-- Neither is the stale variable of a process that outlived its login.
+- Neither is the stale variable of a process that outlived its login, nor a session of
+  another network namespace.
+- Sessions are read from `/proc` (`<pid>/environ`, `net/tcp`, `net/tcp6`), or from
+  `GEOBLOCK_PROC_DIR` (`paths.proc_dir`). Tests point it at a private directory, so the
+  sessions of the machine running them are never seen.
 
 ### When it is checked
 
@@ -40,8 +44,9 @@ values (client address and port, server address and port) are an established TCP
 - **Never checked:** any other apply by `reconcile`, `update` or `admin boot-restore` (an
   expired temporary rule, a new dataset, drift, a reboot). Who is logged in never keeps the
   kernel from following the stored policy.
-- **The units see no session:** their sandbox cannot read the environment of other
-  processes, so the timers and the boot unit apply without the check. That is why the
+- **At boot** a refusal installs nothing, not even the rescue table.
+- **The units see no session:** their sandbox (capability bounding set,
+  `ProtectProc=invisible`) cannot read the environment of other processes, so the timers and the boot unit apply without the check. That is why the
   [first run](../README.md#first-run) enables them last, after a command run from your
   session has applied the table.
 
@@ -52,7 +57,8 @@ values (client address and port, server address and port) are an established TCP
   changes back.
 - On a host where nothing is applied yet, every source counts as accepted.
 - Never locked out: sessions from a protected country, from the private networks, and
-  through the loopback interface.
+  loopback sessions (a loopback source or the host's own address). The dataset is loaded
+  only when a source needs a country lookup.
 - The established session itself always stays open (established connections are accepted
   first); what the check protects is the next login.
 - The check only refuses. It never chooses or changes the protected countries: an address

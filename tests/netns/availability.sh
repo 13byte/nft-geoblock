@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Contract: availability suite (PLAN section 6, suite 4) for the nft-geoblock binary.
+# Contract: availability suite (PLAN section 6, suite 3) for the nft-geoblock binary.
 #   Purpose: while a prober in the peer namespace opens a TCP connection every 20 ms from
 #     protected-country (KR) sources, v4 and v6 alternating, to a banner listener
 #     (`SSH-2.0-test`) on the fake host's management port (22, the sshd shim's port), and a
