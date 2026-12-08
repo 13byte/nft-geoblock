@@ -115,8 +115,6 @@ pub fn flatten6(sources: &[(MapTarget, &[Range6])]) -> Vec<(Range6, MapTarget)> 
 
 #[cfg(test)]
 mod tests {
-    use std::time::Instant;
-
     use proptest::prelude::*;
 
     use super::{MapTarget, flatten4, flatten6};
@@ -264,55 +262,5 @@ mod tests {
         assert_eq!(map[1].0.last(), u32::MAX);
         let six = flatten6(&[(cc(3), &[Range6::FULL]), (cc(3), &[Range6::FULL])]);
         assert_eq!(six, vec![(Range6::FULL, cc(3))]);
-    }
-
-    /// Synthetic 1.4 M-range input (0.6 M IPv4 + 0.8 M IPv6 over 250 countries, plus the
-    /// static networks first). Run with `--ignored --nocapture` in release mode for timings.
-    #[test]
-    #[ignore = "timing report"]
-    fn bench_flatten_1_4m() {
-        let countries = 250_u32;
-        let mut v4: Vec<Vec<Range4>> = vec![Vec::new(); 250];
-        for k in 0..600_000_u32 {
-            let first = k.wrapping_mul(7_151) << 4;
-            let owner = k.wrapping_mul(2_654_435_761) % countries;
-            if let (Some(list), Some(r)) = (
-                v4.get_mut(usize::try_from(owner).unwrap_or(0)),
-                Range4::new(first, first | 0xf),
-            ) {
-                list.push(r);
-            }
-        }
-        let mut v6: Vec<Vec<Range6>> = vec![Vec::new(); 250];
-        for k in 0..800_000_u128 {
-            let first = (0x2000_u128 << 112) | (k.wrapping_mul(1_000_003) << 80);
-            let owner = usize::try_from(k % 250).unwrap_or(0);
-            if let (Some(list), Some(r)) = (
-                v6.get_mut(owner),
-                Range6::new(first, first | ((1 << 80) - 1)),
-            ) {
-                list.push(r);
-            }
-        }
-        let s4: Vec<(MapTarget, &[Range4])> = v4
-            .iter()
-            .enumerate()
-            .map(|(i, r)| (cc(u8::try_from(i).unwrap_or(0)), r.as_slice()))
-            .collect();
-        let s6: Vec<(MapTarget, &[Range6])> = v6
-            .iter()
-            .enumerate()
-            .map(|(i, r)| (cc(u8::try_from(i).unwrap_or(0)), r.as_slice()))
-            .collect();
-        let started = Instant::now();
-        let m4 = flatten4(&s4);
-        let m6 = flatten6(&s6);
-        let elapsed = started.elapsed();
-        println!(
-            "flatten 1.4 M ranges -> {} + {} intervals in {elapsed:?}",
-            m4.len(),
-            m6.len()
-        );
-        assert!(!m4.is_empty() && !m6.is_empty());
     }
 }
