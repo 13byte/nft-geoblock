@@ -1,0 +1,85 @@
+# SSH: the pre-check and the rescue table
+
+- [The SSH pre-check](#the-ssh-pre-check): a change that would shut out a live SSH session is
+  refused.
+- [SSH ports and the rescue table](#ssh-ports-and-the-rescue-table): what boot installs when
+  it cannot apply the policy.
+
+## The SSH pre-check
+
+A firewall that filters by country can shut out the person configuring it. Before a change is
+stored or applied, the tool looks at the live SSH sessions of the host and judges each
+session's source address as a new connection under the table it is about to enforce.
+
+When that table would drop it, the command fails with `ssh_lockout` (exit 6) and changes
+nothing: no rule is stored, the kernel is not touched. The message names the address, its
+country and the two ways on: allow that country first, or repeat the command with
+`--allow-lockout`.
+
+```
+# nft-geoblock allow JP
+error[ssh_lockout]: refused: new SSH connections from 203.0.113.5 (US) would be dropped, and a live SSH session of this host comes from there; nothing was changed. Allow the source first (nft-geoblock allow US), or repeat with --allow-lockout to apply anyway (the established session stays open, new connections from there are dropped)
+```
+
+### What a session is
+
+A session is an `SSH_CONNECTION` in the environment of a process of the host whose four
+values (client address and port, server address and port) are an established TCP connection.
+
+- That is what sshd leaves behind for a login: its shell carries the variable whatever runs
+  inside it (`sudo`, `su`, a terminal multiplexer).
+- A scanner holding the port open is not a session.
+- Neither is the stale variable of a process that outlived its login.
+
+### When it is checked
+
+- **Checked:** every policy command (`allow`, `block`, `remove`, `allow-all`, `block-all`).
+- **Checked:** the apply of `reconcile`, `update` and `admin boot-restore` when it enforces
+  the protected countries for the first time: nothing was ever applied on the host, or
+  `protected_countries` changed since the table in force was built.
+- **Never checked:** any other apply by `reconcile`, `update` or `admin boot-restore` (an
+  expired temporary rule, a new dataset, drift, a reboot). Who is logged in never keeps the
+  kernel from following the stored policy.
+- **The units see no session:** their sandbox cannot read the environment of other
+  processes, so the timers and the boot unit apply without the check. That is why the
+  [first run](../README.md#first-run) enables them last, after a command run from your
+  session has applied the table.
+
+### What is refused
+
+- Refused only when the change is what shuts the session out: a source that the table in
+  force already drops (you blocked it on purpose with `--allow-lockout`) does not hold later
+  changes back.
+- On a host where nothing is applied yet, every source counts as accepted.
+- Never locked out: sessions from a protected country, from the private and Cloudflare
+  networks, and through the loopback interface.
+- The established session itself always stays open (established connections are accepted
+  first); what the check protects is the next login.
+- The check only refuses. It never chooses or changes the protected countries: an address
+  seen in a session may be a VPN or a jump host.
+
+### In `doctor`
+
+`nft-geoblock doctor` lists the sources of the live sessions with the verdict of the current
+policy (`ssh.sessions`) and reports `ssh_session_blocked` for one that could not log in again.
+
+## SSH ports and the rescue table
+
+The tool never configures a management port. It asks sshd: the effective ports are the `port`
+and `listenaddress` lines of `sshd -T`.
+
+In normal operation SSH needs no special rule: a source is accepted or dropped by its country
+on every port, and the protected countries are always accepted. The ports matter at boot.
+
+When `nft-geoblock.service` cannot apply the stored policy and no table of its own exists, it
+installs a rescue table instead:
+
+- Accepted: established connections, loopback, the private and Cloudflare networks and the
+  sshd ports (from any source).
+- Dropped: everything else, including traffic from a protected country to other ports.
+
+`nft-geoblock doctor` reports this state, and `nft-geoblock reconcile` replaces the rescue
+table with the policy once the cause is fixed.
+
+When the sshd ports cannot be determined, boot installs nothing and fails, leaving the host
+unfiltered rather than unreachable.

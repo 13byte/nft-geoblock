@@ -8,7 +8,8 @@
 #   Steps:
 #     package   scripts/package-release.sh twice: the archive holds exactly the documented
 #               entries with their modes, owned by 0:0, and the second archive is the same
-#               bytes.
+#               bytes. Every relative link of its Markdown documents leads to a file of the
+#               archive, and to a heading of that file when it names one.
 #     install   install.sh (NFT_GEOBLOCK_BASE_URL=file://...) --root ROOT --json: one ok
 #               document; the binary behind ROOT/usr/local/nft-geoblock/current is the
 #               packaged one; the six units and the configuration template are there.
@@ -90,11 +91,11 @@ package() {
         {
             printf 'drwxr-xr-x 0/0 %s/\n' "${top}" "${top}/config" "${top}/config/systemd" "${top}/docs"
             printf -- '-rwxr-xr-x 0/0 %s\n' "${top}/nft-geoblock"
-            printf -- '-rw-r--r-- 0/0 %s\n' "${top}/AGENTS.md" "${top}/LICENSE" "${top}/README.md" \
-                "${top}/config/config.toml" "${top}/docs/cli-schema.md"
-            local unit
-            for unit in config/systemd/*; do
-                printf -- '-rw-r--r-- 0/0 %s\n' "${top}/${unit}"
+            printf -- '-rw-r--r-- 0/0 %s\n' "${top}/AGENTS.md" "${top}/CONTRIBUTING.md" \
+                "${top}/LICENSE" "${top}/PLAN.md" "${top}/README.md" "${top}/config/config.toml"
+            local file
+            for file in docs/*.md config/systemd/*; do
+                printf -- '-rw-r--r-- 0/0 %s\n' "${top}/${file}"
             done
         } | LC_ALL=C sort
     )"
@@ -104,6 +105,40 @@ package() {
         diff <(printf '%s\n' "${expected}") <(printf '%s\n' "${listed}")
         return 1
     }
+    # A reader of the archive has nothing but the archive: no link may lead out of it.
+    mkdir "${work}/unpacked" && tar -xzf "${work}/dist/${archive}" -C "${work}/unpacked" || return 1
+    python3 - "${work}/unpacked/${top}" << 'PY' || return 1
+import pathlib, re, sys
+
+top = pathlib.Path(sys.argv[1])
+FENCE = re.compile(r"^```.*?^```", re.M | re.S)
+
+
+def anchors(path):
+    """The anchors GitHub gives the headings of a document."""
+    found = set()
+    for heading in re.findall(r"^#+ +(.+?) *$", FENCE.sub("", path.read_text()), re.M):
+        slug = re.sub(r"[^\w\- ]", "", heading.lower()).replace(" ", "-")
+        count = sum(1 for other in found if re.fullmatch(re.escape(slug) + r"(-\d+)?", other))
+        found.add(f"{slug}-{count}" if count else slug)
+    return found
+
+
+dead = []
+for document in sorted(top.rglob("*.md")):
+    for target in re.findall(r"\]\(([^)\s]+)\)", FENCE.sub("", document.read_text())):
+        if re.match(r"[a-z][a-z0-9+.-]*:", target):
+            continue
+        name, _, anchor = target.partition("#")
+        linked = (document.parent / name).resolve() if name else document
+        if top.resolve() not in linked.parents or not linked.is_file():
+            dead.append(f"{document.relative_to(top)}: {target} (no such file in the archive)")
+        elif anchor and linked.suffix == ".md" and anchor not in anchors(linked):
+            dead.append(f"{document.relative_to(top)}: {target} (no such heading)")
+if dead:
+    print("dead links in the archive:", *dead, sep="\n")
+    sys.exit(1)
+PY
     # The same bytes from a second run, whatever the umask and the clock.
     (umask 077 && scripts/package-release.sh --target "${target}" --binary "${binary}" \
         --out "${work}/dist-again" > /dev/null) || return 1

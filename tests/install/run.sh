@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Contract: the README's "Install" (from the binary: `admin install`, upgrading, going back,
-#   "Removing"), "First run", "Units" and "Upgrading from 3.0" sections, followed to the
-#   letter on a fresh host: a Debian container booted with systemd, with its
-#   own network namespace.
+#   "Removing"), "First run", "Units" and "Upgrading from 3.0" sections, with the steps
+#   docs/install.md gives for them, followed to the letter on a fresh host: a Debian
+#   container booted with systemd, with its own network namespace.
 #   Maintainer check for changes to the README, the units or the log daemon; not part of
 #   scripts/check.sh (it needs root, Docker and a network: Debian packages and the DB-IP
 #   dataset are downloaded). The release workflow runs it with each static binary it
