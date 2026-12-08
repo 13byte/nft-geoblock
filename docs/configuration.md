@@ -20,7 +20,8 @@ A setting is resolved in this order, the later one winning:
 3. the `GEOBLOCK_*` environment variable of the setting.
 
 `nft-geoblock config` prints every effective value with its source (`default`, `file` or
-`env`); it needs no root.
+`env`); it needs no root. `nft-geoblock doctor` reports the file that was read and the
+protected countries (`config`).
 
 A host without a configuration file behaves exactly as before the file existed.
 
@@ -130,6 +131,13 @@ State: `rules.db`, `datasets/`, `dataset-current`, `locks/`.
 
 Every log file.
 
+**`paths.proc_dir`**
+
+- Variable: `GEOBLOCK_PROC_DIR`
+- Default: `/proc`
+
+Where the live SSH sessions are read (see [SSH](ssh.md#what-a-session-is)).
+
 Individual paths (`paths.db_path`, `paths.datasets_dir`, `paths.lock_dir`,
 `paths.ops_log_file`, `paths.update_log_file`, ...; `GEOBLOCK_DB_PATH`, ...) can be set too:
 `nft-geoblock config` lists every key with its variable.
@@ -153,10 +161,17 @@ runs until the file is fixed:
 - a country code that is not two upper-case letters,
 - an empty or repeating `protected_countries`,
 - a sanity table of a country that is not protected,
+- a negative duration,
+- an unusable log rate,
 - a relative path.
 
 The file must be a regular file owned by root (or the user running the command) and not
 writable by group or others.
+
+The file never falls back to a default. The environment keeps the Python implementation's
+lenient fallback for `GEOBLOCK_RECONCILE_DEEP_INTERVAL` (an unusable value means the
+default), but an unusable log rate is an error from either source: a typo must not become
+"no limit".
 
 ## Which file is read
 
@@ -169,12 +184,13 @@ writable by group or others.
 ## When a change takes effect
 
 - `logging.accept_log_rate`, `logging.drop_log_rate`, `logging.nflog_group`: a changed value
-  reaches the kernel with the next `reconcile`, which replaces the table.
+  reaches the kernel with the next `reconcile`, which replaces the table (`log settings
+  changed`).
 - `logging.nflog_group`, `logging.max_file_bytes`, `logging.keep_files`: the log daemon reads
   its settings when it starts. After changing one, run
   `systemctl restart nft-geoblock-logd.service`.
 - `protected_countries`: changing it changes the policy. The next `reconcile` (the timer runs
-  it every minute) replaces the whole table. A country that is no longer protected follows
+  it every minute) replaces the whole table (`protected countries changed`). A country that is no longer protected follows
   its own rule again, and is blocked when it has none; run `nft-geoblock list` after the
   change.
 

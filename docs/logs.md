@@ -1,38 +1,110 @@
 # Logs
 
-All logs are JSON Lines in `/var/log/nft-geoblock/`.
+All logs are JSON Lines in one directory, `/var/log/nft-geoblock/`.
 
 - [The files](#the-files)
+- [Packet records](#packet-records)
+- [Operation events](#operation-events)
 - [Reading them](#reading-them)
 - [Log volume](#log-volume)
 - [Lost records](#lost-records)
 
 ## The files
 
-- `access.jsonl`, `drop.jsonl`: one record per logged packet.
-  - The table sends accepted new connections and dropped packets to an nflog group.
-  - `nft-geoblock-logd.service` receives them, looks up the country of the source address in
-    an index of the active dataset and appends the record.
+The directory is `GEOBLOCK_LOG_DIR` (`paths.log_dir`): `/var/log/nft-geoblock` with the
+default state directory, else `<state dir>/logs`, so pointing only the state directory
+elsewhere never writes under the host's `/var/log`; the units set both. It is root:root 0750,
+created by the units (`LogsDirectory=nft-geoblock`, `LogsDirectoryMode=0750`) or by the tool
+when it is missing; the tool never changes the mode of an existing directory.
+
+- `access.jsonl`, `drop.jsonl` (root:root 0640): one record per logged packet.
+  - The table sends accepted new connections and dropped packets to an nflog group
+    (`log group N`).
+  - `nft-geoblock-logd.service` (`nft-geoblock logd`) receives them, looks up the country of
+    the source address in an index of the active dataset and appends the record.
   - `cc` is a country code, `STATIC` for the private networks, or `UNKNOWN` for
     an address no country lists.
-  - Each file is rotated by size: `<file>.1`, then `<file>.2.gz` and older, compressed.
-- `ops.jsonl`, `update.jsonl`: the tool's own operation and update events, rotated by the
-  tool.
+  - Each file is rotated by size: `<file>.1`, then `<file>.2.gz` and older, compressed
+    (`logging.max_file_bytes`, `logging.keep_files`).
+  - They exist only while the log daemon runs; `doctor` reports the unit when it is not
+    active.
+- `ops.jsonl` (0600; `GEOBLOCK_OPS_LOG_FILE`): the operation log of every command except
+  `update`. The log daemon's events (`listen`, `index`, `lost`) are here under the command
+  `logd`.
+- `update.jsonl` (0600; `GEOBLOCK_UPDATE_LOG_FILE`): the events of `update` (dataset check,
+  download, convert, encode, publish and the reconcile it triggers); absent until the first
+  update.
+- The tool writes and rotates `ops.jsonl` and `update.jsonl` itself: at 8 MiB the file
+  becomes `<file>.1`.
+
+The logs of the Python implementation this tool replaced (`/var/log/iptables/`,
+`<var>/logs/geoip-update.log`) are neither read nor deleted.
+
+## Packet records
+
+`access.jsonl` and `drop.jsonl` hold one JSON object per line, written by the log daemon
+from the packet bytes the kernel hands it over nflog (the IP header, the IPv6 extension
+headers, the TCP or UDP header; nothing after them). The fields are the ones the kernel's own
+packet log printed, so the records are the same as those of the 3.0 pipeline, which the
+committed vectors pin (`crates/geoblock-core/tests/log_records.rs`). Keys are written in the
+order of the table; readers must not depend on it.
+
+This schema is a contract with the log analysis tool that reads the files: keys are added,
+never renamed or retyped.
+
+| Key | Type | Value | Absent when |
+|---|---|---|---|
+| `ts` | string | wall clock when the daemon received the packet (the kernel batches for at most 100 ms), RFC 3339 local time with numeric offset (`2026-12-03T00:42:04+09:00`) | never |
+| `verdict` | string | `ACCEPT` or `DROP`, from the rule that logged the packet | never |
+| `cc` | string | the country of the source in the active dataset: `STATIC` for the static networks, else the first country code (ascending) that lists the address, else `UNKNOWN`. Old files also hold `OTHER` (3.0's token for a logged packet without a country) | never |
+| `src`, `dst` | string | addresses as the kernel prints them (IPv6 in full: `2001:0db8:0000:...`) | never |
+| `sport`, `dport` | number | source and destination port | the protocol has no ports (ICMP, ICMPv6, ...), or the packet is a later fragment |
+| `proto` | string | `TCP`, `UDP`, `UDPLITE`, `ICMP`, `ICMPv6`, `AH`, `ESP`, or the protocol number | never |
+| `flags` | array of strings | TCP flag words in kernel order (`CWR ECE URG ACK PSH RST SYN FIN`) | not TCP, or no flag set |
+| `iface` | string | the input interface | the kernel names none |
+| `len` | number | IP length (IPv4 total length; IPv6 payload length plus 40) | never |
+| `ttl` | number | TTL (IPv4) or hop limit (IPv6) | never |
 
 ```json
 {"ts":"2026-12-03T00:42:04+09:00","verdict":"ACCEPT","cc":"KR","src":"192.0.2.57","sport":59248,"dst":"198.51.100.1","dport":22,"proto":"TCP","flags":["SYN"],"iface":"eth0","len":60,"ttl":50}
 ```
 
-The record schema is in [AGENTS.md](../AGENTS.md#log-records), "Log records".
+## Operation events
+
+`ops.jsonl` and `update.jsonl` hold `geoblock.op.v1` events, keys in this order:
+`schema`, `ts` (same convention as above; the offset comes from the system time zone, `TZ`
+else `/etc/localtime`; `+00:00` when it cannot be determined), `op_id`, `seq`, `command`,
+`step`, `ok`, `duration_ms`, `detail` (an object, its keys in alphabetical order; one shape
+per step, `StepDetail` in `crates/geoblock-ops/src/steplog.rs`). Logging never fails a
+command.
 
 ## Reading them
 
-`nft-geoblock logs` reads them:
+`nft-geoblock logs [--stream drop|access|ops|update|all] [--lines N] [--follow]` reads this
+directory only. It prints, per selected stream in the order drop, access, ops, update, the
+newest `--lines` records (continuing into `<file>.1`), then with `--follow` new ones.
 
-- a human line per record by default,
-- the stored objects with `--json`,
-- `--follow` to keep reading,
-- `--country`, `--verdict` and `--src` to select packet records.
+- `--follow` follows rotation by rename and by copy-truncate. A file rotated away is still
+  read until it has been quiet for 10 s, because its writer appends to it until it reopens.
+  Following ends (exit 0) as soon as the reader of stdout is gone, also while the logs are
+  quiet.
+- Without `--json` each record is one human line, the stored wall-clock time unconverted:
+
+  ```
+  2026-12-03 00:42:04  ACCEPT  KR  192.0.2.57:59248 -> :22  TCP SYN
+  2026-12-03 00:42:08  DROP    UNKNOWN  203.0.113.5 -> 198.51.100.1  ICMP
+  2026-12-03 03:00:12  update  end  ok  8123 ms  op=0123456789abcdef  {"error_code":null}
+  ```
+
+  An IPv6 source with a port is bracketed; the destination shows its port, or its address
+  for a packet without ports; an event shows `FAILED` for `ok:false` and omits an empty
+  detail.
+- With `--json` each record is printed exactly as stored, one object per line, no envelope.
+- `--country`, `--verdict` and `--src` (a prefix of the stored `src` text) select packet
+  records and hide every event. The country a record holds is the one of the dataset that
+  was active when the packet arrived.
+- A line that is not a record of its stream (for example a pre-JSON `drop.log` line, a cut
+  line, an event whose `schema` is not `geoblock.op.v1`) is skipped and counted on stderr.
 
 ## Log volume
 

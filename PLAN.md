@@ -264,23 +264,11 @@ default `/var/lib/nft-geoblock`; the Python implementation keeps `GEOIP_VAR_DIR`
   by the log daemon; nothing is written to the kernel log. 3.0 used printk lines with the
   prefix `GEOBLOCK-(ACCEPT|DROP)-<TOKEN>: ` (the Python implementation's `GEOIP-` word
   replaced), parsed by syslog-ng.
-- Log layout (new in 3.0; the Python paths are neither reused nor removed): every log lives in one directory,
-  `GEOBLOCK_LOG_DIR` (default `/var/log/nft-geoblock` when the state directory is the default
-  one, `<state dir>/logs` for any other state directory, so a test or harness that only moves
-  the state directory never writes under the host's `/var/log`; the units set both
-  explicitly), root:root 0750, created by the units
-  (`LogsDirectory=nft-geoblock`, `LogsDirectoryMode=0750`) or by the tool when missing. Every file is JSON Lines with `ts` in RFC 3339
-  local time with numeric offset (record schema: AGENTS.md, "Log records"):
-  `access.jsonl` and `drop.jsonl` (root:root 0640, one object per logged packet, written
-  and rotated by size by the log daemon: `<file>.1`, then `<file>.N.gz`; the same record
-  schema as the files syslog-ng wrote in 3.0, pinned by vectors), `ops.jsonl` (+ `.1`, 0600,
-  `GEOBLOCK_OPS_LOG_FILE`, self-rotated at 8 MiB: every command except `update`) and
-  `update.jsonl` (+ `.1`, 0600, `GEOBLOCK_UPDATE_LOG_FILE`, self-rotated at 8 MiB: the update's
-  steps, check, download, convert, encode, publish, and the reconcile it triggers). The local
-  offset of `ts` comes from the system time zone (`TZ`, else `/etc/localtime`) through `jiff`,
-  `+00:00` when it cannot be determined. `GEOIP_IPTABLES_LOG_DIR` and `GEOIP_UPDATE_LOG_FILE`
-  are not read; `nft-geoblock logs` reads the new directory only; the Python implementation's
-  files (`/var/log/iptables/`, `logs/geoip-update.log`) are never deleted.
+- Log layout: every log lives in one directory, `GEOBLOCK_LOG_DIR`, as JSON Lines; the
+  files, their modes and rotation and the record schemas are in `docs/logs.md`. The Python
+  paths are neither reused nor removed: `GEOIP_IPTABLES_LOG_DIR` and `GEOIP_UPDATE_LOG_FILE`
+  are not read, `nft-geoblock logs` reads the new directory only, and the Python
+  implementation's files (`/var/log/iptables/`, `logs/geoip-update.log`) are never deleted.
 
 The policy hash is the Python function (`desired_policy_hash`) without its `cloudflare4` and
 `cloudflare6` keys (section 2.3): the same canonical JSON of the remaining keys, which the
