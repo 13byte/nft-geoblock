@@ -3,8 +3,8 @@
 //! recorder (`bound_desired`).
 //! Outputs: `PolicyView` (store-only: revision, effective rules over the STORE catalog, counts;
 //! `view_of` builds it from a snapshot, which may be one a transaction has not committed yet)
-//! and `Desired` (plus the bundle catalog/metadata, shape and the oracle's policy hash). The
-//! protected countries are `Settings::protected` throughout.
+//! and `Desired` (plus the bundle catalog/metadata, shape and the policy hash of
+//! `geoblock_core::policy::hash`). The protected countries are `Settings::protected` throughout.
 //! Invariants: the 27 MB dataset is never parsed here (only `dataset-meta.json`); `bound` is
 //! true exactly when the store's `catalog_identity` equals the bundle's; `bound_desired`
 //! returns only a bound `Desired`, running `recover_publication` first when a journal exists
