@@ -61,17 +61,14 @@ host_data_scan() {
             failed=1
         fi
     done < <(sshd -T 2>/dev/null | awk 'tolower($1) == "port" {print $2}' | sort -u)
-    # Globally routable IPv4 literals must come from the product constants (published Cloudflare
-    # ranges) or the short list of synthetic test values below. Seeded random vectors and binary
-    # fixtures are excluded here; the scan above for this machine's own values covers them.
+    # Globally routable IPv4 literals must come from the short list of synthetic test values
+    # below. Seeded random vectors and binary fixtures are excluded here; the scan above for
+    # this machine's own values covers them.
     local hits
     hits="$(git grep -h -o -I -E '\b([0-9]{1,3}\.){3}[0-9]{1,3}\b' -- . ':!Cargo.lock' \
         ':!crates/*/tests/vectors/*' ':!crates/*/tests/fixtures/*' | sort -u | python3 -c '
 import ipaddress, sys
 ALLOWED_NETS = [ipaddress.ip_network(n) for n in (
-    "173.245.48.0/20 103.21.244.0/22 103.22.200.0/22 103.31.4.0/22 141.101.64.0/18 "
-    "108.162.192.0/18 190.93.240.0/20 188.114.96.0/20 197.234.240.0/22 198.41.128.0/17 "
-    "162.158.0.0/15 104.16.0.0/13 104.24.0.0/14 172.64.0.0/13 131.0.72.0/22 "
     "1.2.3.0/24 9.0.0.0/8 192.0.3.0/24 1.0.0.0/24 1.255.255.0/24 8.8.8.0/24"
 ).split()]
 for line in sys.stdin:

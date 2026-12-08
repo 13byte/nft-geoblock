@@ -125,6 +125,11 @@ static networks (private then Cloudflare) log+accept, country sets sorted by cod
   INPUT position 1; a full apply resets `acc4`/`acc6`; when `acc4`/`acc6` is full the accept
   log is skipped and the packet is still accepted, where the Python rule would drop it; a packet
   whose transport header cannot be read is accepted without an accept log line.
+- Deliberate difference: the static networks are the private networks only. Python also
+  accepted Cloudflare's published ranges (`CLOUDFLARE_NETWORKS_V4/V6`), one deployment's
+  setting rather than the tool's; here a source in them is decided by its country like any
+  other. The reference model (`verdict::decide`) leaves them out too, and the policy hash
+  omits Python's `cloudflare4`/`cloudflare6` keys (section 4).
 - Only INPUT is filtered, as today. Docker-published ports stay outside the policy (not a goal).
 
 ### 2.4 Transactions
@@ -138,7 +143,7 @@ All writes go through `nft -f -` with a script produced by `geoblock-core::compi
   rewrote the target chains; with only the exceptions in the kernel a policy change moves
   map elements, and replacing the table is cheap enough (section 13) to be the one path.
 - rescue (boot only, when no policy can be built): the same table with one chain: established,
-  `lo`, private + Cloudflare sources, `tcp dport { <sshd ports> }`, counter drop. No logs.
+  `lo`, private sources, `tcp dport { <sshd ports> }`, counter drop. No logs.
   It is installed only when the sshd ports are known; when they are not, boot installs nothing
   and fails (the kernel stays open, as with the Python implementation). Its `nft -f` runs with
   a 30 s timeout (the table is tiny), so a boot that ends in the rescue, after a full apply that
@@ -307,8 +312,11 @@ default `/var/lib/nft-geoblock`; the Python implementation keeps `GEOIP_VAR_DIR`
   are not read; `nft-geoblock logs` reads the new directory only; the Python implementation's
   files (`/var/log/iptables/`, `logs/geoip-update.log`) are never deleted.
 
-The policy hash is the Python function (`desired_policy_hash`), so `active_policy_hash` and the
-kernel marker are comparable across implementations.
+The policy hash is the Python function (`desired_policy_hash`) without its `cloudflare4` and
+`cloudflare6` keys (section 2.3): the same canonical JSON of the remaining keys, which the
+committed vectors prove by adding Python's two lists back. A hash recorded by Python, or by
+4.1.0 and older, therefore never equals a new one, so the first reconcile after the upgrade
+applies in full and the Cloudflare ranges leave the kernel.
 
 ## 5. Code layout
 

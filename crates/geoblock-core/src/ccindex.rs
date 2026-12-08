@@ -353,7 +353,7 @@ mod tests {
             (
                 "US",
                 &["198.18.5.0/24", "9.0.0.0/8", "10.0.0.0/8"],
-                &["2606:4700::/31"],
+                &["fc00::/6"],
             ),
         ]));
         assert_eq!(token(&index, "192.0.2.57"), "KR");
@@ -365,8 +365,8 @@ mod tests {
         // country's ranges stay its own.
         assert_eq!(token(&index, "10.1.2.3"), TOKEN_STATIC);
         assert_eq!(token(&index, "9.255.255.255"), "US");
-        assert_eq!(token(&index, "2606:4700::1"), TOKEN_STATIC);
-        assert_eq!(token(&index, "2606:4701::1"), "US");
+        assert_eq!(token(&index, "fd00::1"), TOKEN_STATIC);
+        assert_eq!(token(&index, "fe00::1"), "US");
         assert_eq!(token(&index, "fe80::1"), TOKEN_STATIC);
         // Outside every range, at both ends of the address space too.
         for outside in [
