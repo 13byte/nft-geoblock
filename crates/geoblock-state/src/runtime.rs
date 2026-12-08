@@ -26,9 +26,6 @@ pub const ACTIVE_POLICY_HASH: &str = "active_policy_hash";
 pub const EXPIRED_OVERRIDES: &str = "expired_overrides";
 /// Text of the last failure, `null` after a success.
 pub const LAST_ERROR: &str = "last_error";
-/// Catalog identity of the countries table. Stored as bare text (not JSON) by
-/// `replace_countries`, exactly like the oracle.
-pub const CATALOG_IDENTITY: &str = "catalog_identity";
 /// Remote freshness evidence of the active dataset.
 pub const DATASET_FRESHNESS: &str = "dataset_freshness";
 /// New in 3.0: proof of the last verified nft apply (`NftProof`).
