@@ -13,7 +13,8 @@ The short form is in the [README](../README.md#install). This page is the refere
 ## From a release
 
 A release carries a static binary for x86_64 and for aarch64 Linux, `install.sh` and
-`SHA256SUMS`. No Rust toolchain is needed. As root:
+`SHA256SUMS`. No Rust toolchain is needed. Each archive (`nft-geoblock-<target>.tar.gz`) holds
+the binary, `config/` and the documents. As root:
 
 ```
 curl -fsSL https://github.com/13byte/nft-geoblock/releases/latest/download/install.sh | sh
@@ -78,7 +79,9 @@ As root, it puts these in place:
   key is commented out and shows its default (see [Configuration](configuration.md)). An
   existing file is never touched.
 
-Then it runs `systemctl daemon-reload`.
+Then it runs `systemctl daemon-reload`, on every run. The run is recorded in `ops.jsonl`
+(command `admin install`, step `install`: `release`, `changed`, `daemon_reload`). It takes no
+writer lock and never opens the database: it is not a writer of state.
 
 It enables and starts no unit and does not touch the kernel, the database or the dataset:
 nothing is filtered until the [first run](../README.md#first-run).
@@ -89,14 +92,16 @@ How it writes:
   half of one.
 - Running the command again changes nothing: each path is reported `unchanged`.
 - A path that holds something it cannot replace (a unit masked with `systemctl mask`, a
-  directory) fails the command before anything is written.
+  directory where a file or a link belongs) fails the command with `install_failed` before
+  anything is written. Another link, or a file where a link belongs, is replaced.
 
 Options:
 
-- `--dry-run` reports what would be done and needs no root.
+- `--dry-run` reports what would be done and needs no root. Without `--root` it still asks
+  systemd for the log daemon's process.
 - `--json` prints the report as data: per path `create`, `replace`, `unchanged` or `keep`.
 - `--root DIR` installs below `DIR`, for an image or a package. It needs no root, writes
-  nothing outside `DIR` and does not ask systemd to reload.
+  nothing outside `DIR`, keeps no operation log and does not ask systemd to reload.
 
 ## Upgrading
 
@@ -105,8 +110,9 @@ Upgrading is the same command from the new binary, or `install.sh` again.
 - The previous release stays in `releases/`, and the report names it (`replaced_release`).
 - The timers and the boot unit start the new binary by themselves.
 - The log daemon runs the old binary until `systemctl restart nft-geoblock-logd.service`.
-  The report lists it under `restart_needed`, on every run until it runs the installed
-  binary.
+  The report lists it under `restart_needed` while it runs and its process is not the
+  installed binary (`systemctl show -p MainPID`, then `/proc/<pid>/exe`), so on every run
+  until the restart, and when this run replaced its unit. The command restarts nothing.
 - From 4.1.0 or older: those releases also accepted Cloudflare's published ranges whatever
   the policy; this one does not. The policy hash no longer covers them, so the next
   reconcile (the timer's next run, every minute, or `nft-geoblock reconcile`) rebuilds the
@@ -120,8 +126,8 @@ Upgrading is the same command from the new binary, or `install.sh` again.
 ### Over an installation made by hand
 
 On a host where the binary was copied to `/usr/local/nft-geoblock/current/bin/` by hand, as
-the README of 4.0.0 described, `current` is a directory and the command refuses it. Make
-that installation a release once, then install:
+the README of 4.0.0 described, `current` is a directory and the command refuses it; its
+message gives these steps. Make that installation a release once, then install:
 
 ```
 cd /usr/local/nft-geoblock && mkdir -p releases && mv current releases/by-hand \
