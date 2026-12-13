@@ -1,4 +1,4 @@
-//! Contract: the one nft transaction of a reconcile (PLAN 2.4): the full replace, followed by
+//! Contract: the one nft transaction of a reconcile: the full replace, followed by
 //! the post-apply proof.
 //! Inputs: `Ctx`, a bound `Desired`, a step recorder.
 //! Outputs: the new `NftProof` (not yet stored; the caller records it with the runtime keys).

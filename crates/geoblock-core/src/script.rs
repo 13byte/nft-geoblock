@@ -21,7 +21,7 @@ pub const OWNED_TABLE_NAME: &str = "geoblock";
 /// Version of the table layout written into the input chain marker.
 pub const LAYOUT_VERSION: u32 = 2;
 
-/// Which transaction a script performs (PLAN 2.4).
+/// Which transaction a script performs (`compile::render`).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum ScriptKind {
     Full,

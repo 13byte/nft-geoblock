@@ -308,7 +308,6 @@ cannot apply the stored policy, it installs a rescue table that keeps the sshd p
 ## Development
 
 - [CONTRIBUTING.md](CONTRIBUTING.md): git and release rules.
-- [PLAN.md](PLAN.md): design record.
 - `scripts/check.sh --netns` adds the namespace suites (root; they never touch the host's
   network namespace). Like the unit, property, golden and compatibility-vector tests of
   `scripts/check.sh`, they need nothing outside this repository.

@@ -107,7 +107,7 @@ fn run_chain(plan: &TablePlan, packet: &Packet, family: Family, kind: ChainKind)
     }
 }
 
-/// Evaluate a compiled plan the way the kernel does (input chain order of PLAN 2.2:
+/// Evaluate a compiled plan the way the kernel does (input chain order of the table:
 /// established, always map, lo, src map, default chain).
 pub fn lookup(plan: &TablePlan, packet: &Packet) -> Kernel {
     if matches!(packet.ct, CtState::Established | CtState::Related) {

@@ -1,5 +1,5 @@
 //! Contract: `boot_restore`: install the policy at boot, or the rescue table when it cannot be
-//! built and no table exists (PLAN 2.4 `rescue`).
+//! built and no table exists (the `rescue` transaction of `geoblock_core::compile::render`).
 //! Inputs: `Ctx`, `OpLog`, `now`. Outputs: `BootReport` (`Full`/`None`/`Policy` with the apply
 //! report, or `Rescue` with `degraded: true`).
 //! Invariants: the caller ensures root (`admin boot-restore` needs root); the owned table's presence is read first (an unreadable kernel
@@ -19,7 +19,7 @@
 //! it is until the operator allows the source or runs `reconcile --allow-lockout`); with a table PRESENT the table is left untouched and the error returned; a
 //! failed rescue install is `RescueFailed`.
 //! Timing: every path ends within the sum of its step timeouts, below the unit's
-//! `TimeoutStartSec` (`unit_limits`, PLAN.md section 10).
+//! `TimeoutStartSec` (`unit_limits`).
 //! Must not: replace a present table after a failed reconcile; install a rescue table without
 //! a management port (`ManagementPorts` cannot be empty).
 

@@ -1,5 +1,5 @@
 //! Contract: canonical form and digest of an interval verdict map (`always4/6`, `src4/6`), used
-//! to compare the compiled plan with the kernel's element dump (PLAN 2.5, deep tier).
+//! to compare the compiled plan with the kernel's element dump (the deep verification tier).
 //! Inputs: `(range, target)` pairs in any order. Outputs: the normalised interval list and a
 //! `MapDigest { count, sha256 }`.
 //! Invariants: normalised output is sorted by first address, pairwise disjoint, and no two

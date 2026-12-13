@@ -1,4 +1,4 @@
-//! Contract: property tests of the compiler against the reference model (PLAN 6):
+//! Contract: property tests of the compiler against the reference model:
 //! `common::lookup` of the compiled plan gives the verdict of `verdict::decide`, and a log
 //! rule fires exactly when the model logs, for random small datasets (overlapping and
 //! overlap-free, both families, ranges at `0`, at all-ones and inside static networks, KR

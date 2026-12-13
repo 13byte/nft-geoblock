@@ -1,4 +1,4 @@
-//! Contract: golden nft scripts for every transaction variant (PLAN 6), from a small fixed
+//! Contract: golden nft scripts for every transaction variant, from a small fixed
 //! fixture: `full_drop_default`, `full_accept_default`, `full_overlap` (no log limits),
 //! `full_limited` (both log rates set, another group), `rescue`, `delete` under
 //! `tests/golden/`.

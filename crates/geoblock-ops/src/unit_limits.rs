@@ -1,7 +1,7 @@
 //! Contract: the units' `TimeoutStartSec` against the worst case of the tool's own timeouts.
 //! Inputs: the timeout constants of the crates and `config/systemd/*.service`.
 //! Outputs: tests only. Each unit must outlast the longest path of its command in which every
-//! program, request and lock wait runs into its full timeout (the sums of PLAN.md section 10),
+//! program, request and lock wait runs into its full timeout (the sums below),
 //! plus an allowance for the work no timeout bounds (dataset load, compile and conversion,
 //! SQLite, element dumps), so systemd never kills a run that would still have ended by itself.
 //! Must not: hold production code.

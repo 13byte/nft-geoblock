@@ -1,4 +1,4 @@
-//! Contract: `reconcile` (PLAN 2.5): phase 1 under the writer lock decides the tier and acts;
+//! Contract: `reconcile` (the verification tiers: quick, shallow, deep): phase 1 under the writer lock decides the tier and acts;
 //! phase 2 runs the deep element dump without the lock when due.
 //! Inputs: `Ctx`, an `OpLog`, `ReconcileOptions`, `now` (override expiry and `updated_at`;
 //! proof stamps and the deep age use the real clock like the oracle's `time.time()`).

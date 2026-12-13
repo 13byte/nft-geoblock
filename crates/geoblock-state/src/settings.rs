@@ -60,7 +60,7 @@ pub const STATE_LOG_DIR_NAME: &str = "logs";
 /// File name of the writer lock inside `lock_dir`.
 pub const LOCK_FILE_NAME: &str = "maintenance.lock";
 /// Default of `GEOBLOCK_RECONCILE_DEEP_INTERVAL`, seconds (the oracle used 600; a full element dump
-/// costs about 18 s of kernel time here, see PLAN.md section 2.5).
+/// of the 733 k intervals of layout 1 cost about 18 s of kernel time).
 pub const DEFAULT_DEEP_INTERVAL_SECONDS: f64 = 86_400.0;
 /// Default of `GEOBLOCK_KR_MIN_IPV4_THRESHOLD` (the oracle's).
 pub const DEFAULT_KR_MIN_IPV4_THRESHOLD: i64 = 1000;

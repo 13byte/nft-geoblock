@@ -1,4 +1,4 @@
-//! Contract: phase 2 of `reconcile`: the deep element dump (PLAN 2.5), run WITHOUT the
+//! Contract: phase 2 of `reconcile`: the deep element dump (the deep verification tier), run WITHOUT the
 //! writer lock, and its recording under the lock.
 //! Inputs: `Ctx`, the open `Store`, `OpLog`, the proof phase 1 left, `now` (`updated_at`).
 //! Outputs: `DeepReport`; a failure stops the phase and is reported in it (`error_code`/`error`;

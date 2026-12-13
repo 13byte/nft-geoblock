@@ -1,4 +1,5 @@
-//! Contract: nft script text for the transactions of PLAN 2.4 (full, rescue; delete for tests).
+//! Contract: nft script text for the three transactions (full, rescue; delete for tests),
+//! each one `nft -f` file and therefore one atomic kernel transaction.
 //! Inputs: `TablePlan`, `ManagementPorts` (never empty, so a rescue table always accepts a
 //! management port). Outputs: `NftScript` (validated by `script::validate_owned_only`).
 //! Invariants: rule lines use the form nft 1.1.7 lists back (`nft -s list`); every log rule
@@ -173,7 +174,7 @@ fn estimate(plan: &TablePlan) -> usize {
     4_096 + v4 * 56 + v6 * 104 + plan.chains().len() * 384
 }
 
-/// The full atomic replace (PLAN 2.4 `full`).
+/// The full atomic replace: `add table`, `delete table`, the new table, in one file.
 pub fn render_full(plan: &TablePlan) -> Result<NftScript, CoreError> {
     let mut out = String::with_capacity(estimate(plan));
     let logging = plan.logging();
@@ -259,7 +260,7 @@ impl ManagementPorts {
     }
 }
 
-/// The boot rescue table (PLAN 2.4 `rescue`): established, `lo`, static networks, the
+/// The boot rescue table: established, `lo`, static networks, the
 /// management ports, counter drop. No logs.
 pub fn render_rescue(ports: &ManagementPorts) -> Result<NftScript, CoreError> {
     let mut out = String::with_capacity(1_024);
@@ -293,7 +294,7 @@ pub fn render_rescue(ports: &ManagementPorts) -> Result<NftScript, CoreError> {
     NftScript::new(ScriptKind::Rescue, out)
 }
 
-/// Remove the owned table (PLAN 2.4 `delete`).
+/// Remove the owned table (tests only).
 pub fn render_delete() -> Result<NftScript, CoreError> {
     NftScript::new(ScriptKind::Delete, format!("delete table {TABLE}\n"))
 }

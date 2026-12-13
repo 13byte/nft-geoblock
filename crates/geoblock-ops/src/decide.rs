@@ -1,4 +1,4 @@
-//! Contract: the reconcile tier decision as two pure functions (PLAN section 2.5).
+//! Contract: the reconcile tier decision as two pure functions (verification tiers quick, shallow, deep).
 //! Inputs: the stored `NftProof` (optional), the `Expected` table identity, the desired log
 //! settings and the configured protected countries, the observed boot id, netns inode and
 //! generation id, `force_full`; after a shallow check its state.

@@ -18,6 +18,9 @@
 *.mmdb.gz
 /artifacts/
 
+# Design record, kept locally only
+/PLAN.md
+
 # Python bytecode from test helpers
 __pycache__/
 *.pyc

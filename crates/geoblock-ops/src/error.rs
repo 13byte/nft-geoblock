@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 
 use crate::sshguard::LockedOutSession;
 
-/// How the CLI maps an error to an exit code (PLAN section 3).
+/// How the CLI maps an error to an exit code (`docs/cli-schema.md`, "Exit codes").
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorClass {

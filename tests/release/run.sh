@@ -92,7 +92,7 @@ package() {
             printf 'drwxr-xr-x 0/0 %s/\n' "${top}" "${top}/config" "${top}/config/systemd" "${top}/docs"
             printf -- '-rwxr-xr-x 0/0 %s\n' "${top}/nft-geoblock"
             printf -- '-rw-r--r-- 0/0 %s\n' "${top}/AGENTS.md" "${top}/CONTRIBUTING.md" \
-                "${top}/LICENSE" "${top}/PLAN.md" "${top}/README.md" "${top}/config/config.toml"
+                "${top}/LICENSE" "${top}/README.md" "${top}/config/config.toml"
             local file
             for file in docs/*.md config/systemd/*; do
                 printf -- '-rw-r--r-- 0/0 %s\n' "${top}/${file}"

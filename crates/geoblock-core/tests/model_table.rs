@@ -1,5 +1,5 @@
 //! Contract: hand-written expected decisions for a small readable fixture; documents the
-//! verdict semantics (PLAN 2.3) and checks the reference model (`verdict::decide`: verdict,
+//! verdict semantics (the Python implementation's rule list) and checks the reference model (`verdict::decide`: verdict,
 //! the oracle's log token, the deciding rule), the compiled plan (`common::lookup`: verdict and
 //! whether a log rule fires) and the country index (the `cc` a record of the packet carries)
 //! against them.

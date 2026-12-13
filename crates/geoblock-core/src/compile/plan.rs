@@ -1,4 +1,4 @@
-//! Contract: the compiled table (`TablePlan`, PLAN 2.2/2.3): only the addresses whose verdict
+//! Contract: the compiled table (`TablePlan`, layout 2): only the addresses whose verdict
 //! differs from the fall-through verdict are in the kernel.
 //! Inputs: dataset ranges, effective actions, the protected countries, the log settings.
 //! Outputs: verdict maps `always4/6` (the protected countries, every element `goto allow<f>`)

@@ -8,7 +8,7 @@
 //! the exit code.
 //! Invariants: exactly one result document per invocation; a closed stdout (EPIPE) is not an
 //! error; usage errors are reported as JSON when `--json` was given; no policy, kernel or
-//! orchestration logic lives in this crate (PLAN.md section 5).
+//! orchestration logic lives in this crate (it belongs to `geoblock-ops`).
 //! Must not: mutate the process environment, call `process::exit`, panic.
 
 #![forbid(unsafe_code)]

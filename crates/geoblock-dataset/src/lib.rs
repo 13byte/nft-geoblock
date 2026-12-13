@@ -1,5 +1,5 @@
 //! Contract: crate root of `geoblock-dataset`. Declares the module tree and re-exports the public API;
-//! see PLAN.md section 5 for what this crate owns and what it must not do.
+//! see AGENTS.md ("Where each concern lives") for what this crate owns and what it must not do.
 //! Inputs: `geoblock_state::Settings` paths, a `Store`, a held `WriterLock`, network sources.
 //! Outputs: validated datasets, published bundles, recovery outcomes, update runs.
 //! Invariants: on-disk formats are byte-compatible with the Python oracle.

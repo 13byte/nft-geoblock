@@ -1,4 +1,4 @@
-//! Contract: the documented process exit codes of `nft-geoblock` (PLAN.md section 3).
+//! Contract: the documented process exit codes of `nft-geoblock` (`docs/cli-schema.md`).
 //! Inputs: an `ErrorClass` from `geoblock-ops`, or a command's own health verdict.
 //! Outputs: `ExitStatus`, its numeric code, stable name and meaning (listed by `nft-geoblock schema`).
 //! Invariants: codes 0..=6 are fixed forever; `ALL` lists each exactly once in code order.

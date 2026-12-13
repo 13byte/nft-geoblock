@@ -1,4 +1,4 @@
-//! Contract: crate root of `geoblock-core`. Declares the module tree only; see PLAN.md section 5 for
+//! Contract: crate root of `geoblock-core`. Declares the module tree only; see AGENTS.md ("Where each concern lives") for
 //! what this crate owns and what it must not do (no I/O, no clock, no environment).
 
 #![forbid(unsafe_code)]

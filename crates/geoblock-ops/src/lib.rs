@@ -1,4 +1,4 @@
-//! Contract: crate root of `geoblock-ops`, the orchestration layer (PLAN.md sections 2.4, 2.5, 4):
+//! Contract: crate root of `geoblock-ops`, the orchestration layer:
 //! desired state, apply (full, rescue), reconcile tiers, mutate-and-apply, the SSH
 //! pre-check, status, doctor, the effective configuration, boot restore, update and the
 //! installation of the binary and its units. Every operation returns data

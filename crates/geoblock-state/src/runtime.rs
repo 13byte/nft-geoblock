@@ -44,7 +44,7 @@ pub fn decode_value(text: &str) -> Value {
     serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.to_owned()))
 }
 
-/// Proof that the kernel table matched the compiled plan at `at` (PLAN 2.5).
+/// Proof that the kernel table matched the compiled plan at `at` (what the reconcile verification tiers check).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NftProof {
