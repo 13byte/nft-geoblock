@@ -2,8 +2,9 @@
 //! the post-apply proof.
 //! Inputs: `Ctx`, a bound `Desired`, a step recorder.
 //! Outputs: the new `NftProof` (not yet stored; the caller records it with the runtime keys).
-//! Steps (one oplog event each): `load_dataset`, `index`, `compile`, `render`, `nft_apply`,
-//! `verify`.
+//! Steps (one oplog event each): `load_dataset` (`source` says from what: the country index
+//! file, or the ranges when the file cannot be used, see `crate::source`), `index` (only after
+//! the ranges were loaded), `compile`, `render`, `nft_apply`, `verify`.
 //! Invariants: the generation id is read AFTER the apply and BEFORE the listing, and again
 //! after the listing and the element counts; the proof is built only when both reads are equal
 //! (nothing committed while its listing and counts were read), else the read-back is repeated
@@ -13,16 +14,17 @@
 //! proof records the log settings the table was rendered with and the protected countries it
 //! was compiled for; a failed `nft -f` leaves the previous table (nft transactions are
 //! atomic); every failure returns the error. The `index` step makes sure the active bundle
-//! has its country index file (the log daemon reads it); it never fails the apply: the
-//! daemon builds the index itself when the file is missing.
+//! has its country index file (the next apply and the log daemon read it); it never fails the
+//! apply: without the file the next apply loads the ranges again and the daemon builds the
+//! index itself.
 //! Must not: write the database; apply anything but an `NftScript` from `geoblock-core`.
 
 use std::collections::BTreeMap;
 
-use geoblock_core::compile::plan::{SetName, compile};
+use geoblock_core::compile::plan::SetName;
 use geoblock_core::compile::render::render_full;
 use geoblock_core::script::{LAYOUT_VERSION, NftScript};
-use geoblock_dataset::{DatasetError, ensure_active_index_from, load_active_dataset};
+use geoblock_dataset::ensure_active_index_from;
 use geoblock_kernel::nft::{self, OwnedListing};
 use geoblock_kernel::verify::{Expected, KernelState};
 use geoblock_kernel::{netlink, netns};
@@ -33,6 +35,7 @@ use crate::ctx::Ctx;
 use crate::desired::{Desired, count};
 use crate::error::OpsError;
 use crate::report::Steps;
+use crate::source::TableSource;
 use crate::steplog::StepDetail;
 
 /// Read-backs after an apply before giving up on a generation that keeps moving.
@@ -129,53 +132,32 @@ pub(crate) fn full(
     desired: &Desired,
     steps: &mut Steps<'_>,
 ) -> Result<NftProof, OpsError> {
-    let dataset = steps.run(
+    let source = steps.run(
         "load_dataset",
-        || {
-            let dataset = load_active_dataset(&ctx.settings)?;
-            if &dataset.sha256 != desired.dataset_sha256() {
-                return Err(OpsError::from(DatasetError::InvalidBundle(format!(
-                    "active dataset {} differs from its metadata {}",
-                    dataset.sha256,
-                    desired.dataset_sha256()
-                ))));
-            }
-            Ok(dataset)
-        },
-        |d| StepDetail::DatasetLoaded {
-            countries: d.countries.len(),
-            sha256: &d.sha256,
+        || TableSource::load(&ctx.settings, desired),
+        |s| StepDetail::DatasetLoaded {
+            countries: s.countries(),
+            sha256: s.dataset_sha256(),
+            source: s.name(),
         },
     )?;
-    // Best effort: a missing index only costs the log daemon a rebuild.
-    let _ = steps.run(
-        "index",
-        || ensure_active_index_from(&ctx.settings, &dataset).map_err(OpsError::from),
-        |written| StepDetail::IndexEnsured { written: *written },
-    );
+    if let TableSource::Ranges(dataset) = &source {
+        // Best effort: a missing index only costs the next apply and the log daemon time.
+        let _ = steps.run(
+            "index",
+            || ensure_active_index_from(&ctx.settings, dataset).map_err(OpsError::from),
+            |written| StepDetail::IndexEnsured { written: *written },
+        );
+    }
     let plan = steps.run(
         "compile",
-        || {
-            let plan = compile(
-                &dataset,
-                &desired.view.actions,
-                &ctx.settings.protected,
-                ctx.settings.logging,
-            )?;
-            if plan.policy_hash() != &desired.policy_hash {
-                return Err(OpsError::KernelUnhealthy {
-                    state: KernelState::Unknown,
-                    detail: "compiled policy hash differs from the desired hash".to_owned(),
-                });
-            }
-            Ok(plan)
-        },
+        || source.compile(&ctx.settings, desired),
         |p| StepDetail::Compiled {
             chains: p.chains().len(),
             elements: p.element_counts(),
         },
     )?;
-    drop(dataset);
+    drop(source);
     let script = steps.run(
         "render",
         || render_full(&plan).map_err(OpsError::from),

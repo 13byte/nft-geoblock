@@ -33,17 +33,20 @@ pub(crate) enum StepDetail<'a> {
     },
     /// `nft_apply`: the script handed to nft.
     Applied { bytes: u64, kind: &'static str },
-    /// `load_dataset`.
+    /// `load_dataset`; `source` is what was read, `index` (the country index file) or
+    /// `ranges`.
     DatasetLoaded {
         countries: usize,
         sha256: &'a Sha256Hex,
+        source: &'static str,
     },
     /// `compile`.
     Compiled {
         chains: usize,
         elements: PerSet<u64>,
     },
-    /// `index`: whether the country index file of the active bundle had to be written.
+    /// `index` (only after the ranges were loaded): whether the country index file of the
+    /// active bundle had to be written.
     IndexEnsured { written: bool },
     /// `render`.
     Rendered { bytes: usize },
@@ -179,8 +182,9 @@ mod tests {
                 StepDetail::DatasetLoaded {
                     countries: 2,
                     sha256: &sha,
+                    source: "index",
                 },
-                format!("{{\"countries\":2,\"sha256\":\"{a}\"}}"),
+                format!("{{\"countries\":2,\"sha256\":\"{a}\",\"source\":\"index\"}}"),
             ),
             (
                 StepDetail::Compiled {

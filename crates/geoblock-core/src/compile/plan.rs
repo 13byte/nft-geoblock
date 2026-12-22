@@ -1,6 +1,7 @@
 //! Contract: the compiled table (`TablePlan`, layout 3): only the addresses whose verdict
 //! differs from the fall-through verdict, and the protected countries, are in the kernel.
-//! Inputs: dataset ranges, effective actions, the protected countries, the log settings.
+//! Inputs: dataset ranges (`compile`) or the country index of a dataset (`compile_index`),
+//! effective actions, the protected countries, the log settings.
 //! Outputs: interval sets `always4/6` (the protected countries: `goto allow<f>`) and `src4/6`
 //! (the exceptions to the default verdict, every element with the same one: `goto allow<f>`
 //! under a drop default, `goto deny<f>` under an accept default, `exception_kind`), the
@@ -18,6 +19,10 @@
 //!   (`render`): under a drop default it contains all of `always`, under an accept default it
 //!   holds no address of `always`. The chain `input` still consults `always` first, which only
 //!   accepts: the protected countries do not depend on `src` being right there;
+//! - `compile_index` gives the plan `compile` gives for the ranges the index was built from.
+//!   It takes a `TableIndex`, which exists only when every address has one source, so that no
+//!   precedence decides anything, and when the index covers the catalog's countries in the
+//!   catalog's families; any other dataset is compiled from its ranges;
 //! - chains, per family (4 then 6): `allow<f>` (accept), `deny<f>` (drop; only under an
 //!   accept default, the only shape with drop exceptions), `dflt<f>` (the default verdict);
 //! - which country an address belongs to is not in the kernel: records get it from the
@@ -29,6 +34,7 @@ use std::collections::BTreeMap;
 
 use crate::action::{Action, Verdict};
 use crate::canon::Sha256Hex;
+use crate::ccindex::TableIndex;
 use crate::compile::intervals::{RangeSource, flatten4, flatten6};
 use crate::country::{CountryCode, ProtectedCountries};
 use crate::dataset::{CountryRanges, DatasetRanges};
@@ -93,14 +99,10 @@ fn build_chains(shape: &PolicyShape) -> Vec<ChainPlan> {
     chains
 }
 
-/// The intervals of `flat` whose source `keep` selects, merged where they touch (`flat` is
-/// sorted and disjoint).
-fn select<R: Interval>(flat: Vec<(R, RangeSource)>, keep: impl Fn(RangeSource) -> bool) -> Vec<R> {
+/// `ranges` (sorted and disjoint), merged where they touch.
+fn merge<R: Interval>(ranges: impl Iterator<Item = R>) -> Vec<R> {
     let mut out: Vec<R> = Vec::new();
-    for (range, source) in flat {
-        if !keep(source) {
-            continue;
-        }
+    for range in ranges {
         if let Some(previous) = out.last_mut()
             && R::checked_next(previous.last()) == Some(range.first())
         {
@@ -110,6 +112,25 @@ fn select<R: Interval>(flat: Vec<(R, RangeSource)>, keep: impl Fn(RangeSource) -
         out.push(range);
     }
     out
+}
+
+/// The intervals of `flat` whose source `keep` selects, merged where they touch.
+fn select<R: Interval>(flat: Vec<(R, RangeSource)>, keep: impl Fn(RangeSource) -> bool) -> Vec<R> {
+    merge(
+        flat.into_iter()
+            .filter(|(_, source)| keep(*source))
+            .map(|(range, _)| range),
+    )
+}
+
+/// True when the verdict of `source` under `shape` is not the default one. (The shape accepts
+/// every protected country, whatever its default.)
+fn is_exception(shape: &PolicyShape, source: RangeSource) -> bool {
+    let verdict = match source {
+        RangeSource::Static => Verdict::Accept,
+        RangeSource::Country(code) => shape.verdict(code),
+    };
+    verdict != shape.default
 }
 
 /// The range lists of `countries` in one family (`pick`), in the order given.
@@ -137,7 +158,35 @@ pub struct TablePlan {
     chains: Vec<ChainPlan>,
 }
 
-/// Compile the table (see the module contract).
+/// The elements of the four interval sets.
+struct Elements {
+    always4: Vec<Range4>,
+    always6: Vec<Range6>,
+    src4: Vec<Range4>,
+    src6: Vec<Range6>,
+}
+
+/// The plan of `shape` over the dataset `dataset_sha256` with `elements`.
+fn assemble(
+    dataset_sha256: &Sha256Hex,
+    shape: &PolicyShape,
+    logging: LogSettings,
+    elements: Elements,
+) -> TablePlan {
+    TablePlan {
+        dataset_sha256: dataset_sha256.clone(),
+        policy_hash: shape_hash(shape, dataset_sha256),
+        default: shape.default,
+        logging,
+        always4: elements.always4,
+        always6: elements.always6,
+        src4: elements.src4,
+        src6: elements.src6,
+        chains: build_chains(shape),
+    }
+}
+
+/// Compile the table from the ranges of a dataset (see the module contract).
 pub fn compile(
     dataset: &DatasetRanges,
     rules: &BTreeMap<CountryCode, Action>,
@@ -146,7 +195,6 @@ pub fn compile(
 ) -> Result<TablePlan, CoreError> {
     let catalog = dataset.catalog();
     let shape = policy_shape(rules, &catalog, protected)?;
-    let policy_hash = shape_hash(&shape, &dataset.sha256);
 
     let always: Vec<(CountryCode, &CountryRanges)> = protected
         .iter()
@@ -171,25 +219,36 @@ pub fn compile(
     src6.push((RangeSource::Static, &statics6));
     src6.extend(country_lists(&participating, |ranges| &ranges.v6));
 
-    // The shape accepts every protected country, whatever its default.
-    let is_exception = |source: RangeSource| {
-        let verdict = match source {
-            RangeSource::Static => Verdict::Accept,
-            RangeSource::Country(code) => shape.verdict(code),
-        };
-        verdict != shape.default
-    };
-    Ok(TablePlan {
-        dataset_sha256: dataset.sha256.clone(),
-        chains: build_chains(&shape),
-        policy_hash,
-        default: shape.default,
-        logging,
+    let exception = |source| is_exception(&shape, source);
+    let elements = Elements {
         always4: select(flatten4(&always4), |_| true),
         always6: select(flatten6(&always6), |_| true),
-        src4: select(flatten4(&src4), is_exception),
-        src6: select(flatten6(&src6), is_exception),
-    })
+        src4: select(flatten4(&src4), exception),
+        src6: select(flatten6(&src6), exception),
+    };
+    Ok(assemble(&dataset.sha256, &shape, logging, elements))
+}
+
+/// Compile the table from the country index of a dataset: the same plan as `compile` of its
+/// ranges (see the module contract). Each source is decided once.
+pub fn compile_index(
+    index: &TableIndex,
+    rules: &BTreeMap<CountryCode, Action>,
+    protected: &ProtectedCountries,
+    logging: LogSettings,
+) -> Result<TablePlan, CoreError> {
+    let shape = policy_shape(rules, index.catalog(), protected)?;
+    let always = index.by_token(
+        |source| matches!(source, RangeSource::Country(code) if protected.contains(code)),
+    );
+    let exceptions = index.by_token(|source| is_exception(&shape, source));
+    let elements = Elements {
+        always4: merge(index.intervals4(&always)),
+        always6: merge(index.intervals6(&always)),
+        src4: merge(index.intervals4(&exceptions)),
+        src6: merge(index.intervals6(&exceptions)),
+    };
+    Ok(assemble(index.dataset_sha256(), &shape, logging, elements))
 }
 
 fn count(len: usize) -> u64 {

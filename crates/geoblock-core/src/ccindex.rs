@@ -1,36 +1,46 @@
 //! Contract: the country index: which token (`STATIC`, a country code, or `UNKNOWN`) a log
-//! record carries for a source address, and the index file format.
+//! record carries for a source address, the intervals a table can be compiled from
+//! (`compile::plan::compile_index`), and the index file format.
 //! Inputs: the ranges of a dataset (`build`), or the bytes of an index file (`decode`).
-//! Outputs: `CountryIndex` with `token(addr)`; `encode()` bytes.
+//! Outputs: `CountryIndex` with `token(addr)`; `encode()` bytes; `TableIndex`.
 //! Invariants:
 //! - precedence where ranges overlap: the static networks first, then the countries in
 //!   ascending code order (the order the dataset lists them); an address in no range is
 //!   `UNKNOWN`; the index does not depend on the policy or on the protected countries;
 //! - intervals are sorted by first address and pairwise disjoint in each family; a lookup is
 //!   one binary search;
-//! - file layout (little endian): magic `NGBCIDX2`, the dataset SHA-256 as 64 hex characters,
-//!   `u16` token count, 8 zero-padded bytes per token, `u32` IPv4 and `u32` IPv6 interval counts,
-//!   IPv4 first addresses, last addresses (`u32` each) and token ids (`u16`), the same for IPv6
-//!   (`u128` addresses), then the SHA-256 (32 raw bytes) of everything before it;
+//! - the index records whether its sources are disjoint: no address belongs to two countries,
+//!   or to a country and a static network. Only then does the precedence above decide nothing,
+//!   and the index gives the same table as the ranges under every policy, although a table
+//!   asks the protected countries first and leaves some countries out. `TableIndex` is the
+//!   proof: it exists only for a disjoint index whose countries, and the families each has
+//!   ranges in, are exactly those of the catalog it was asked for;
+//! - file layout (little endian): magic `NGBCIDX3`, the dataset SHA-256 as 64 hex characters,
+//!   one byte (1 when the sources are disjoint, else 0), `u16` token count, 8 zero-padded bytes
+//!   per token, `u32` IPv4 and `u32` IPv6 interval counts, IPv4 first addresses, last addresses
+//!   (`u32` each) and token ids (`u16`), the same for IPv6 (`u128` addresses), then the SHA-256
+//!   (32 raw bytes) of everything before it;
 //! - `decode` returns `None` for anything `encode` would not have written (wrong magic, length,
-//!   checksum, token text, token id, interval order), so a damaged file is rebuilt, never
-//!   trusted; `decode(encode(x)) == x`;
+//!   checksum, disjoint byte, token text, token id, interval order), so a damaged file is
+//!   rebuilt, never trusted; `decode(encode(x)) == x`;
 //! - the file is keyed by the dataset only, so the magic also names the static networks it
-//!   was built with: `NGBCIDX1` (4.1.0 and older) included Cloudflare's ranges, and a file of
-//!   the same dataset written by such a release is rebuilt, never trusted.
+//!   was built with: `NGBCIDX1` (4.1.0 and older) included Cloudflare's ranges, `NGBCIDX2`
+//!   (4.2.0) had no disjoint byte, and a file of the same dataset written by such a release
+//!   is rebuilt, never trusted.
 //!
 //! Must not: do I/O, or resolve a lookup through anything but the interval arrays; keep the
 //! magic when the static networks change.
 
 use std::collections::BTreeMap;
+use std::iter;
 
 use sha2::{Digest, Sha256};
 
 use crate::canon::Sha256Hex;
-use crate::compile::intervals::{RangeSource, flatten4, flatten6};
+use crate::compile::intervals::{RangeSource, flatten};
 use crate::country::CountryCode;
-use crate::dataset::DatasetRanges;
-use crate::net::{Addr, Range4, Range6};
+use crate::dataset::{CatalogCounts, DatasetRanges};
+use crate::net::{Addr, Family, Interval, Range4, Range6};
 use crate::statics::{static_ranges4, static_ranges6};
 
 /// Token of an address in no range of the index.
@@ -39,8 +49,9 @@ pub const TOKEN_UNKNOWN: &str = "UNKNOWN";
 pub const TOKEN_STATIC: &str = "STATIC";
 
 /// Format and static networks of the file: `NGBCIDX1` files (4.1.0 and older) count
-/// Cloudflare's ranges as `STATIC`, so they are rebuilt rather than read.
-const MAGIC: &[u8; 8] = b"NGBCIDX2";
+/// Cloudflare's ranges as `STATIC` and `NGBCIDX2` files (4.2.0) do not say whether the sources
+/// are disjoint, so both are rebuilt rather than read.
+const MAGIC: &[u8; 8] = b"NGBCIDX3";
 const TOKEN_WIDTH: usize = 8;
 const DIGEST_LEN: usize = 32;
 
@@ -87,6 +98,8 @@ impl Token {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct CountryIndex {
     dataset_sha256: Sha256Hex,
+    /// No address belongs to two different sources.
+    disjoint: bool,
     tokens: Vec<Token>,
     first4: Vec<u32>,
     last4: Vec<u32>,
@@ -158,10 +171,13 @@ impl CountryIndex {
                 RangeSource::Country(code) => ids.get(&code).copied().unwrap_or(0),
             }
         };
-        let flat4 = flatten4(&sources4);
-        let flat6 = flatten6(&sources6);
+        let flat4 = flatten(&sources4);
+        let flat6 = flatten(&sources6);
+        let disjoint = flat4.disjoint && flat6.disjoint;
+        let (flat4, flat6) = (flat4.intervals, flat6.intervals);
         CountryIndex {
             dataset_sha256: dataset.sha256.clone(),
+            disjoint,
             first4: flat4.iter().map(|(range, _)| range.first()).collect(),
             last4: flat4.iter().map(|(range, _)| range.last()).collect(),
             token4: flat4.iter().map(|(_, source)| id(*source)).collect(),
@@ -182,6 +198,40 @@ impl CountryIndex {
     #[must_use]
     pub fn interval_counts(&self) -> (usize, usize) {
         (self.first4.len(), self.first6.len())
+    }
+
+    /// The index as the source of a table for the dataset `catalog` describes; `None` when
+    /// it could give another table than the ranges (see the module contract).
+    #[must_use]
+    pub fn into_table_index(self, catalog: &CatalogCounts) -> Option<TableIndex> {
+        (self.disjoint && self.describes(catalog)).then(|| TableIndex {
+            index: self,
+            catalog: catalog.clone(),
+        })
+    }
+
+    /// True when the tokens are `STATIC` and the countries of `catalog`, in the order `build`
+    /// gives them ids, and each country has intervals in exactly the families in which
+    /// `catalog` counts ranges for it. (No country of a disjoint index is hidden by another
+    /// source, so ranges and intervals go together.)
+    fn describes(&self, catalog: &CatalogCounts) -> bool {
+        let countries = catalog.counts.keys();
+        let expected = iter::once(TOKEN_STATIC).chain(countries.clone().map(CountryCode::as_str));
+        let used = |ids: &[u16]| {
+            let mut used = vec![false; self.tokens.len()];
+            for id in ids {
+                if let Some(used) = used.get_mut(usize::from(*id)) {
+                    *used = true;
+                }
+            }
+            used
+        };
+        let families = used(&self.token4).into_iter().zip(used(&self.token6));
+        self.tokens.iter().map(Token::as_str).eq(expected)
+            && countries.zip(families.skip(1)).all(|(code, (v4, v6))| {
+                catalog.has_family(*code, Family::V4) == v4
+                    && catalog.has_family(*code, Family::V6) == v6
+            })
     }
 
     fn token_text(&self, id: Option<&u16>) -> &str {
@@ -225,7 +275,7 @@ impl CountryIndex {
         let mut out = Vec::with_capacity(
             MAGIC.len()
                 + 64
-                + 10
+                + 11
                 + self.tokens.len() * TOKEN_WIDTH
                 + n4 * 10
                 + n6 * 34
@@ -233,6 +283,7 @@ impl CountryIndex {
         );
         out.extend_from_slice(MAGIC);
         out.extend_from_slice(self.dataset_sha256.as_str().as_bytes());
+        out.push(u8::from(self.disjoint));
         out.extend_from_slice(
             &u16::try_from(self.tokens.len())
                 .unwrap_or(u16::MAX)
@@ -272,6 +323,11 @@ impl CountryIndex {
             return None;
         }
         let dataset_sha256 = Sha256Hex::parse(core::str::from_utf8(reader.take(64)?).ok()?).ok()?;
+        let disjoint = match reader.take(1)? {
+            [0] => false,
+            [1] => true,
+            _ => return None,
+        };
         let token_count = usize::from(reader.u16()?);
         let tokens: Vec<Token> = reader
             .take(token_count.checked_mul(TOKEN_WIDTH)?)?
@@ -284,6 +340,7 @@ impl CountryIndex {
         let n6 = usize::try_from(reader.u32()?).ok()?;
         let index = CountryIndex {
             dataset_sha256,
+            disjoint,
             first4: reader.column(n4, u32::from_le_bytes)?,
             last4: reader.column(n4, u32::from_le_bytes)?,
             token4: reader.column(n4, u16::from_le_bytes)?,
@@ -306,6 +363,70 @@ impl CountryIndex {
                 index.tokens.len(),
             );
         sound.then_some(index)
+    }
+}
+
+/// An index that gives the same table as the ranges of its dataset, with the catalog it was
+/// checked against. Only `CountryIndex::into_table_index` makes one.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct TableIndex {
+    index: CountryIndex,
+    catalog: CatalogCounts,
+}
+
+/// The intervals whose token id `kept` marks, ascending.
+fn kept_intervals<'a, R: Interval>(
+    first: &'a [R::Addr],
+    last: &'a [R::Addr],
+    token: &'a [u16],
+    kept: &'a [bool],
+) -> impl Iterator<Item = R> + 'a {
+    first
+        .iter()
+        .zip(last)
+        .zip(token)
+        .filter(|(_, id)| kept.get(usize::from(**id)).is_some_and(|kept| *kept))
+        .map(|((first, last), _)| R::spanning(*first, *last))
+}
+
+impl TableIndex {
+    /// The dataset the index was built from.
+    #[must_use]
+    pub fn dataset_sha256(&self) -> &Sha256Hex {
+        &self.index.dataset_sha256
+    }
+
+    /// The catalog of the dataset.
+    #[must_use]
+    pub fn catalog(&self) -> &CatalogCounts {
+        &self.catalog
+    }
+
+    /// `keep` of every source, by token id (`describes`: `STATIC`, then the countries of the
+    /// catalog ascending).
+    pub(crate) fn by_token(&self, keep: impl Fn(RangeSource) -> bool) -> Vec<bool> {
+        iter::once(RangeSource::Static)
+            .chain(
+                self.catalog
+                    .counts
+                    .keys()
+                    .copied()
+                    .map(RangeSource::Country),
+            )
+            .map(keep)
+            .collect()
+    }
+
+    /// The IPv4 intervals of the sources `kept` (`by_token`) marks, ascending.
+    pub(crate) fn intervals4<'a>(&'a self, kept: &'a [bool]) -> impl Iterator<Item = Range4> + 'a {
+        let index = &self.index;
+        kept_intervals(&index.first4, &index.last4, &index.token4, kept)
+    }
+
+    /// The IPv6 intervals of the sources `kept` (`by_token`) marks, ascending.
+    pub(crate) fn intervals6<'a>(&'a self, kept: &'a [bool]) -> impl Iterator<Item = Range6> + 'a {
+        let index = &self.index;
+        kept_intervals(&index.first6, &index.last6, &index.token6, kept)
     }
 }
 
@@ -442,8 +563,48 @@ mod tests {
         assert_eq!(CountryIndex::decode(&resum(body)), None);
         // A lower-case token.
         let mut body = bytes[..body_len].to_vec();
-        body[8 + 64 + 2] = b's';
+        body[8 + 64 + 1 + 2] = b's';
         assert_eq!(CountryIndex::decode(&resum(body)), None);
+        // The disjoint byte: 1 as written, 0 is another index, nothing else is one.
+        assert_eq!(bytes[8 + 64], 1);
+        for value in 0..=u8::MAX {
+            let mut body = bytes[..body_len].to_vec();
+            body[8 + 64] = value;
+            let decoded = CountryIndex::decode(&resum(body));
+            assert_eq!(decoded.is_some(), value <= 1, "{value}");
+            assert_eq!(decoded.as_ref() == Some(&index), value == 1, "{value}");
+        }
+        // The formats before this one.
+        for magic in [b"NGBCIDX1", b"NGBCIDX2"] {
+            let mut body = bytes[..body_len].to_vec();
+            body[..8].copy_from_slice(magic);
+            assert_eq!(CountryIndex::decode(&resum(body)), None);
+        }
+    }
+
+    #[test]
+    fn a_table_index_needs_the_catalog_of_its_own_dataset() {
+        let data = dataset(&[
+            ("KR", &["192.0.2.0/24"], &["2001:db8:1::/48"]),
+            ("US", &["198.51.100.0/24"], &[]),
+        ]);
+        let index = CountryIndex::build(&data);
+        let gives = |rows: &[(&str, u64, u64)]| {
+            let catalog = rows
+                .iter()
+                .map(|&(code, v4, v6)| (cc(code), v4, v6))
+                .collect();
+            index.clone().into_table_index(&catalog).is_some()
+        };
+        assert!(index.clone().into_table_index(&data.catalog()).is_some());
+        assert!(gives(&[("KR", 1, 1), ("US", 1, 0)]));
+        // A country more, one less, another one, and a family the index has no ranges for
+        // (a protected country could otherwise end up without its set).
+        assert!(!gives(&[("JP", 1, 1), ("KR", 1, 1), ("US", 1, 0)]));
+        assert!(!gives(&[("KR", 1, 1)]));
+        assert!(!gives(&[("JP", 1, 1), ("US", 1, 0)]));
+        assert!(!gives(&[("KR", 1, 1), ("US", 1, 1)]));
+        assert!(!gives(&[("KR", 0, 1), ("US", 1, 0)]));
     }
 
     fn reference(dataset: &DatasetRanges, addr: u32) -> String {

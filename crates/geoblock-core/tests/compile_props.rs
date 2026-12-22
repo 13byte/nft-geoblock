@@ -11,7 +11,9 @@
 //! country is always accepted; every plan renders under every log setting. The country a record
 //! carries (`ccindex::CountryIndex`) is the code of the model's log token wherever the model
 //! names a country that is the first to list the address, `STATIC` inside a static network and
-//! `UNKNOWN` outside every range.
+//! `UNKNOWN` outside every range. The same index gives `compile`'s plan, complete and after a
+//! round trip through its file form, for every dataset in which no address has two sources
+//! (countries, static networks), and no plan for any other.
 //! Inputs: generated cases. Outputs: test failures with the shrunk case.
 //! Must not: share logic with the code under test beyond public types.
 
@@ -22,7 +24,7 @@ use std::collections::BTreeMap;
 use geoblock_core::action::{Action, Verdict};
 use geoblock_core::canon::sha256_hex;
 use geoblock_core::ccindex::{CountryIndex, TOKEN_STATIC, TOKEN_UNKNOWN};
-use geoblock_core::compile::plan::compile;
+use geoblock_core::compile::plan::{compile, compile_index};
 use geoblock_core::compile::render::render_full;
 use geoblock_core::country::{CountryCode, KR, ProtectedCountries};
 use geoblock_core::dataset::{CountryRanges, DatasetRanges};
@@ -173,6 +175,83 @@ fn disjoint() -> impl Strategy<Value = DatasetRanges> {
             }
             finish(countries)
         })
+}
+
+/// The parts of `[first, last]` outside `holes` (ascending, disjoint); `next`/`prev` step one
+/// address.
+fn outside<A: Copy + Ord>(
+    (first, last): (A, A),
+    holes: &[(A, A)],
+    next: impl Fn(A) -> Option<A>,
+    prev: impl Fn(A) -> Option<A>,
+) -> Vec<(A, A)> {
+    let mut parts = Vec::new();
+    let mut from = Some(first);
+    for &(low, high) in holes
+        .iter()
+        .filter(|hole| hole.0 <= last && hole.1 >= first)
+    {
+        if let (Some(start), Some(end)) = (from, prev(low))
+            && start <= end
+        {
+            parts.push((start, end));
+        }
+        from = next(high);
+    }
+    if let Some(start) = from
+        && start <= last
+    {
+        parts.push((start, last));
+    }
+    parts
+}
+
+/// `dataset` without the addresses of the static networks: ranges that crossed their edge
+/// touch it now.
+fn outside_statics(mut dataset: DatasetRanges) -> DatasetRanges {
+    let mut holes4 = bounds(&static_ranges4(), |r| (r.first(), r.last()));
+    let mut holes6 = bounds(&static_ranges6(), |r| (r.first(), r.last()));
+    holes4.sort_unstable();
+    holes6.sort_unstable();
+    for ranges in dataset.countries.values_mut() {
+        ranges.v4 = bounds(&ranges.v4, |r| (r.first(), r.last()))
+            .into_iter()
+            .flat_map(|r| outside(r, &holes4, |a| a.checked_add(1), |a| a.checked_sub(1)))
+            .filter_map(|(first, last)| Range4::new(first, last))
+            .collect();
+        ranges.v6 = bounds(&ranges.v6, |r| (r.first(), r.last()))
+            .into_iter()
+            .flat_map(|r| outside(r, &holes6, |a| a.checked_add(1), |a| a.checked_sub(1)))
+            .filter_map(|(first, last)| Range6::new(first, last))
+            .collect();
+    }
+    dataset
+}
+
+/// True when no address is in the ranges of two countries or of a country and the static
+/// networks, by comparing every pair of lists.
+fn one_source_each(dataset: &DatasetRanges) -> bool {
+    let four = dataset.countries.values().map(|ranges| ranges.v4.clone());
+    let six = dataset.countries.values().map(|ranges| ranges.v6.clone());
+    let lists4: Vec<_> = std::iter::once(static_ranges4())
+        .chain(four)
+        .map(|list| bounds(&list, |r| (r.first(), r.last())))
+        .collect();
+    let lists6: Vec<_> = std::iter::once(static_ranges6())
+        .chain(six)
+        .map(|list| bounds(&list, |r| (r.first(), r.last())))
+        .collect();
+    let apart4 = |i: usize| {
+        lists4[..i]
+            .iter()
+            .all(|list| disjoint_from(list, &lists4[i]))
+    };
+    let apart6 = |i: usize| {
+        lists6[..i]
+            .iter()
+            .all(|list| disjoint_from(list, &lists6[i]))
+    };
+    (0..lists4.len()).all(|i| apart4(i) && apart6(i))
 }
 
 fn finish(countries: BTreeMap<CountryCode, CountryRanges>) -> DatasetRanges {
@@ -404,6 +483,40 @@ proptest! {
         prop_assert_eq!(script.as_str().contains("set acc4"), logging.accept_rate.is_some());
     }
 
+    /// A table compiled from the index file against one compiled from the ranges.
+    #[test]
+    fn the_index_gives_the_plan_of_the_ranges_or_none(
+        dataset in prop_oneof![
+            1 => dataset_strategy(),
+            2 => disjoint().prop_map(outside_statics),
+        ],
+        picks in prop::collection::vec((0_usize..8, any::<bool>()), 0..9),
+        protect in prop::collection::vec(0_usize..8, 0..4),
+        logging in log_settings(),
+    ) {
+        let index = CountryIndex::decode(&CountryIndex::build(&dataset).encode());
+        prop_assert!(index.is_some());
+        let index = index.and_then(|index| index.into_table_index(&dataset.catalog()));
+        prop_assert_eq!(index.is_some(), one_source_each(&dataset));
+        let Some(index) = index else { return Ok(()) };
+        let protected = protected_for(&dataset, &protect);
+        // The drawn rules, and three that give both defaults in every case: everything
+        // blocked, everything allowed, everything allowed but one country.
+        let all = |action| -> BTreeMap<CountryCode, Action> {
+            dataset.countries.keys().map(|code| (*code, action)).collect()
+        };
+        let mut all_but_one = all(Action::Allow);
+        if let Some(code) = dataset.countries.keys().find(|code| !protected.contains(**code)) {
+            all_but_one.insert(*code, Action::Block);
+        }
+        let drawn = rules_for(&dataset, &picks);
+        for rules in [drawn, all(Action::Block), all(Action::Allow), all_but_one] {
+            let from_ranges = compile(&dataset, &rules, &protected, logging);
+            prop_assert!(from_ranges.is_ok());
+            prop_assert_eq!(compile_index(&index, &rules, &protected, logging), from_ranges);
+        }
+    }
+
     /// The country of a record against the oracle's log token (see the module contract).
     #[test]
     fn record_country_follows_the_reference_model(
@@ -441,6 +554,82 @@ proptest! {
                 Matched::Default | Matched::Established | Matched::Loopback => {}
             }
         }
+    }
+}
+
+/// KR and US at both ends of both address spaces and touching each other and the static
+/// networks, with `extra` ranges for JP.
+fn edges(extra4: &[&str], extra6: &[&str]) -> DatasetRanges {
+    common::dataset(
+        "edges",
+        &[
+            ("JP", extra4, extra6),
+            (
+                "KR",
+                &[
+                    "0.0.0.0/8",
+                    "9.0.0.0/8",
+                    "198.51.100.0/25",
+                    "255.255.255.255/32",
+                ],
+                &["::/128", "fe00::/9", "2001:db8:1::/48"],
+            ),
+            (
+                "US",
+                // Twice the same, and one inside another.
+                &[
+                    "198.51.100.128/25",
+                    "198.51.100.128/25",
+                    "198.51.100.192/26",
+                ],
+                &["2001:db8::/48", "2001:db8:2::/48", "ffff::/16"],
+            ),
+        ],
+    )
+}
+
+#[test]
+fn an_index_gives_no_table_when_an_address_has_two_sources() {
+    let index_of = |data: &DatasetRanges| {
+        CountryIndex::decode(&CountryIndex::build(data).encode())
+            .and_then(|index| index.into_table_index(&data.catalog()))
+    };
+    let kr = ProtectedCountries::default();
+    let both = ProtectedCountries::new([KR, common::cc("US")]).unwrap_or_default();
+    // Touching ranges, repeats and overlaps within one country, and the ends of the spaces.
+    let data = edges(&["203.0.113.0/24"], &["2001:db8:3::/48"]);
+    let index = index_of(&data);
+    assert!(index.is_some());
+    if let Some(index) = index {
+        for (rules, default) in [
+            (common::rules(&[("US", Action::Block)]), Verdict::Drop),
+            (common::rules(&[("JP", Action::Allow)]), Verdict::Accept),
+        ] {
+            for protected in [&kr, &both] {
+                let plan = compile(&data, &rules, protected, LogSettings::default());
+                assert!(plan.is_ok());
+                if protected == &kr {
+                    assert_eq!(plan.as_ref().map(|p| p.default_verdict()), Ok(default));
+                }
+                let from_index = compile_index(&index, &rules, protected, LogSettings::default());
+                assert_eq!(from_index, plan);
+            }
+        }
+    }
+    // One address of KR, of US, or of a static network, in either family.
+    for (extra4, extra6) in [
+        (&["255.255.255.255/32"][..], &[][..]),
+        (&["198.51.100.200/32"], &[]),
+        (&["10.255.255.255/32"], &[]),
+        (&[], &["::/128"]),
+        (&[], &["2001:db8:2::7/128"]),
+        (&[], &["fc00::/128"]),
+    ] {
+        assert_eq!(
+            index_of(&edges(extra4, extra6)),
+            None,
+            "{extra4:?} {extra6:?}"
+        );
     }
 }
 

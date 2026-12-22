@@ -1,8 +1,9 @@
 //! Contract: read-only script and kernel views: `render` (the script of the desired state),
 //! `check` (`nft -c` of that script), `counters`, `foreign_view`.
 //! Inputs: `Ctx`, `now`. Outputs: `NftScript`, `CheckReport`, counters, `ForeignView`.
-//! Invariants: the store is opened read-only; `check` never commits (`nft -c`); a script nft
-//! evaluated and rejected (status 1 with an error located in the script, `/dev/stdin:LINE:COL`)
+//! Invariants: the script is compiled as an apply compiles it (`source`: from the country index
+//! file, else from the ranges; a missing index file is not written); the store is opened
+//! read-only; `check` never commits (`nft -c`); a script nft evaluated and rejected (status 1 with an error located in the script, `/dev/stdin:LINE:COL`)
 //! is a report with `ok: false` and nft's stderr; every other failure (missing, timeout, signal,
 //! permission, memory, netlink or cache initialisation, an error without a script location)
 //! stays a kernel error.
@@ -10,11 +11,9 @@
 
 use std::time::Instant;
 
-use geoblock_core::compile::plan::compile;
 use geoblock_core::compile::render::render_full;
 use geoblock_core::script::NftScript;
 use geoblock_core::time::UtcSecond;
-use geoblock_dataset::{DatasetError, load_active_dataset};
 use geoblock_kernel::KernelError;
 use geoblock_kernel::foreign::{self, ForeignView};
 use geoblock_kernel::nft::{self, ChainCounters};
@@ -25,6 +24,7 @@ use crate::ctx::Ctx;
 use crate::desired::{count, desired};
 use crate::error::OpsError;
 use crate::report::millis;
+use crate::source::TableSource;
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize)]
 pub struct CheckReport {
@@ -40,18 +40,8 @@ pub struct CheckReport {
 pub fn render(ctx: &Ctx, now: UtcSecond) -> Result<NftScript, OpsError> {
     let store = Store::open_read_only(&ctx.settings)?;
     let desired = desired(&ctx.settings, &store, now)?;
-    let dataset = load_active_dataset(&ctx.settings)?;
-    if &dataset.sha256 != desired.dataset_sha256() {
-        return Err(OpsError::from(DatasetError::InvalidBundle(
-            "the active dataset changed while it was read".to_owned(),
-        )));
-    }
-    Ok(render_full(&compile(
-        &dataset,
-        &desired.view.actions,
-        &ctx.settings.protected,
-        ctx.settings.logging,
-    )?)?)
+    let source = TableSource::load(&ctx.settings, &desired)?;
+    Ok(render_full(&source.compile(&ctx.settings, &desired)?)?)
 }
 
 /// Validate the script with `nft -c` (nothing is committed).

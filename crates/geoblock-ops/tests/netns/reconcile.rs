@@ -1,11 +1,14 @@
-//! Contract: reconcile tiers, policy changes, expiry, drift drills, dataset change and a
-//! failing nft, driven through the public `geoblock-ops` API in a private namespace.
+//! Contract: reconcile tiers, policy changes, expiry, drift drills, dataset change, a
+//! failing nft, and what a full apply compiles the table from (the country index file, or the
+//! ranges when the file is missing, damaged or cannot stand for them), driven through the
+//! public `geoblock-ops` API in a private namespace.
 //! Invariants: every step leaves the foreign view byte-identical; verdicts are proven with
 //! real TCP connections from the peer namespace; nft writes are counted through the shim.
 
 use geoblock_core::canon::Sha256Hex;
 use geoblock_core::country::CountryCode;
 use geoblock_core::duration::DurationSpec;
+use geoblock_dataset::error::Code as DatasetCode;
 use geoblock_kernel::foreign::ForeignView;
 use geoblock_kernel::nft;
 use geoblock_kernel::verify::KernelState;
@@ -14,6 +17,7 @@ use geoblock_ops::{
     ApplyMode, Ctx, ErrorClass, OpsError, PolicyRequest, ReconcileOptions, ReconcileReport,
     VerifyTier, apply_request, doctor, foreign_view, list, reconcile, status,
 };
+use geoblock_state::oplog::OpEvent;
 use geoblock_state::runtime::{FIREWALL_DETAIL, FIREWALL_STATUS, LAST_ERROR};
 use geoblock_state::{Store, clock};
 
@@ -535,5 +539,114 @@ fn interleaved_commits() {
     healthy(&env, t);
     same_foreign(ctx, &foreign);
     eprintln!("ok: interleaved commits");
+    let _ = std::fs::remove_dir_all(&env.dir);
+}
+
+/// The `source` of the last `load_dataset` event of the operation log.
+fn last_source(env: &Env) -> String {
+    let text = std::fs::read_to_string(&env.ctx.settings.ops_log_file).unwrap();
+    let event = text
+        .lines()
+        .map(|line| serde_json::from_str::<OpEvent>(line).unwrap())
+        .rfind(|event| event.step == "load_dataset")
+        .unwrap();
+    assert!(event.ok, "{event:?}");
+    event.detail["source"].as_str().unwrap().to_owned()
+}
+
+#[test]
+#[ignore = "kernel-changing: run through tests/netns/ops/run.sh"]
+fn a_full_apply_reads_the_index_or_the_ranges() {
+    if !enabled() {
+        return;
+    }
+    let env = Env::new("source");
+    let ctx = &env.ctx;
+    listen();
+    let t = clock::now().unix();
+    let force = ReconcileOptions {
+        force_full: true,
+        ..ReconcileOptions::default()
+    };
+    // One forced full apply: where it read the dataset, and its steps from there on.
+    let apply = || {
+        let report = run(&env, force, t);
+        assert_tier(&report, VerifyTier::None, ApplyMode::Full);
+        let steps: Vec<String> = report.apply.steps.into_iter().map(|s| s.name).collect();
+        let first = steps.iter().position(|s| s == "load_dataset").unwrap();
+        (last_source(&env), steps[first..].join(" "))
+    };
+    let from_index = (
+        "index".to_owned(),
+        "load_dataset compile render nft_apply verify record".to_owned(),
+    );
+    let from_ranges = (
+        "ranges".to_owned(),
+        "load_dataset index compile render nft_apply verify record".to_owned(),
+    );
+    let bundle = |file: &str| {
+        std::fs::canonicalize(&ctx.settings.dataset_current)
+            .unwrap()
+            .join(file)
+    };
+
+    // The publication left the index: the ranges are not read, damaged or not.
+    env.publish(&DATASET_A, "a", at(t));
+    let foreign = foreign_view(ctx, false).unwrap();
+    assert_eq!(apply(), from_index);
+    let table = fingerprint(ctx);
+    let (index, ranges) = (bundle("country-index.bin"), bundle("country-ranges.json"));
+    let (good_index, good_ranges) = (
+        std::fs::read(&index).unwrap(),
+        std::fs::read(&ranges).unwrap(),
+    );
+    std::fs::write(&ranges, b"{\"countries\":").unwrap();
+    assert_eq!(apply(), from_index);
+    assert_eq!(fingerprint(ctx), table);
+    assert!(reachable("198.18.16.10") && !reachable("198.18.32.10"));
+    healthy(&env, t);
+
+    // Neither can be used: the apply fails before nft and the table stays.
+    std::fs::write(&index, b"damaged").unwrap();
+    let _ = env.take_nft_calls();
+    let error = reconcile_result(&env, force, t).unwrap_err();
+    assert_eq!(
+        error.code(),
+        Code::Dataset(DatasetCode::InvalidBundle),
+        "{error}"
+    );
+    assert_eq!(writes(&env), 0);
+    assert_eq!(fingerprint(ctx), table);
+    assert!(reachable("198.18.16.10") && !reachable("198.18.32.10"));
+    std::fs::write(&ranges, &good_ranges).unwrap();
+
+    // Without a usable index the ranges give the same table and the index is written again,
+    // for the next apply.
+    for damage in ["damaged", "missing"] {
+        if damage == "missing" {
+            std::fs::remove_file(&index).unwrap();
+        }
+        assert_eq!(apply(), from_ranges, "{damage}");
+        assert_eq!(fingerprint(ctx), table, "{damage}");
+        assert_eq!(std::fs::read(&index).unwrap(), good_index, "{damage}");
+        assert_eq!(apply(), from_index, "{damage}");
+        assert_eq!(fingerprint(ctx), table, "{damage}");
+    }
+
+    // CN, blocked, lists a network of KR too: the index names CN for it, the policy accepts
+    // it. Every apply of this dataset reads the ranges.
+    let mut overlapping = DATASET_A.to_vec();
+    overlapping[1] = (
+        "CN",
+        &["198.18.16.0/24", "198.18.96.0/24", "2001:db8:50::/48"],
+    );
+    env.publish(&overlapping, "overlap", at(t));
+    for _ in 0..2 {
+        assert_eq!(apply(), from_ranges);
+        assert!(reachable("198.18.16.10") && !reachable("198.18.96.10"));
+    }
+    healthy(&env, t);
+    same_foreign(ctx, &foreign);
+    eprintln!("ok: a full apply from the index, from the ranges, from neither");
     let _ = std::fs::remove_dir_all(&env.dir);
 }

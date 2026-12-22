@@ -3,11 +3,12 @@
 #   empty namespace (no table), run by tests/netns/cli/run.sh through run-in-netns.sh.
 #   Inputs: $1 = nft-geoblock binary, $2 = results file, $3 = good|corrupt.
 #     good: a valid dataset and stored policy -> the policy table (mode full), status exit 0.
-#     corrupt: the published country-ranges.json is damaged -> the rescue table (mode rescue,
-#     degraded): only established, lo, private sources and the sshd ports (shim:
-#     22) pass; status exit 3. Checked by listing markers and by real connections from the
-#     peer namespace with `nft-geoblock admin probe-tcp` (KR and US sources to port 22 connect, to
-#     port 2222 do not; a private source connects to both).
+#     corrupt: the published country-ranges.json and country-index.bin (a table can be
+#     compiled from either) are damaged -> the rescue table (mode rescue, degraded): only
+#     established, lo, private sources and the sshd ports (shim: 22) pass; status exit 3.
+#     Checked by listing markers and by real connections from the peer namespace with
+#     `nft-geoblock admin probe-tcp` (KR and US sources to port 22 connect, to port 2222 do
+#     not; a private source connects to both).
 #     Foreign objects (rust_state.sh ngbr_foreign_setup) are created first; the foreign view
 #     is compared with its baseline after every step.
 #   Outputs: result lines on stdout and appended to $2, closed by
@@ -77,6 +78,7 @@ if [[ "${variant}" == corrupt ]]; then
     file="${GEOBLOCK_VAR_DIR}/datasets/${sha}/country-ranges.json"
     chmod u+w "${file}"
     printf '{"countries":' > "${file}"
+    printf 'damaged' > "${GEOBLOCK_VAR_DIR}/datasets/${sha}/country-index.bin"
 fi
 
 python3 "${netns}/availability_probe.py" listen --port 22 > /dev/null &

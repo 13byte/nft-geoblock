@@ -31,6 +31,7 @@ mod record;
 mod recover;
 mod render;
 mod report;
+mod source;
 mod sshguard;
 mod status;
 mod steplog;

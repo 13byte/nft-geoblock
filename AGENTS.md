@@ -57,8 +57,13 @@ the compatibility tests it is called the oracle.
   access to the state directory: it only reads the active dataset and writes the log
   directory.
 - One file per dataset bundle that is not part of the bundle's identity:
-  `datasets/<sha256>/country-index.bin`, the lookup index the log daemon reads, written at
-  publication (and by an apply when missing); the daemon rebuilds it in memory from the
+  `datasets/<sha256>/country-index.bin`, the country index that the log daemon looks sources
+  up in and a full apply compiles the table from (`render` and `check` too), so an apply does
+  not read `country-ranges.json`. It is written at publication, and by an apply that found it
+  missing, damaged or of an older format. Then, and always for a dataset in which an address
+  belongs to two countries or to a country and a private network, an apply reads the ranges
+  and validates the whole bundle; the step `load_dataset` of the operation log names what was
+  read (`source`: `index` or `ranges`). The daemon rebuilds the index in memory from the
   ranges when the file is absent or damaged.
 - The installation, written only by `admin install` (`docs/install.md`):
   `/usr/local/nft-geoblock/releases/<sha256>/bin/nft-geoblock`, the link
@@ -92,6 +97,7 @@ to the host when `early` sees it. UDP to such a port and traffic routed without 
 | No change locks out a live SSH session unasked | `geoblock_ops::sshguard` (every policy command inside the store transaction, the first apply of a protected set in `reconcile_locked`); `--allow-lockout` is the only way past; `tests/netns/cli/config.sh` with real sessions |
 | An upgraded host without a configuration file filters as before | `ProtectedCountries::default()` and `SanityLimits::builtin` (`KR`, the oracle's limits), `NftProof::protected_field` (a default proof keeps its exact form), the committed vectors and goldens |
 | The kernel holds only the exceptions to the default verdict, and no address changes its verdict for it (addresses outside the dataset included) | `geoblock_core::compile::plan` (one interval set `src<f>` per family: allowed ranges, the protected ones included, under a drop default; blocked ranges without the protected ones under an accept default; merged; the set `always<f>` of the protected countries comes first in `input` as an independent guarantee), the property tests below (every address class, both defaults), `crates/geoblock-core/tests/model_table.rs` |
+| A table compiled from the country index equals the one compiled from the ranges | `geoblock_core::ccindex::TableIndex` (the only input of `compile_index`; made only from an index in which no address has two sources, for a catalog with the same countries and families), `geoblock_ops::source` (the one way `apply`, `render` and `check` get a plan: dataset SHA-256, metadata and policy hash must agree, else the ranges), the property test `the_index_gives_the_plan_of_the_ranges_or_none`, `crates/geoblock-ops/tests/views.rs`, `reconcile::a_full_apply_reads_the_index_or_the_ranges` in the `ops` suite |
 | The chain `early` drops nothing `input` would accept for a new connection, and drops every new TCP connection to the host that `input` would; both count, log and limit in the same chain, and a packet passes only one of them | `geoblock_core::compile::render` (one set lookup, in `src<f>`), the property test `compiled_plan_equals_reference_model` (`common::early` against `common::lookup`, `always<f>` against `src<f>`), `crates/geoblock-ops/tests/netns/early.rs` (real packets, both defaults, both families, every counter accounted for) |
 | A packet record carries the verdict of the rule that logged it and the country of its source | `geoblock_ops::logd::record` (verdict from the nflog prefix, `cc` from `geoblock_core::ccindex` of the active dataset), `crates/geoblock-core/tests/log_records.rs` (the 3.0 records as vectors), `logd::records_packets_with_their_country` and `tests/netns/cli/logd.sh` (real packets through the applied table) |
 | Lost log messages are counted, never silent | `geoblock_kernel::nflog` (sequence numbers per group, `ENOBUFS`), `geoblock_ops::logd` (`lost` events), `doctor` (`log_records_lost`) |
@@ -122,10 +128,10 @@ Everything that changes a kernel runs inside `unshare --net --mount` through
 
 - `kernel`: netlink dumps, fingerprints, verification, the foreign view while the owned table
   changes.
-- `ops`: apply tiers, drift drills, rescue, state compatibility (a second reader of the
-  database, `tests/netns/ops/state_reader.py`), and the log daemon against the applied table
-  (records with their country, a new dataset's index, rotation, a second listener refused, a
-  drop-log rate), and the chain `early` (blocked connections dropped before connection
+- `ops`: apply tiers, drift drills, applies from the country index and from the ranges, rescue,
+  state compatibility (a second reader of the database, `tests/netns/ops/state_reader.py`), and
+  the log daemon against the applied table (records with their country, a new dataset's index,
+  rotation, a second listener refused, a drop-log rate), and the chain `early` (blocked connections dropped before connection
   tracking, published ports, routed traffic, the host's own connections).
 - `availability`: a prober connects from a protected-country source during every kind of change.
 - `cli`: the boot path and CLI scenarios of the `nft-geoblock` binary in a namespace, the
@@ -191,6 +197,7 @@ The operator reference is in `docs/`; agents use the same commands with `--json`
 | Effective rules, policy shape, policy hash | `crates/geoblock-core/src/policy/` |
 | Reference verdict model (the specification) | `crates/geoblock-core/src/verdict.rs` |
 | Interval flattening, table plan, nft script text | `crates/geoblock-core/src/compile/` |
+| What a table is compiled from: the country index file or the validated ranges | `crates/geoblock-ops/src/source.rs` |
 | Script type and owned-table validation | `crates/geoblock-core/src/script.rs` |
 | Digest of an interval set (compiled plan against kernel dump) | `crates/geoblock-core/src/setdigest.rs` |
 | Packet log record (JSONL), packet facts, country index | `crates/geoblock-core/src/{logline,packet,ccindex}.rs` |
