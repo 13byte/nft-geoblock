@@ -5,23 +5,28 @@
 //! table with the policy. Unknown sshd ports install nothing and fail the boot. A failure after
 //! the full apply committed keeps the committed table. A first apply that would lock out a
 //! live SSH session installs nothing at all (neither the policy nor the rescue table); once a
-//! table was applied, a boot never looks at sessions.
+//! table was applied, a boot never looks at sessions. `boot_rescue` (the configuration could
+//! not be loaded): the same rescue table without opening the policy database; a busy lock and a
+//! table that is present, at the first look or only under the lock, return the configuration
+//! error with nothing installed or changed.
 
 use std::process::{Child, Command};
 
 use geoblock_core::canon::Sha256Hex;
 use geoblock_dataset::error::Code as DatasetCode;
 use geoblock_kernel::nft;
-use geoblock_ops::{ApplyMode, BootReport, Code, Ctx, OpsError, boot_restore, foreign_view};
+use geoblock_ops::{
+    ApplyMode, BootReport, Code, Ctx, OpsError, boot_rescue, boot_restore, foreign_view,
+};
 use geoblock_state::error::Code as StateCode;
 use geoblock_state::runtime::{FIREWALL_DETAIL, FIREWALL_STATUS};
-use geoblock_state::{Store, clock};
+use geoblock_state::{StateError, Store, clock};
 
 use geoblock_kernel::sessions::SshSession;
 use geoblock_kernel::sessions::fixture::write_live;
 
 use crate::reconcile::DATASET_A;
-use crate::support::{Env, HOST4, at, enabled, listen, reachable, sh};
+use crate::support::{Env, HOST4, Hook, at, enabled, listen, reachable, sh};
 
 fn boot(env: &Env) -> Result<BootReport, OpsError> {
     boot_with(env, &env.ctx)
@@ -30,6 +35,21 @@ fn boot(env: &Env) -> Result<BootReport, OpsError> {
 fn boot_with(env: &Env, ctx: &Ctx) -> Result<BootReport, OpsError> {
     let mut log = env.oplog("boot-restore");
     let result = boot_restore(ctx, &mut log, clock::now());
+    log.finish(
+        result.is_ok(),
+        result.as_ref().err().map(|error| error.code().as_str()),
+    );
+    result
+}
+
+/// The boot of a host whose configuration file cannot be used.
+fn boot_unconfigured(env: &Env, ctx: &Ctx) -> Result<BootReport, OpsError> {
+    let mut log = env.oplog("boot-restore");
+    let error = OpsError::from(StateError::InvalidConfig {
+        path: "/x/config.toml".into(),
+        message: "unknown key x".to_owned(),
+    });
+    let result = boot_rescue(ctx, &mut log, error);
     log.finish(
         result.is_ok(),
         result.as_ref().err().map(|error| error.code().as_str()),
@@ -212,6 +232,85 @@ fn rescue_when_absent_and_untouched_when_present() {
     assert!(reachable("198.18.16.10"));
     assert_eq!(foreign_view(ctx, false).unwrap(), foreign);
     eprintln!("ok: rescue paths, busy writer, untouched present table, restore over rescue");
+    let _ = std::fs::remove_dir_all(&env.dir);
+}
+
+#[test]
+#[ignore = "kernel-changing: run through tests/netns/ops/run.sh"]
+fn a_boot_without_a_configuration_installs_the_rescue_table_only() {
+    if !enabled() {
+        return;
+    }
+    let env = Env::new("boot-unconfigured");
+    listen();
+    let foreign = foreign_view(&env.ctx, false).unwrap();
+    // A database path at which nothing exists: the rescue must not notice, nor create it.
+    let mut ctx = env.ctx.clone();
+    let stray = env.dir.join("stray");
+    std::fs::create_dir(&stray).unwrap();
+    ctx.settings.db_path = stray.join("rules.db");
+    let invalid = Code::State(StateCode::InvalidConfig);
+
+    // Another writer is at work: nothing is installed, and the configuration is the error.
+    env.publish(&DATASET_A, "a", at(clock::now().unix()));
+    let mut holder = hold_lock(&ctx);
+    let busy = boot_unconfigured(&env, &ctx);
+    let _ = holder.kill();
+    let _ = holder.wait();
+    assert_eq!(busy.unwrap_err().code(), invalid);
+    assert!(owned(&ctx).is_none(), "a busy writer must not be raced");
+
+    // Unknown sshd ports: nothing is installed and the boot fails.
+    let mut blind = ctx.clone();
+    blind.programs.sshd = "/bin/false".into();
+    let failed = boot_unconfigured(&env, &blind).unwrap_err();
+    assert_eq!(failed.code(), Code::RescueFailed);
+    assert!(failed.to_string().contains("invalid_config: "), "{failed}");
+    assert!(owned(&ctx).is_none());
+
+    // A table that appears between the first look and the lock belongs to another writer.
+    let seen = env.dir.join("seen");
+    env.hook(
+        Hook::OnOwnedList,
+        &format!(
+            "if [[ -e {seen} ]]; then {nft} add table inet geoblock; else touch {seen}; fi\n",
+            seen = seen.display(),
+            nft = env.real_nft,
+        ),
+    );
+    let raced = boot_unconfigured(&env, &ctx);
+    env.unhook(Hook::OnOwnedList);
+    assert_eq!(raced.unwrap_err().code(), invalid);
+    let listing = nft::list_owned(&ctx.programs).unwrap().unwrap();
+    assert!(!nft::markers(&listing.text).rescue, "{}", listing.text);
+    drop_table();
+
+    // The rescue table, and a second boot that leaves it alone.
+    assert_rescue(
+        &ctx,
+        &boot_unconfigured(&env, &ctx).unwrap(),
+        "invalid_config",
+    );
+    assert!(reachable("10.1.2.3") && !reachable("198.18.16.10"));
+    let rescue = owned(&ctx);
+    assert_eq!(boot_unconfigured(&env, &ctx).unwrap_err().code(), invalid);
+    assert_eq!(owned(&ctx), rescue);
+
+    // The policy table is left alone too, and so is a kernel that cannot be read.
+    boot(&env).unwrap();
+    let policy = owned(&ctx);
+    assert_ne!(policy, rescue);
+    assert_eq!(boot_unconfigured(&env, &ctx).unwrap_err().code(), invalid);
+    assert_eq!(owned(&ctx), policy);
+    drop_table();
+    let mut unreadable = ctx.clone();
+    unreadable.programs.nft = "/bin/false".into();
+    let error = boot_unconfigured(&env, &unreadable).unwrap_err();
+    assert_eq!(error.code(), invalid);
+    assert!(owned(&ctx).is_none());
+
+    assert_eq!(std::fs::read_dir(&stray).unwrap().count(), 0);
+    assert_eq!(foreign_view(&ctx, false).unwrap(), foreign);
     let _ = std::fs::remove_dir_all(&env.dir);
 }
 

@@ -70,6 +70,9 @@ values (client address and port, server address and port) are an established TCP
 
 `nft-geoblock doctor` lists the sources of the live sessions with the verdict of the current
 policy (`ssh.sessions`) and reports `ssh_session_blocked` for one that could not log in again.
+When a source cannot be looked up because the active dataset is damaged, `ssh.sessions_error`
+holds the cause and the problem is `ssh_sessions_unknown` (severity `error`): until the dataset
+is repaired every policy command without `--allow-lockout` fails for the same reason.
 
 ## SSH ports and the rescue table
 
@@ -90,11 +93,17 @@ installs a rescue table instead:
   has no chain `early`, so such a TCP port is open to every country until the policy is
   restored.
 
-With an invalid configuration file boot installs neither the policy nor the rescue table (see
-[The file is strict](configuration.md#the-file-is-strict)).
+With an invalid configuration file (see
+[The file is strict](configuration.md#the-file-is-strict)), or an invalid `GEOBLOCK_*` variable
+or program path, boot cannot know the policy and installs the rescue table too. It then uses
+nothing from the file, its paths included: the operation log is the one the environment or the
+default names. Until the file is fixed that table stays, and it accepts only the sshd ports,
+established connections, loopback and the private networks.
 
-`nft-geoblock doctor` reports this state, and `nft-geoblock reconcile` replaces the rescue
-table with the policy once the cause is fixed.
+`nft-geoblock doctor` reports the rescue table, except while the configuration file is invalid:
+then `doctor` fails with `invalid_config` like every other command. `nft-geoblock reconcile`
+(the timer runs it about every minute) replaces the rescue table with the policy once the cause
+is fixed.
 
 When the sshd ports cannot be determined, boot installs nothing and fails, leaving the host
 unfiltered rather than unreachable.

@@ -39,7 +39,7 @@ mod steplog;
 mod unit_limits;
 mod update;
 
-pub use boot::{BootReport, boot_restore};
+pub use boot::{BootReport, boot_rescue, boot_restore};
 pub use config::{ConfigEntry, ConfigReport, config_report};
 pub use ctx::{Ctx, Origin};
 pub use doctor::{

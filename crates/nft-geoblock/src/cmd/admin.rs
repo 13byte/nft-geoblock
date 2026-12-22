@@ -1,32 +1,52 @@
 //! Contract: the `admin` support commands: `boot-restore`, `recover-publication`,
 //! `remove-legacy-logging`, `migrate-db` (writers), `install` (writes the installation, no
 //! state), `foreign-view` (reader) and `probe-tcp` (no state at all).
-//! Inputs: `Ctx` (except `probe-tcp`), each command's flags, the clock reading.
+//! Inputs: `Ctx` (except `probe-tcp`; `boot-restore` gets the environment and builds it, because
+//! it goes on without a usable configuration), each command's flags, the clock reading.
 //! Outputs: each report as data (text: `key: value` lines; `install`: its files as a table
 //! between them). `probe-tcp` always exits 0: the probe outcome (`connected`, `matched`) is
 //! data. `install` is recorded in the operation log only when it changes the running system
 //! (not with `--dry-run` or `--root`).
 //! Must not: touch the kernel itself (that is `geoblock-ops`); the TCP probe only connects.
 
+use std::ffi::OsString;
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 use std::time::Duration;
 
 use geoblock_core::time::UtcSecond;
-use geoblock_ops::{Ctx, InstallOptions, InstallReport};
+use geoblock_ops::{BootReport, Ctx, InstallOptions, InstallReport};
 
 use crate::cli::text;
-use crate::cmd::{Out, Reply, write};
+use crate::cmd::{Out, Reply, context, write};
 use crate::error::CliError;
 use crate::exit::ExitStatus;
 
-pub fn boot_restore(ctx: &Ctx, out: Out, now: UtcSecond) -> Result<Reply, CliError> {
-    write(
-        ctx,
-        out,
-        |log| geoblock_ops::boot_restore(ctx, log, now),
-        |report| out.plain(report, ExitStatus::Success),
-    )
+/// `admin boot-restore`. When the configuration cannot be loaded, the rescue path that needs
+/// none runs instead.
+pub fn boot_restore(
+    env: &[(OsString, OsString)],
+    out: Out,
+    now: UtcSecond,
+) -> Result<Reply, CliError> {
+    let render = |report: &BootReport| out.plain(report, ExitStatus::Success);
+    match context(env) {
+        Ok(ctx) => write(
+            &ctx,
+            out,
+            |log| geoblock_ops::boot_restore(&ctx, log, now),
+            render,
+        ),
+        Err(error) => {
+            let ctx = Ctx::for_boot_rescue(env)?;
+            write(
+                &ctx,
+                out,
+                |log| geoblock_ops::boot_rescue(&ctx, log, error),
+                render,
+            )
+        }
+    }
 }
 
 pub fn recover_publication(ctx: &Ctx, out: Out) -> Result<Reply, CliError> {

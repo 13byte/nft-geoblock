@@ -2,8 +2,8 @@
 # Contract: driver of the CLI namespace suite: the real nft-geoblock binary against a real kernel.
 #   Inputs: root; [nft-geoblock-binary] (default target/release/nft-geoblock, built when absent).
 #   Steps: run tests/netns/cli/scenario.sh, tests/netns/cli/first-command.sh,
-#     tests/netns/cli/config.sh, tests/netns/cli/logd.sh, then tests/netns/cli/boot.sh good
-#     and corrupt, each in its
+#     tests/netns/cli/config.sh, tests/netns/cli/logd.sh, then tests/netns/cli/boot.sh good,
+#     corrupt and invalid, each in its
 #     own fresh namespace through
 #     tests/netns/run-in-netns.sh; collect their result lines (cli_helper.py expect format) in
 #     this run's /tmp work directory.
@@ -46,6 +46,7 @@ run config tests/netns/cli/config.sh "${bin}" "${results}"
 run logd tests/netns/cli/logd.sh "${bin}" "${results}"
 run boot-good tests/netns/cli/boot.sh "${bin}" "${results}" good
 run boot-corrupt tests/netns/cli/boot.sh "${bin}" "${results}" corrupt
+run boot-invalid tests/netns/cli/boot.sh "${bin}" "${results}" invalid
 
 mkdir -p target/netns
 cp -- "${work}"/cli-* target/netns/

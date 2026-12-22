@@ -5,7 +5,9 @@
 //! caller before the environment is read or anything is opened (`admin install` only when it
 //! installs into the running system: not with `--dry-run` or `--root`); the `GEOBLOCK_*` variables and
 //! the configuration file they locate are resolved only by commands that build a `Ctx` and by
-//! `config` (`help`, `version`, `schema` and `admin probe-tcp` never read them); the clock is read once per command,
+//! `config` (`help`, `version`, `schema` and `admin probe-tcp` never read them); when they
+//! cannot be resolved the command fails with that error, except `admin boot-restore`, which
+//! then installs the rescue table on a host without a table (`geoblock_ops::boot_rescue`); the clock is read once per command,
 //! by the caller, and passed down; writer commands open the operation log before calling
 //! `geoblock-ops` and finish it after rendering (ok when the exit status is 0; a failure with
 //! its error code), and so does `admin install` when it changes the running system; JSON or text is chosen once from `GlobalOptions::json`.
@@ -105,27 +107,25 @@ pub fn health(healthy: bool) -> ExitStatus {
 
 /// The `GEOBLOCK_*` variables of `env`; a non-UTF-8 one is `invalid_setting`.
 pub fn nft_geoblock_env(
-    env: Vec<(OsString, OsString)>,
-) -> Result<BTreeMap<String, String>, CliError> {
+    env: &[(OsString, OsString)],
+) -> Result<BTreeMap<String, String>, OpsError> {
     let mut map = BTreeMap::new();
     for (name, value) in env {
         let Some(name) = name.to_str().filter(|name| name.starts_with("GEOBLOCK_")) else {
             continue;
         };
-        let value = value.into_string().map_err(|raw| {
-            CliError::Ops(OpsError::State(StateError::InvalidSetting {
-                name: name.to_owned(),
-                value: raw.to_string_lossy().into_owned(),
-            }))
+        let text = value.to_str().ok_or_else(|| StateError::InvalidSetting {
+            name: name.to_owned(),
+            value: value.to_string_lossy().into_owned(),
         })?;
-        map.insert(name.to_owned(), value);
+        map.insert(name.to_owned(), text.to_owned());
     }
     Ok(map)
 }
 
 /// The `Ctx` for this invocation: the configuration file, overridden by the environment.
-pub fn context(env: Vec<(OsString, OsString)>) -> Result<Ctx, CliError> {
-    Ok(Ctx::load(&nft_geoblock_env(env)?)?)
+pub fn context(env: &[(OsString, OsString)]) -> Result<Ctx, OpsError> {
+    Ctx::load(&nft_geoblock_env(env)?)
 }
 
 /// Run a writer: open the operation log, call `geoblock-ops`, render, finish the log (ok when
@@ -169,7 +169,7 @@ pub fn execute(
     if needs_root && geoblock_kernel::effective_uid() != 0 {
         return Err(OpsError::NotRoot.into());
     }
-    let ctx = move || context(env);
+    let ctx = || context(&env);
     match &invocation.command {
         Command::Help { topic } => Ok(info::help(out, *topic)),
         Command::Version => Ok(info::version(out)),
@@ -221,7 +221,7 @@ pub fn execute(
             allow_lockout,
             url,
         } => update::run(&ctx()?, out, *apply, *allow_lockout, url.as_deref(), now),
-        Command::AdminBootRestore => admin::boot_restore(&ctx()?, out, now),
+        Command::AdminBootRestore => admin::boot_restore(&env, out, now),
         Command::AdminRecoverPublication => admin::recover_publication(&ctx()?, out),
         Command::AdminRemoveLegacyLogging => admin::remove_legacy_logging(&ctx()?, out),
         Command::AdminMigrateDb {
