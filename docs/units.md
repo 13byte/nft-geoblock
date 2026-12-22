@@ -10,7 +10,7 @@ enabled by hand, after the [first run](../README.md#first-run).
   - Runs `admin boot-restore`: restores the policy, or the
     [rescue table](ssh.md#ssh-ports-and-the-rescue-table).
 - **`nft-geoblock-reconcile.timer`**
-  - When: every minute.
+  - When: about every minute (up to 40 s later), the first time 5 minutes after boot.
   - Runs `reconcile`: expires temporary rules, verifies the table, applies what is needed.
 - **`nft-geoblock-update.timer`**
   - When: monthly, the 2nd at 03:00 (up to 1 h random delay, persistent).

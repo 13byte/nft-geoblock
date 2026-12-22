@@ -16,7 +16,7 @@ A setting is resolved in this order, the later one winning:
 
 1. the built-in default,
 2. the configuration file `/etc/nft-geoblock/config.toml` (TOML; `config/config.toml` is a
-   template with every key and its default),
+   template with the common keys and their defaults),
 3. the `GEOBLOCK_*` environment variable of the setting.
 
 `nft-geoblock config` prints every effective value with its source (`default`, `file` or
@@ -76,7 +76,9 @@ has them built in.
 - Default: `unlimited`
 
 Accepted connections: at most this many records per source address and source port
-(`N/sec`, `N/min`, `N/hour`, `N/day`), or `unlimited` for a record of every new connection.
+(`N/sec`, `N/min`, `N/hour`, `N/day`), or `unlimited`. A rate does not bound the total,
+because a client's connections normally use different source ports
+(see [Log volume](logs.md#log-volume)).
 
 **`logging.drop_log_rate`**
 
@@ -159,8 +161,7 @@ Program paths.
 
 ## The file is strict
 
-These are errors (`invalid_config`, exit 1) that name the file and the key, and no command
-runs until the file is fixed:
+These are errors (`invalid_config`, exit 1) that name the file and the key:
 
 - an unknown table or key,
 - a value of the wrong type,
@@ -170,6 +171,11 @@ runs until the file is fixed:
 - a negative duration,
 - an unusable log rate,
 - a relative path.
+
+Until the file is fixed no command that reads it runs, the units included. A table already in
+the kernel keeps filtering, but **a boot installs no table at all, not even the
+[rescue table](ssh.md#ssh-ports-and-the-rescue-table)**. Run `nft-geoblock config` after every
+edit.
 
 The file must be a regular file owned by root (or the user running the command) and not
 writable by group or others.
@@ -196,9 +202,11 @@ default), but an unusable log rate is an error from either source: a typo must n
   its settings when it starts. After changing one, run
   `systemctl restart nft-geoblock-logd.service`.
 - `protected_countries`: changing it changes the policy. The next `reconcile` (the timer runs
-  it every minute) replaces the whole table (`protected countries changed`). A country that is no longer protected follows
-  its own rule again, and is blocked when it has none; run `nft-geoblock list` after the
-  change.
+  it every minute) replaces the whole table (`protected countries changed`). A country that is
+  no longer protected follows its own rule again, and is blocked when it has none. It may well
+  have one: `allow-all`, `block-all` and `admin migrate-db` store an allow rule for the
+  protected countries. Run `nft-geoblock list` after the change, and
+  `nft-geoblock block CC` if the country is to be blocked.
 
 The error codes of the sanity limits keep the names they got when `KR` was the only protected
 country (`dataset_kr_sanity`, `dataset_kr_ceiling`); their messages name the country.

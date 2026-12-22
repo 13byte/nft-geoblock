@@ -20,7 +20,8 @@ persisted credentials.
 ## Branches
 
 - `main` is always releasable. No direct pushes, no force-push, no history rewrite.
-- Work branches: `feat/<topic>`, `fix/<topic>`, `docs/<topic>`, `test/<topic>`, `chore/<topic>`.
+- Work branches: `feat/<topic>`, `fix/<topic>`, `docs/<topic>`, `test/<topic>`, `chore/<topic>`,
+  `release/X.Y.Z` (the version bump).
 
 ## Commits
 
@@ -56,7 +57,8 @@ persisted credentials.
 ## Releases
 
 - SemVer tags on `main`, annotated: `vX.Y.Z`; pre-releases `vX.Y.Z-rc.N`.
-- A release tag states which commit was deployed and verified.
+- A release tag names the merge commit of the release pull request. It says nothing about a
+  deployment.
 - Tags and releases are published only on the owner's word.
 - Pushing the tag publishes the release (`.github/workflows/release.yml`): static binaries
   for x86_64 and aarch64, `install.sh` and `SHA256SUMS`. The tag must be the version of

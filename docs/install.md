@@ -32,7 +32,7 @@ Its arguments go to that command (`... | sh -s -- --dry-run`).
 
 A variable set for the shell that runs it changes what it uses:
 
-- `NFT_GEOBLOCK_VERSION=vX.Y.Z`: another release than the latest.
+- `NFT_GEOBLOCK_VERSION=vX.Y.Z`: another release than the latest (4.1.0 or newer).
 - `TMPDIR=/var/tmp`: another temporary directory than `/tmp`. The binary is run from there,
   so it must not be mounted `noexec`.
 
@@ -90,7 +90,8 @@ How it writes:
 
 - Every file and link is put in place by a rename of a complete copy, so nothing ever reads
   half of one.
-- Running the command again changes nothing: each path is reported `unchanged`.
+- Running the command again changes nothing: each path is reported `unchanged`, the
+  configuration file `keep`.
 - A path that holds something it cannot replace (a unit masked with `systemctl mask`, a
   directory where a file or a link belongs) fails the command with `install_failed` before
   anything is written. Another link, or a file where a link belongs, is replaced.
@@ -132,22 +133,22 @@ Upgrading is the same command from the new binary, or `install.sh` again.
   (see [Log volume](logs.md#log-volume)).
 - From 4.2.0 or older: a TCP port published with DNAT, for example the port of a Docker
   container, was open to every country. This release filters it by country like the host's own
-  ports, over IPv4 and IPv6, from the next reconcile on, which replaces the table
-  (`table layout changed`). There is no exception per port: to keep such a port open to a
-  country, allow the country. A container or VM of this host that has a public address and
-  connects to a published TCP port of the host is judged by the country of that address too,
-  so allow the host's own country if such connections exist; containers with private
-  addresses are not affected. UDP and other protocols to a published port are still not
-  filtered. The only other difference is that a TCP connection a blocked source opens is
-  dropped even when it belongs to one the host started: a simultaneous open no longer
-  completes, nor does the data connection of active FTP where a connection tracking helper is
-  configured for it.
+  ports when it is published on an address of the host, over IPv4 and IPv6, from the next
+  reconcile on, which replaces the table (`table layout changed`). There is no exception per
+  port: to keep such a port open to a country, allow the country. A container or VM of this
+  host that has a public address and connects to a published TCP port of the host is judged by
+  the country of that address too, so allow the host's own country if such connections exist;
+  containers with private addresses are not affected. UDP and other protocols to a published
+  port are still not filtered. The only other difference is that a TCP connection a blocked
+  source opens is dropped even when it belongs to one the host started: a simultaneous open no
+  longer completes, nor does the data connection of active FTP where a connection tracking
+  helper is configured for it.
 
 ### Over an installation made by hand
 
 On a host where the binary was copied to `/usr/local/nft-geoblock/current/bin/` by hand, as
-the README of 4.0.0 described, `current` is a directory and the command refuses it; its
-message gives these steps. Make that installation a release once, then install:
+the READMEs of 3.0 and 4.0.0 described, `current` is a directory and the command refuses it;
+its message gives these steps. Make that installation a release once, then install:
 
 ```
 cd /usr/local/nft-geoblock && mkdir -p releases && mv current releases/by-hand \
@@ -160,13 +161,29 @@ Run the `admin install` of the release to return to:
 
 ```
 /usr/local/nft-geoblock/releases/<sha256>/bin/nft-geoblock admin install
+systemctl restart nft-geoblock-logd.service
 ```
 
-4.0.0 and older have no such command. Point the link at such a release instead:
+The policy and `config.toml` are kept. Going back from this release to 4.x, the next reconcile
+replaces the table, and then:
+
+- TCP ports published with DNAT are open to every country again.
+- Every dropped packet is recorded unless `drop_log_rate` is set (the commented line
+  `# drop_log_rate = "50/sec"` of this release's template sets nothing), and a rate that is set
+  has a burst of 10.
+- 4.1.0 and older accept Cloudflare's published ranges whatever the policy.
+
+4.0.0 has no `admin install`. Point the link at its directory in `releases/` instead
+(`by-hand` after the step [above](#over-an-installation-made-by-hand)):
 
 ```
-ln -sfn releases/<sha256> /usr/local/nft-geoblock/current
+ln -sfn releases/by-hand /usr/local/nft-geoblock/current
+systemctl restart nft-geoblock-logd.service
 ```
+
+Do not go back to 3.0 this way: it does not read `config.toml` (only `KR` is protected), has no
+SSH pre-check and no log daemon, and logs through the syslog-ng and logrotate files of its own
+release.
 
 ## Upgrading from 3.0
 

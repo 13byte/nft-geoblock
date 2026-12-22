@@ -43,10 +43,11 @@ systemctl enable --now nft-geoblock.service nft-geoblock-logd.service \
     before connection tracking, NAT and routing. It only drops.
   - `input` (hook `input`, priority `filter - 5`) decides every packet that then reaches the
     host itself.
-- **A TCP port published with DNAT is filtered too,** for example the port of a Docker
-  container, over IPv4 and IPv6. Not filtered: UDP and other protocols to such a port, and
-  traffic that is routed through the host without DNAT. A container or VM of this host that has
-  a public address and connects to a published TCP port of the host is judged by the country of
+- **A TCP port published with DNAT on an address of the host is filtered too,** for example the
+  port of a Docker container, over IPv4 and IPv6. Not filtered: UDP and other protocols to such
+  a port, DNAT of an address that is routed to the host but not assigned to it, and traffic
+  that is routed through the host without DNAT. A container or VM of this host that has a
+  public address and connects to a published TCP port of the host is judged by the country of
   that address too, so allow the host's own country if such connections exist; containers with
   private addresses are not affected.
 - **Protected countries** are always accepted and can never be blocked. The default is South
@@ -71,7 +72,8 @@ systemctl enable --now nft-geoblock.service nft-geoblock-logd.service \
   lists included, falls through to the default verdict.
 - **Its own packet logs:** accepted connections and dropped packets go through nflog to the
   tool's log daemon, which adds the country of the source and writes JSON Lines. Nothing goes
-  through the kernel log or syslog.
+  through the kernel log or syslog. An accepted connection that DNAT forwards to a container
+  leaves no record; a dropped one does.
 
 ## Requirements
 
@@ -86,10 +88,11 @@ systemctl enable --now nft-geoblock.service nft-geoblock-logd.service \
   (`rust-toolchain.toml`).
 - Memory, applying the full DB-IP dataset (the tool and `nft` together, kernel memory
   included):
-  - a few countries allowed: about 160 MB at its peak, well under a second;
-  - the worst policy, half of the countries on each side: about 340 MB and 3 s;
-  - the units allow 2 GB (`MemoryMax=`); the log daemon uses about 35 MB and is allowed
-    512 MB.
+  - a few countries allowed: about 30 MB at its peak and 0.3 s; about 160 MB and under 1 s when
+    the ranges have to be read (the first apply after an upgrade from 4.x, a damaged index);
+  - the worst policy, half of the countries on each side: 150 to 170 MB and 2 to 3 s;
+  - `update`: about 150 MB. The units allow 2 GB (`MemoryMax=`); the log daemon uses about
+    35 MB and is allowed 512 MB.
 
 ## Build
 
@@ -238,8 +241,8 @@ drop_log_rate = "30/min"
 ```
 
 - `nft-geoblock config` prints every effective value with its source; it needs no root.
-- The file is strict: an unknown key or an invalid value is an error, and no command runs
-  until the file is fixed.
+- The file is strict: an unknown key or an invalid value is an error, and no command that
+  reads the file runs until it is fixed.
 - Every key, its `GEOBLOCK_*` variable, its default and its meaning:
   [docs/configuration.md](docs/configuration.md).
 
@@ -295,13 +298,16 @@ by rotation. The numbers, the record format and lost records: [docs/logs.md](doc
 ## The SSH pre-check
 
 A change that would drop new connections from the source of a live SSH session fails with
-`ssh_lockout` (exit 6) and changes nothing. `--allow-lockout` skips the check. What counts as
-a session and when it is checked: [docs/ssh.md](docs/ssh.md#the-ssh-pre-check).
+`ssh_lockout` (exit 6) and changes nothing; only an `update` that has already published its
+dataset keeps it and fails with `saved_not_applied` (exit 5). `--allow-lockout` skips the
+check. What counts as a session and when it is checked:
+[docs/ssh.md](docs/ssh.md#the-ssh-pre-check).
 
 ## SSH ports and the rescue table
 
 The tool never configures a management port; it reads the ports from `sshd -T`. When boot
-cannot apply the stored policy, it installs a rescue table that keeps the sshd ports open:
+cannot apply the stored policy, it installs a rescue table that keeps the sshd ports open,
+except with an invalid configuration file, when it installs no table at all:
 [docs/ssh.md](docs/ssh.md#ssh-ports-and-the-rescue-table).
 
 ## Documentation
