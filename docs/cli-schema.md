@@ -59,7 +59,7 @@ Usage: `nft-geoblock doctor [--deep]`
 
 | Flag | Value | Required | Repeatable | Summary |
 |---|---|---|---|---|
-| `--deep` | - | no | no | also dump the kernel sets and compare them with the plan (slow) |
+| `--deep` | - | no | no | also check the database, validate the whole active dataset, and dump the kernel sets and compare them with the plan (slow) |
 
 Writes state: no. Needs root: yes. Exit codes: 0, 1, 2, 3, 6.
 

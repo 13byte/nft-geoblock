@@ -4,6 +4,8 @@
 //! policy, kernel not healthy, deep mismatch, a pending policy whose last apply failed and
 //! recorded `last_error`), `warning` (degraded or needs attention, e.g. a pending policy with
 //! no recorded failure) or `info`;
+//! a dataset without usable metadata and, with `--deep`, a damaged bundle are
+//! `dataset_unavailable`; sets that `--deep` could not compare are `kernel_deep_unavailable`;
 //! a dataset is stale after 45 days; the owned input hook must sit at `filter - 5`; any
 //! `ip filter`/`ip6 filter` INPUT rule runs after this tool accepted a packet and can still
 //! drop it (`foreign_input_rule`); a live SSH session whose source the desired policy drops as

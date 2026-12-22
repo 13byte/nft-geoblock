@@ -3,11 +3,12 @@
 //! `explain`'s log prefix is the prefix of a log rule of the rendered script with the same
 //! verdict, and its `log_cc` the country a record of the packet carries; `render` gives the
 //! script of the ranges whether it reads them or the country index file, reads the ranges
-//! whenever the index could differ from them or the metadata contradicts it, and writes nothing.
+//! whenever the index could differ from them or the metadata contradicts it, and writes nothing;
+//! `doctor` reports damaged ranges next to an intact index with `deep` only.
 //! Inputs: a temporary state directory with a published dataset and stored policies; `nft`
 //! replaced by shell scripts that print what nft prints.
 //! Outputs: assertions on `CheckReport`, error codes, scripts, `Explanation::log_prefix` and
-//! `log_cc`.
+//! `log_cc`, the dataset section and problems of `DoctorReport`.
 //! Must not: write outside the temporary directory or run a kernel-changing program.
 
 #![expect(
@@ -28,7 +29,7 @@ use geoblock_core::country::{BlockableCountry, CountryCode};
 use geoblock_dataset::error::Code as DatasetCode;
 use geoblock_dataset::load_active_dataset;
 use geoblock_kernel::error::Code as KernelCode;
-use geoblock_ops::{Code, Ctx, MatchedRule, check, explain, render};
+use geoblock_ops::{Code, Ctx, MatchedRule, Problem, Severity, check, doctor, explain, render};
 use geoblock_state::store::Mutation;
 use geoblock_state::{Store, WriterLock};
 
@@ -248,6 +249,48 @@ fn a_dataset_whose_countries_overlap_is_rendered_from_its_ranges() {
         );
         std::fs::write(&ranges, bytes).unwrap();
     }
+}
+
+#[test]
+fn doctor_validates_the_ranges_behind_an_intact_index_with_deep_only() {
+    let (_dir, ctx) = state("doctor", Path::new("/bin/false"));
+    let dataset = |deep: bool| {
+        let report = doctor(&ctx, deep, now());
+        let mut problems = report.problems;
+        problems.retain(|problem| problem.code.starts_with("dataset_"));
+        (report.dataset, problems)
+    };
+    let (intact, problems) = dataset(true);
+    assert!(intact.ok && intact.error.is_none(), "{intact:?}");
+    assert!(problems.is_empty(), "{problems:?}");
+
+    // Well-formed ranges that are not the ones the bundle is named after.
+    let ranges = ctx.settings.dataset_current.join("country-ranges.json");
+    let text = std::fs::read_to_string(&ranges).unwrap();
+    let damaged = text.replace("198.51.100.0/24", "198.51.100.0/25");
+    assert_ne!(damaged, text);
+    std::fs::write(&ranges, damaged).unwrap();
+    render(&ctx, now()).unwrap();
+
+    let (shallow, problems) = dataset(false);
+    assert_eq!(shallow, intact);
+    assert!(problems.is_empty(), "{problems:?}");
+    let (deep, problems) = dataset(true);
+    assert!(!deep.ok, "{deep:?}");
+    assert_eq!(deep.sha256, intact.sha256);
+    let error = deep.error.unwrap();
+    assert!(
+        error.starts_with(DatasetCode::HashMismatch.as_str()),
+        "{error}"
+    );
+    assert_eq!(
+        problems,
+        [Problem {
+            code: "dataset_unavailable".to_owned(),
+            severity: Severity::Error,
+            message: error,
+        }]
+    );
 }
 
 /// The log prefixes of the chains of `script` that end in `verdict`.

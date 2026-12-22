@@ -1,5 +1,6 @@
 //! Contract: `doctor`: one read-only document about everything the firewall depends on.
-//! Inputs: `Ctx`, `deep` (integrity check and element dump), `now`.
+//! Inputs: `Ctx`, `deep` (database integrity check, validation of the whole active dataset
+//! bundle, element dump), `now`.
 //! Outputs: `DoctorReport` with every section and the derived `problems`; `ok` = no problem of
 //! severity `error`.
 //! Invariants: never fails (each section catches its own errors into `error`); never writes
@@ -78,7 +79,7 @@ pub fn doctor(ctx: &Ctx, deep: bool, now: UtcSecond) -> DoctorReport {
         config: local::config(ctx),
         paths: local::paths(ctx),
         database: state::database(ctx, store.as_ref(), deep, now),
-        dataset: state::dataset(ctx, &found, store.as_ref().ok(), now),
+        dataset: state::dataset(ctx, &found, store.as_ref().ok(), deep, now),
         policy: state::policy(ctx, store.as_ref(), &found, now),
         kernel: kernel::kernel(
             ctx,

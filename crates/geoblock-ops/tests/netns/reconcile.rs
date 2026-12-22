@@ -380,6 +380,28 @@ fn tiers_drills_and_failures() {
         .unwrap();
     assert_eq!(proof_before, proof_after);
 
+    // Digests that are not the kernel's are a mismatch, unless they are those of another table
+    // layout (a table 4.2.0 applied, before the first reconcile of this version).
+    let proof = proof_before.unwrap();
+    let deep_problems = |proof: &serde_json::Value| -> Vec<String> {
+        Store::open(&ctx.settings)
+            .unwrap()
+            .runtime_set("nft_proof", proof, at(t))
+            .unwrap();
+        doctor(ctx, true, at(t))
+            .problems
+            .into_iter()
+            .map(|problem| problem.code)
+            .filter(|code| code.starts_with("kernel_deep_"))
+            .collect()
+    };
+    let mut other = proof.clone();
+    other["elements"]["src4"]["sha256"] = "e".repeat(64).into();
+    assert_eq!(deep_problems(&other), ["kernel_deep_mismatch"]);
+    other["layout"] = 2.into();
+    assert_eq!(deep_problems(&other), ["kernel_deep_unavailable"]);
+    assert!(deep_problems(&proof).is_empty());
+
     // Dataset change: full apply.
     let mut dataset_b = DATASET_A.to_vec();
     dataset_b.push(("FR", &["198.18.112.0/24", "2001:db8:70::/48"]));
