@@ -25,7 +25,9 @@
 #     script is interrupted) and what `admin install` writes; enable, start or restart a
 #     unit; touch the kernel. On a host that never ran the tool nothing is filtered after
 #     this script: the table exists only after the first policy command (README, "First
-#     run"). On a host that does, the units and the table stay as they are.
+#     run"). On a host that already filters, unit files that differ are replaced, no unit is
+#     restarted, and the table stays until the next reconcile (the timer's next run), which
+#     may replace it.
 set -eu
 
 say() {
