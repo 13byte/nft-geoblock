@@ -90,23 +90,27 @@ impl Ctx {
     /// another sshd are not the ones to keep open. `origin` is left empty.
     ///
     /// # Errors
-    /// The configured sshd cannot be told or run: `invalid_config` (`programs.sshd` is not a
-    /// path), `invalid_setting` (`GEOBLOCK_SSHD` is not UTF-8), `invalid_program_path`.
+    /// The configured sshd cannot be told or run: `invalid_config` (without a `GEOBLOCK_SSHD`, a
+    /// file that leaves it unclear, see `config::rescue_variables`), `invalid_setting`
+    /// (`GEOBLOCK_SSHD` is not UTF-8), `invalid_program_path`.
     pub fn for_boot_rescue(env: &[(OsString, OsString)]) -> Result<Ctx, OpsError> {
         let raw = |var: &str| {
             env.iter()
                 .rfind(|(name, _)| name == var)
                 .map(|(_, value)| value)
         };
-        // Lossy, so that a location that is not UTF-8 finds no file rather than the default one.
-        let location = [CONFIG_VAR, "GEOBLOCK_VAR_DIR"]
+        // Lossy, so that a location that is not UTF-8 finds no file rather than the default one
+        // (and such a `GEOBLOCK_SSHD` counts as set until it is refused below).
+        let reading = [CONFIG_VAR, "GEOBLOCK_VAR_DIR", SSHD_VAR]
             .into_iter()
             .filter_map(|var| Some((var.to_owned(), raw(var)?.to_string_lossy().into_owned())))
             .collect();
-        let mut variables = config::rescue_variables(&location)?;
+        let mut variables = config::rescue_variables(&reading)?;
         for key in config::rescue_keys() {
             let Some(value) = raw(key.var) else { continue };
             match variable_text(key.var, value) {
+                // As good as unset, so the file's program stays the configured one.
+                Ok(text) if text.is_empty() && key.table == "programs" => {}
                 Ok(text) => {
                     variables.insert(key.var.to_owned(), text);
                 }
@@ -256,12 +260,16 @@ mod tests {
                 "invalid_program_path",
             ),
             ("\"sshd\"".to_owned(), "invalid_config"),
-            ("true".to_owned(), "invalid_config"),
+            (format!("\"{sshd}\"\n[logging]\nsshd = 1"), "invalid_config"),
         ] {
             let text = format!("surprise = 1\n[programs]\nsshd = {value}\n");
             let config = dir.file("config.toml", &text, 0o644);
-            let env = raw(&[("GEOBLOCK_CONFIG", &config)]);
-            assert_eq!(rescue_error(&env), code, "{value}");
+            let mut env = vec![("GEOBLOCK_CONFIG", config.as_str())];
+            assert_eq!(rescue_error(&raw(&env)), code, "{value}");
+            // A usable one in the environment settles it, whatever the file says.
+            env.push(("GEOBLOCK_SSHD", &sshd));
+            let ctx = Ctx::for_boot_rescue(&raw(&env)).unwrap();
+            assert_eq!(ctx.programs.sshd, Path::new(&sshd), "{value}");
         }
 
         // The file names a good one, the environment that overrides it does not.
@@ -269,6 +277,10 @@ mod tests {
         let config = dir.file("config.toml", &text, 0o644);
         let env = raw(&[("GEOBLOCK_CONFIG", &config), ("GEOBLOCK_SSHD", &loose)]);
         assert_eq!(rescue_error(&env), "invalid_program_path");
+        // An empty variable overrides nothing.
+        let env = raw(&[("GEOBLOCK_CONFIG", &config), ("GEOBLOCK_SSHD", "")]);
+        let ctx = Ctx::for_boot_rescue(&env).unwrap();
+        assert_eq!(ctx.programs.sshd, Path::new(&sshd));
         let mut env = raw(&[("GEOBLOCK_CONFIG", &config)]);
         env.push((
             OsString::from("GEOBLOCK_SSHD"),

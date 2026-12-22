@@ -179,10 +179,10 @@ fixed and accepts only the sshd ports, established connections, loopback and the
 networks: a server's other ports are closed to everyone else. Once the file is fixed, the next
 `reconcile` replaces it with the policy. Run `nft-geoblock config` after every edit.
 
-For the rescue table boot uses only the valid `paths` and `programs` entries of the file; a file
-that cannot be trusted or parsed cannot name another sshd, so the ports are then those of
-`/usr/sbin/sshd` (unless `GEOBLOCK_SSHD` is set). When `programs.sshd` itself cannot be used,
-boot installs nothing and fails.
+For the rescue table boot uses only the valid `paths` and `programs` entries of the file. When
+the file leaves unclear which sshd to ask for the ports (an unusable, misspelt or misplaced
+`programs.sshd`) and `GEOBLOCK_SSHD` does not say it, boot installs nothing and fails. The exact
+rule is in [SSH ports and the rescue table](ssh.md#ssh-ports-and-the-rescue-table).
 
 The file must be a regular file owned by root (or the user running the command) and not
 writable by group or others.

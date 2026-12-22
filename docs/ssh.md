@@ -100,10 +100,19 @@ configuration is fixed that table stays, and it accepts only the sshd ports, est
 connections, loopback and the private networks.
 
 Of such a file boot still uses every `paths` and `programs` entry that is valid on its own,
-below the environment as always: it asks the sshd that `programs.sshd` names, and writes the
-operation log where `paths.log_dir` says. A file that cannot be trusted or parsed, or in which
-that key is misspelt, cannot name another sshd: unless `GEOBLOCK_SSHD` names one, the ports are
-then those of the built-in `/usr/sbin/sshd`.
+below the environment as always, and writes the operation log where `paths.log_dir` says. Which
+sshd it asks for the ports:
+
+- The one `GEOBLOCK_SSHD` names, when that variable is set and not empty; else the one
+  `programs.sshd` names.
+- None, when the configured one is not a usable program path, or when the file leaves unclear
+  which one is meant: `programs` is not a table or holds an unknown key, a key `sshd` stands
+  anywhere but directly in `[programs]`, or the file is not TOML and a line begins with the
+  key `sshd` (or `programs.sshd`). Boot then installs nothing and fails. A `GEOBLOCK_SSHD`
+  settles every doubt about the file.
+- The built-in `/usr/sbin/sshd`, when neither names one. That is also the case when no file is
+  found, when others can write the file, when it is refused for another reason (its owner, its
+  size) or cannot be read, and when it is not TOML and has no such line.
 
 `nft-geoblock doctor` reports the rescue table, except while the configuration file is invalid:
 then `doctor` fails with `invalid_config` like every other command. `nft-geoblock reconcile`
@@ -111,5 +120,4 @@ then `doctor` fails with `invalid_config` like every other command. `nft-geobloc
 is fixed.
 
 When the sshd ports cannot be determined, boot installs nothing and fails, leaving the host
-unfiltered rather than unreachable. That includes a configured sshd that is not a usable program
-path: no other sshd is asked in its place.
+unfiltered rather than unreachable.
