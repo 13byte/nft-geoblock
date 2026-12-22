@@ -125,12 +125,13 @@ per second are written for each address family, after a burst of 100.
 **Accepted connections**: `logging.accept_log_rate` is `unlimited` by default, so every
 accepted new connection becomes a record. Set it on a host with many of them.
 
-`drop_log_rate = "unlimited"` records every dropped packet, as 4.2.0 and older did by default.
-A scan or a flood is then written as fast as it arrives, in records of about 170 bytes:
+`drop_log_rate = "unlimited"` records every dropped packet, as 4.0.0 to 4.2.0 did by default
+(3.0 recorded at most 30 per minute for each country). A scan or a flood is then written as
+fast as it arrives, again in records of about 200 bytes:
 
-- about 17 MB per second at 100,000 packets per second,
+- about 20 MB per second at 100,000 packets per second,
 - most of one processor core for the daemon at several hundred thousand,
-- at 10,000 packets per second, every earlier drop record is rotated away within about six
+- at 10,000 packets per second, every earlier drop record is rotated away within about five
   minutes.
 
 Both settings are described in [Configuration](configuration.md#logging). `doctor` reports

@@ -16,8 +16,11 @@ other setting come from built-in defaults, then the configuration file, then the
 "The Python implementation" in this document is the legacy tool nft-geoblock replaced
 (`geoip-firewall` 2.1.0: Python, iptables and ipset). Its sources are not part of this
 repository. It matters in two places: its on-disk state stays readable and writable by both
-tools, and its per-packet verdicts are the specification of this tool's. As the reference of
-the compatibility tests it is called the oracle.
+tools, and its per-packet verdicts are the specification of this tool's, except for its
+Cloudflare ranges and for what the chain `early` does: TCP SYNs to ports published with DNAT
+are judged by country, and a SYN of a blocked source is dropped even when connection tracking
+would call it established or related. As the reference of the compatibility tests it is called
+the oracle.
 
 ## What the tool owns
 
@@ -64,7 +67,9 @@ the compatibility tests it is called the oracle.
   belongs to two countries or to a country and a private network, an apply reads the ranges
   and validates the whole bundle; the step `load_dataset` of the operation log names what was
   read (`source`: `index` or `ranges`). The daemon rebuilds the index in memory from the
-  ranges when the file is absent or damaged.
+  ranges when the file is absent or damaged. An apply that finds the index intact does not
+  notice damaged ranges, so `doctor --deep` validates the whole active bundle and reports
+  damage as `dataset_unavailable`.
 - The installation, written only by `admin install` (`docs/install.md`):
   `/usr/local/nft-geoblock/releases/<sha256>/bin/nft-geoblock`, the link
   `/usr/local/nft-geoblock/current`, the link `/usr/local/bin/nft-geoblock`, the six unit
@@ -95,13 +100,13 @@ to the host when `early` sees it. UDP to such a port and traffic routed without 
 | A protected country can never be blocked | `geoblock_core::country::BlockableCountry` (built only against the configured `ProtectedCountries`), `geoblock_state::store::Mutation` and `PolicyMap`, `geoblock_core::policy::effective` (stored rows are overridden) |
 | A change of the protected countries rebuilds the sets | `geoblock_ops::decide::plan` (`FullReason::Protected`: the proof records the set it was compiled for), the policy hash (`always_allow`) |
 | No change locks out a live SSH session unasked | `geoblock_ops::sshguard` (every policy command inside the store transaction, the first apply of a protected set in `reconcile_locked`); `--allow-lockout` is the only way past; `tests/netns/cli/config.sh` with real sessions |
-| An upgraded host without a configuration file filters as before | `ProtectedCountries::default()` and `SanityLimits::builtin` (`KR`, the oracle's limits), `NftProof::protected_field` (a default proof keeps its exact form), the committed vectors and goldens |
+| An upgraded host without a configuration file filters as before, with the exceptions of the row "Same verdict as the Python implementation": Cloudflare's ranges follow the policy, TCP SYNs to ports published with DNAT are judged by country, and a SYN of a blocked source is dropped even when connection tracking would call it established or related | `ProtectedCountries::default()` and `SanityLimits::builtin` (`KR`, the oracle's limits), `NftProof::protected_field` (a default proof keeps its exact form), the committed vectors and goldens |
 | The kernel holds only the exceptions to the default verdict, and no address changes its verdict for it (addresses outside the dataset included) | `geoblock_core::compile::plan` (one interval set `src<f>` per family: allowed ranges, the protected ones included, under a drop default; blocked ranges without the protected ones under an accept default; merged; the set `always<f>` of the protected countries comes first in `input` as an independent guarantee), the property tests below (every address class, both defaults), `crates/geoblock-core/tests/model_table.rs` |
 | A table compiled from the country index equals the one compiled from the ranges | `geoblock_core::ccindex::TableIndex` (the only input of `compile_index`; made only from an index in which no address has two sources, for a catalog with the same countries and families), `geoblock_ops::source` (the one way `apply`, `render` and `check` get a plan: dataset SHA-256, metadata and policy hash must agree, else the ranges), the property test `the_index_gives_the_plan_of_the_ranges_or_none`, `crates/geoblock-ops/tests/views.rs`, `reconcile::a_full_apply_reads_the_index_or_the_ranges` in the `ops` suite |
 | The chain `early` drops nothing `input` would accept for a new connection, and drops every new TCP connection to the host that `input` would; both count, log and limit in the same chain, and a packet passes only one of them | `geoblock_core::compile::render` (one set lookup, in `src<f>`), the property test `compiled_plan_equals_reference_model` (`common::early` against `common::lookup`, `always<f>` against `src<f>`), `crates/geoblock-ops/tests/netns/early.rs` (real packets, both defaults, both families, every counter accounted for) |
 | A packet record carries the verdict of the rule that logged it and the country of its source | `geoblock_ops::logd::record` (verdict from the nflog prefix, `cc` from `geoblock_core::ccindex` of the active dataset), `crates/geoblock-core/tests/log_records.rs` (the 3.0 records as vectors), `logd::records_packets_with_their_country` and `tests/netns/cli/logd.sh` (real packets through the applied table) |
 | Lost log messages are counted, never silent | `geoblock_kernel::nflog` (sequence numbers per group, `ENOBUFS`), `geoblock_ops::logd` (`lost` events), `doctor` (`log_records_lost`) |
-| Same verdict as the Python implementation, except its Cloudflare ranges, which are no static networks here (one deployment's setting, not the tool's) | `geoblock_core::verdict::decide` (literal model of its rule list), property tests against the kernel-order evaluation of the compiled `TablePlan` (`crates/geoblock-core/tests/common`), the committed verdict vectors |
+| Same verdict as the Python implementation, except its Cloudflare ranges, which are no static networks here (one deployment's setting, not the tool's), and the exceptions the chain `early` makes: TCP SYNs to ports published with DNAT are judged by country, and a SYN of a blocked source is dropped even when connection tracking would call it established or related | `geoblock_core::verdict::decide` (literal model of its rule list), property tests against the kernel-order evaluation of the compiled `TablePlan` (`crates/geoblock-core/tests/common`), the committed verdict vectors; the exceptions of `early`: the property test and the suite of its own row |
 | State readable by the Python implementation | vector tests in `geoblock-state` and `geoblock-dataset` (formats recorded from it) |
 | Foreign tables never change | namespace suites compare the foreign view byte for byte around every step |
 | An installation never enables or starts a unit, never touches the kernel or the state, keeps an existing configuration file, and replaces each path whole or not at all | `geoblock_ops::install` (every path examined before the first write, then renamed into place; the only programs it runs are two requests of systemd, the query for the log daemon's process and `daemon-reload`), `crates/geoblock-ops/tests/install.rs`, `tests/release/run.sh`, `tests/install/run.sh` (a real systemd: units disabled, no table) |

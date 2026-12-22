@@ -122,16 +122,22 @@ Upgrading is the same command from the new binary, or `install.sh` again.
   index is rebuilt too (its old file counts them as `STATIC`): once the log daemon is
   restarted, their records name their country. A host that is reached through Cloudflare's
   proxy needs the countries of the proxy addresses allowed, or the proxy is refused.
-- From 4.2.0 or older: those releases recorded every dropped packet unless `drop_log_rate`
-  was set; this one records at most 50 per second and address family, after a burst of 100.
-  The burst of a rate that is set goes from 10 to 100. To keep a record of every dropped
-  packet, set `drop_log_rate = "unlimited"` before upgrading
+- From 4.2.0 or older: 4.0.0 to 4.2.0 recorded every dropped packet unless `drop_log_rate`
+  was set (3.0 recorded at most 30 per minute for each country); this release records at most
+  50 per second and address family, after a burst of 100. The burst of a rate that is set goes
+  from 10 to 100. An upgrade keeps the existing `config.toml`, whose commented line
+  `# drop_log_rate = "unlimited"` shows the old default and sets nothing. To keep a record of
+  every dropped packet, make that line active in the `[logging]` section (the header
+  `[logging]` is commented in the template too) before upgrading
   (see [Log volume](logs.md#log-volume)).
 - From 4.2.0 or older: a TCP port published with DNAT, for example the port of a Docker
   container, was open to every country. This release filters it by country like the host's own
   ports, over IPv4 and IPv6, from the next reconcile on, which replaces the table
   (`table layout changed`). There is no exception per port: to keep such a port open to a
-  country, allow the country. UDP and other protocols to a published port are still not
+  country, allow the country. A container or VM of this host that has a public address and
+  connects to a published TCP port of the host is judged by the country of that address too,
+  so allow the host's own country if such connections exist; containers with private
+  addresses are not affected. UDP and other protocols to a published port are still not
   filtered. The only other difference is that a TCP connection a blocked source opens is
   dropped even when it belongs to one the host started: a simultaneous open no longer
   completes, nor does the data connection of active FTP where a connection tracking helper is

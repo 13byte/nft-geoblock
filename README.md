@@ -45,7 +45,10 @@ systemctl enable --now nft-geoblock.service nft-geoblock-logd.service \
     host itself.
 - **A TCP port published with DNAT is filtered too,** for example the port of a Docker
   container, over IPv4 and IPv6. Not filtered: UDP and other protocols to such a port, and
-  traffic that is routed through the host without DNAT.
+  traffic that is routed through the host without DNAT. A container or VM of this host that has
+  a public address and connects to a published TCP port of the host is judged by the country of
+  that address too, so allow the host's own country if such connections exist; containers with
+  private addresses are not affected.
 - **Protected countries** are always accepted and can never be blocked. The default is South
   Korea (`KR`); set `protected_countries` to the country, or countries, you manage the host
   from (see [Configuration](#configuration)). There is always at least one, and a dataset in
