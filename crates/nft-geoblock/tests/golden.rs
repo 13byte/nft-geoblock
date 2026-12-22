@@ -677,7 +677,7 @@ fn doctor_report() -> geoblock_ops::DoctorReport {
         version: VersionSection {
             ok: true,
             error: None,
-            version: "5.0.0".into(),
+            version: "5.0.1".into(),
             layout: 1,
             toolchain: "1.100.1".into(),
         },
