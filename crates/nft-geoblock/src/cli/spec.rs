@@ -152,7 +152,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         flags: &[switch(
             "--deep",
             "also check the database, validate the whole active dataset, and dump the kernel sets \
-             and compare them with the plan (slow)",
+             and compare them with the last verified apply (slow)",
         )],
         writes: false,
         needs_root: true,
@@ -319,7 +319,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             valued(
                 "--url",
                 "URL",
-                "download from URL instead of the configured source",
+                "download from URL (https) instead of the DB-IP file of the current month",
             ),
             ALLOW_LOCKOUT,
         ],
@@ -402,7 +402,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         args: &[],
         flags: &[switch(
             "--markdown",
-            "print docs/cli-schema.md (generated from this schema) instead",
+            "print docs/cli-schema.md (the default without --json), also with --json",
         )],
         writes: false,
         needs_root: false,
@@ -453,7 +453,8 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "admin migrate-db",
         build: build::admin_migrate_db,
-        summary: "migrate the policy database schema in place",
+        summary: "create the policy database, or migrate its schema in place, and store an \
+                  allow rule for each protected country that is in the dataset and has no rule",
         args: &[],
         flags: &[
             valued(
@@ -463,7 +464,8 @@ pub const COMMANDS: &[CommandSpec] = &[
             ),
             switch(
                 "--drop-legacy",
-                "drop legacy ledger tables after backing them up",
+                "drop the retired ledger tables of older versions; no backup is made (copy the \
+                 database first)",
             ),
         ],
         writes: true,

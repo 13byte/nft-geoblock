@@ -7,18 +7,18 @@ Schema versions: envelope `geoblock.v1`, operation log `geoblock.op.v1`. Table l
 
 ## Envelope
 
-With `--json` every command prints exactly one line on stdout:
+With `--json` every command except `logs`, `logd` and `schema --markdown` prints exactly one line on stdout:
 
 ```json
 {"schema":"geoblock.v1","command":"<name>","ok":true,"data":{...}}
 {"schema":"geoblock.v1","command":"<name>","ok":false,"error":{"code":"...","message":"...","exit_code":2,"detail":{}}}
 ```
 
-Keys appear in this order. Usage errors use the command name when it was recognised, `nft-geoblock` otherwise. Without `--json`, results are short `key: value` lines (tables for `list` and `counters`, the script itself for `render`) on stdout and errors are `error[<code>]: <message>` on stderr. `nft-geoblock logs` prints no envelope: one line per stored record, a human view by default and with `--json` the stored JSON object as written (kernel records of `access.jsonl`/`drop.jsonl`, `geoblock.op.v1` events of `ops.jsonl`/`update.jsonl`); a line that is not a record of its log is skipped and counted on stderr.
+Keys appear in this order. Usage errors use the command name when it was recognised, `nft-geoblock` otherwise. Without `--json`, results are short `key: value` lines (tables for `list`, `counters`, `config` and `admin install`, the script itself for `render`, this document for `schema`, the help text for `help`) on stdout and errors are `error[<code>]: <message>` on stderr. `nft-geoblock logs` prints no envelope: one line per stored record, a human view by default and with `--json` the stored JSON object as written (kernel records of `access.jsonl`/`drop.jsonl`, `geoblock.op.v1` events of `ops.jsonl`/`update.jsonl`); a line that is not a record of its log is skipped and counted on stderr.
 
 ## Health
 
-Commands: `status`, `doctor`, `check`, `reconcile`. status, doctor, check and reconcile print their full report with ok:true whenever the command itself worked; the exit code alone carries health: 3 when the report says unhealthy (status: healthy=false; doctor: ok=false, a problem of severity error; check: ok=false, nft -c rejected the script and stderr holds its message; reconcile: deep.error_code is set, the dump, the lock, the recording or the repair of a mismatch failed while phase 1 stayed applied), 0 otherwise. update and admin boot-restore print their report with exit 0. An apply whose table does not verify fails with kernel_unhealthy (ok:false, exit 3); a reconcile whose deep repair still differs when the repaired table is dumped again fails with deep_repair_unverified (ok:false, exit 3, error.detail.mismatched names the sets).
+Commands: `status`, `doctor`, `check`, `reconcile`. status, doctor, check and reconcile print their full report with ok:true whenever the command itself worked; the exit code alone carries health: 3 when the report says unhealthy (status: healthy=false; doctor: ok=false, a problem of severity error; check: ok=false, nft -c rejected the script and stderr holds its message; reconcile: deep.error_code is set, the dump, the lock, the recording or the repair of a mismatch failed while phase 1 stayed applied), 0 otherwise. update and admin boot-restore print their report with exit 0. An apply whose table does not verify fails with kernel_unhealthy (ok:false, exit 3), or with saved_not_applied after a stored policy change or a published dataset (exit 5, error.detail.cause_code holds the cause); a reconcile whose deep repair still differs when the repaired table is dumped again fails with deep_repair_unverified (ok:false, exit 3, error.detail.mismatched names the sets).
 
 ## Exit codes
 
@@ -27,7 +27,7 @@ Commands: `status`, `doctor`, `check`, `reconcile`. status, doctor, check and re
 | 0 | `success` | success |
 | 1 | `failed` | operation failed (I/O, kernel, network) |
 | 2 | `usage` | usage or validation error (unknown command or flag, bad country, bad duration, protected country, refused fetch URL) |
-| 3 | `unhealthy` | unhealthy: status, doctor or check reported drift, a bad dataset or a rejected script, or reconcile's deep check stopped on an error (the report is still printed with ok:true), or an apply left a table that does not verify (error kernel_unhealthy) |
+| 3 | `unhealthy` | unhealthy: status, doctor or check reported drift, a bad dataset or a rejected script, or reconcile's deep check stopped on an error (the report is still printed with ok:true), or an apply left a table that does not verify (error kernel_unhealthy or deep_repair_unverified; exit 5 when a policy change or a dataset had been saved) |
 | 4 | `busy` | busy: the writer lock is held by another process |
 | 5 | `saved_not_applied` | state saved but kernel apply or verification failed |
 | 6 | `precondition` | precondition: missing database or dataset, not root, installer transaction pending, a change refused by the SSH pre-check (ssh_lockout) |
@@ -59,7 +59,7 @@ Usage: `nft-geoblock doctor [--deep]`
 
 | Flag | Value | Required | Repeatable | Summary |
 |---|---|---|---|---|
-| `--deep` | - | no | no | also check the database, validate the whole active dataset, and dump the kernel sets and compare them with the plan (slow) |
+| `--deep` | - | no | no | also check the database, validate the whole active dataset, and dump the kernel sets and compare them with the last verified apply (slow) |
 
 Writes state: no. Needs root: yes. Exit codes: 0, 1, 2, 3, 6.
 
@@ -222,7 +222,7 @@ Usage: `nft-geoblock update [--no-apply] [--url URL] [--allow-lockout]`
 | Flag | Value | Required | Repeatable | Summary |
 |---|---|---|---|---|
 | `--no-apply` | - | no | no | publish the dataset only; do not change the kernel |
-| `--url` | `URL` | no | no | download from URL instead of the configured source |
+| `--url` | `URL` | no | no | download from URL (https) instead of the DB-IP file of the current month |
 | `--allow-lockout` | - | no | no | skip the SSH pre-check: apply even when new connections from the source of a live SSH session of this host would be dropped |
 
 Writes state: yes. Needs root: yes. Exit codes: 0, 1, 2, 3, 4, 5, 6.
@@ -269,7 +269,7 @@ Usage: `nft-geoblock schema [--markdown]`
 
 | Flag | Value | Required | Repeatable | Summary |
 |---|---|---|---|---|
-| `--markdown` | - | no | no | print docs/cli-schema.md (generated from this schema) instead |
+| `--markdown` | - | no | no | print docs/cli-schema.md (the default without --json), also with --json |
 
 Writes state: no. Needs root: no. Exit codes: 0, 1, 2.
 
@@ -315,14 +315,14 @@ Writes state: yes. Needs root: yes. Exit codes: 0, 1, 2, 4, 6.
 
 ### `nft-geoblock admin migrate-db`
 
-migrate the policy database schema in place.
+create the policy database, or migrate its schema in place, and store an allow rule for each protected country that is in the dataset and has no rule.
 
 Usage: `nft-geoblock admin migrate-db [--database PATH] [--drop-legacy]`
 
 | Flag | Value | Required | Repeatable | Summary |
 |---|---|---|---|---|
 | `--database` | `PATH` | no | no | database file (default the configured one) |
-| `--drop-legacy` | - | no | no | drop legacy ledger tables after backing them up |
+| `--drop-legacy` | - | no | no | drop the retired ledger tables of older versions; no backup is made (copy the database first) |
 
 Writes state: yes. Needs root: yes. Exit codes: 0, 1, 2, 4, 6.
 
