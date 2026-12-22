@@ -6,7 +6,9 @@
 //! - a TCP port published with DNAT to another namespace is refused to a blocked source and
 //!   open to an accepted one; UDP to the same port is not filtered;
 //! - a connection from a blocked source that is routed through the host without DNAT passes;
-//! - the host's own TCP connections and UDP exchanges with an address of a blocked country work.
+//! - the host's own TCP connections and UDP exchanges with an address of a blocked country work;
+//! - the host's connections to its own addresses work under the drop default, which blocks
+//!   those addresses as sources.
 //!
 //! Inputs: the fake host + peer topology, extended here by a third namespace `inner` behind the
 //! fake host (documentation addresses) and two foreign tables: `published` (the DNAT rules) and
@@ -19,10 +21,13 @@
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader};
+use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::process::{Child, Command, Stdio};
+use std::time::Duration;
 
+use geoblock_core::action::Verdict;
 use geoblock_core::country::CountryCode;
-use geoblock_ops::{ApplyMode, ReconcileOptions, counters, reconcile};
+use geoblock_ops::{ApplyMode, ReconcileOptions, counters, explain, reconcile};
 use geoblock_state::{Mutation, Store, clock};
 
 use crate::reconcile::DATASET_A;
@@ -342,7 +347,8 @@ fn targets(src: &str) -> (&'static str, &'static str, char) {
     }
 }
 
-fn check(env: &Env, policy: &Policy) {
+/// Every step of `policy`; returns the ledger for steps of one default only.
+fn check<'a>(env: &'a Env, policy: &Policy) -> Ledger<'a> {
     use Protocol::{Tcp, Udp};
     let mut ledger = Ledger::new(env);
     for (src, chain) in policy.accepted {
@@ -399,6 +405,23 @@ fn check(env: &Env, policy: &Policy) {
             ledger.settle(&what);
         }
     }
+    ledger
+}
+
+/// The host connects to its own addresses. The policy blocks them as sources, so only the
+/// interface (`lo`) lets the SYN through `early`, and no chain counts it.
+fn check_own_addresses(ledger: &Ledger<'_>, now: i64) {
+    for host in [HOST4, HOST6] {
+        let what = format!("the host to its own address {host}");
+        let judged = explain(&ledger.env.ctx, host, at(now)).unwrap();
+        assert_eq!(judged.verdict, Verdict::Drop, "{host} is no blocked source");
+        let address: IpAddr = host.parse().unwrap();
+        let stream =
+            TcpStream::connect_timeout(&SocketAddr::new(address, PORT), Duration::from_secs(1))
+                .unwrap_or_else(|error| panic!("{what}: {error}"));
+        assert_eq!(stream.local_addr().unwrap().ip(), address, "{what}");
+        ledger.settle(&what);
+    }
 }
 
 fn allow(env: &Env, codes: &[&str], now: i64) {
@@ -430,7 +453,8 @@ fn a_blocked_connection_is_dropped_before_connection_tracking() {
     let _abroad = serve("peer", [ABROAD4, ABROAD6]);
 
     allow(&env, &["JP"], now);
-    check(&env, &DROP_DEFAULT);
+    let ledger = check(&env, &DROP_DEFAULT);
+    check_own_addresses(&ledger, now);
     allow(&env, &["AU", "US"], now);
     check(&env, &ACCEPT_DEFAULT);
     let _ = std::fs::remove_dir_all(&env.dir);
