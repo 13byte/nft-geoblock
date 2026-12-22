@@ -1,6 +1,7 @@
 //! Contract: error codes, classes, details and messages, and the inner-code unwrapping.
 use std::path::PathBuf;
 
+use geoblock_core::canon::Sha256Hex;
 use geoblock_core::country::{CountryCode, KR};
 use geoblock_core::error::{Code as CoreCode, CoreError};
 use geoblock_dataset::DatasetError;
@@ -158,6 +159,40 @@ fn a_lockout_refusal_names_the_sessions_and_both_ways_out() {
     assert!(
         text.contains("nothing was changed. repeat with --allow-lockout"),
         "{text}"
+    );
+}
+
+#[test]
+fn a_refused_apply_of_something_stored_does_not_say_that_nothing_was_changed() {
+    let refusal = OpsError::SshLockout {
+        sessions: vec![LockedOutSession {
+            address: "203.0.113.5".to_owned(),
+            country: Some(CountryCode::from_canonical("US").unwrap()),
+            log_prefix: Some("GEOBLOCK-DROP".to_owned()),
+        }],
+    };
+    let sha = Sha256Hex::parse(&"d".repeat(64)).unwrap();
+    let error = OpsError::saved_not_applied(8, Some(sha.clone()), &refusal);
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "dataset {sha} published (revision 8) but not applied: refused: new SSH connections \
+             from 203.0.113.5 (US) would be dropped, and a live SSH session of this host comes \
+             from there. Allow the source first (nft-geoblock allow US), or repeat with \
+             --allow-lockout to apply anyway (the established session stays open, new \
+             connections from there are dropped); fix the cause and run nft-geoblock reconcile \
+             (nft-geoblock status shows what the kernel enforces)"
+        )
+    );
+    assert_eq!(error.detail()["cause_code"], "ssh_lockout");
+    // Any other cause keeps its own text.
+    let error = OpsError::saved_not_applied(8, None, &OpsError::from(KernelError::TableAbsent));
+    assert!(
+        error.to_string().contains(&format!(
+            "policy saved (revision 8) but not applied: {}; fix",
+            KernelError::TableAbsent
+        )),
+        "{error}"
     );
 }
 

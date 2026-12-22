@@ -134,12 +134,11 @@ pub fn update(
             (Ok(phase1), _) => Some(phase1.report),
             (Err(error), None) => return Err(error),
             (Err(error), Some((dataset_sha256, revision))) => {
-                return Err(OpsError::SavedNotApplied {
+                return Err(OpsError::saved_not_applied(
                     revision,
-                    dataset_sha256: Some(dataset_sha256),
-                    cause_code: error.code(),
-                    cause: error.to_string(),
-                });
+                    Some(dataset_sha256),
+                    &error,
+                ));
             }
         }
     } else {
@@ -193,6 +192,8 @@ mod tests {
     use geoblock_core::time::UtcSecond;
     use geoblock_dataset::{RawCountry, SourceInfo, encode_dataset, publish};
     use geoblock_kernel::programs::PROGRAM_KEYS;
+    use geoblock_kernel::sessions::SshSession;
+    use geoblock_kernel::sessions::fixture::write_live;
     use geoblock_state::error::Code as StateCode;
     use geoblock_state::{OpLog, Store, WriterLock};
 
@@ -350,6 +351,46 @@ mod tests {
         assert_eq!(error.detail()["revision"], revision);
         assert_eq!(error.detail()["dataset_sha256"], published.as_str());
         assert!(error.detail()["cause_code"].is_string());
+        drop(oplog);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_dataset_published_before_a_lockout_refusal_is_not_called_unchanged() {
+        let dir =
+            std::env::temp_dir().join(format!("geoblock-ops-update-ssh-{}", std::process::id()));
+        let ctx = context(&dir, &[]);
+        // In US of the crafted database, which the first apply would drop.
+        let session = SshSession {
+            client: "198.51.100.5".parse().unwrap(),
+            client_port: 50_000,
+            server: "198.18.0.1".parse().unwrap(),
+            server_port: 22,
+        };
+        write_live(&ctx.settings.proc_dir, &[session]).unwrap();
+        let url = serve(gzip(&crafted_mmdb()));
+        let now = UtcSecond::parse_iso_z("2026-12-02T03:00:00Z").unwrap();
+        let mut oplog = OpLog::start(&ctx.settings, "update");
+
+        let error = update(&ctx, &mut oplog, true, false, Some(&url), now).unwrap_err();
+        let published = geoblock_dataset::active_dataset_sha(&ctx.settings)
+            .unwrap()
+            .unwrap();
+        assert_eq!(error.code(), Code::SavedNotApplied, "{error}");
+        assert_eq!(error.detail()["cause_code"], "ssh_lockout");
+        let text = error.to_string();
+        assert!(
+            text.starts_with(&format!("dataset {published} published")),
+            "{text}"
+        );
+        for needle in [
+            "198.51.100.5 (US)",
+            "nft-geoblock allow US",
+            "--allow-lockout",
+        ] {
+            assert!(text.contains(needle), "{text}");
+        }
+        assert!(!text.contains("nothing was changed"), "{text}");
         drop(oplog);
         std::fs::remove_dir_all(&dir).unwrap();
     }
