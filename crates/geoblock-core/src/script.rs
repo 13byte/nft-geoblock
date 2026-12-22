@@ -19,7 +19,7 @@ pub const OWNED_TABLE_FAMILY: &str = "inet";
 /// Name of the owned table.
 pub const OWNED_TABLE_NAME: &str = "geoblock";
 /// Version of the table layout written into the input chain marker.
-pub const LAYOUT_VERSION: u32 = 2;
+pub const LAYOUT_VERSION: u32 = 3;
 
 /// Which transaction a script performs (`compile::render`).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -264,11 +264,17 @@ mod tests {
 delete table inet geoblock
 table inet geoblock {
   set acc4 { type ipv4_addr . inet_service; flags dynamic,timeout; timeout 1m; size 65536; }
-  map src4 { type ipv4_addr : verdict; flags interval; elements = { 192.0.2.0/24 : goto allow4,
-    198.51.100.0-198.51.100.9 : goto allow4 } }
+  set src4 { type ipv4_addr; flags interval; elements = { 192.0.2.0/24,
+    198.51.100.0-198.51.100.9 } }
   chain allow4 {
     ip daddr != 224.0.0.0/4 ct state new update @acc4 { ip saddr . th sport limit rate 1/minute burst 1 packets } counter log prefix "GEOBLOCK-ACCEPT" group 4237
     counter accept
+  }
+  chain early {
+    type filter hook prerouting priority raw; policy accept;
+    tcp flags & (fin | syn | rst | ack) != syn accept
+    fib daddr type != local accept
+    ip saddr @src4 accept
   }
   chain input {
     type filter hook input priority filter - 5; policy accept;

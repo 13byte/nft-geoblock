@@ -151,7 +151,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         args: &[],
         flags: &[switch(
             "--deep",
-            "also dump the kernel maps and compare them with the plan (slow)",
+            "also dump the kernel sets and compare them with the plan (slow)",
         )],
         writes: false,
         needs_root: true,

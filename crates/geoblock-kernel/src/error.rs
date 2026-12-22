@@ -31,9 +31,9 @@ pub enum KernelError {
     Netlink { errno: i32, context: String },
     /// A netlink dump named a set that does not exist (ENOENT).
     SetMissing { table: String, set: String },
-    /// A map dump decoded, but its elements are not a valid interval map; `interrupted` is the
-    /// dump's `NLM_F_DUMP_INTR` flag.
-    MapInvalid {
+    /// A set dump decoded, but its elements are not those of a plain interval set;
+    /// `interrupted` is the dump's `NLM_F_DUMP_INTR` flag.
+    SetInvalid {
         set: String,
         detail: String,
         interrupted: bool,
@@ -66,7 +66,7 @@ pub enum Code {
     OutputParse,
     Netlink,
     SetMissing,
-    MapInvalid,
+    SetInvalid,
     TableAbsent,
     HostNetnsRefused,
     ForeignObjectRefused,
@@ -84,7 +84,7 @@ impl Code {
         Self::OutputParse,
         Self::Netlink,
         Self::SetMissing,
-        Self::MapInvalid,
+        Self::SetInvalid,
         Self::TableAbsent,
         Self::HostNetnsRefused,
         Self::ForeignObjectRefused,
@@ -103,7 +103,7 @@ impl Code {
             Self::OutputParse => "kernel_output_parse",
             Self::Netlink => "netlink_error",
             Self::SetMissing => "netlink_set_missing",
-            Self::MapInvalid => "map_elements_invalid",
+            Self::SetInvalid => "map_elements_invalid",
             Self::TableAbsent => "owned_table_absent",
             Self::HostNetnsRefused => "host_netns_refused",
             Self::ForeignObjectRefused => "foreign_object_refused",
@@ -131,7 +131,7 @@ impl KernelError {
             Self::OutputParse { .. } => Code::OutputParse,
             Self::Netlink { .. } => Code::Netlink,
             Self::SetMissing { .. } => Code::SetMissing,
-            Self::MapInvalid { .. } => Code::MapInvalid,
+            Self::SetInvalid { .. } => Code::SetInvalid,
             Self::TableAbsent => Code::TableAbsent,
             Self::HostNetnsRefused => Code::HostNetnsRefused,
             Self::ForeignObjectRefused { .. } => Code::ForeignObjectRefused,
@@ -191,12 +191,12 @@ impl fmt::Display for KernelError {
             Self::SetMissing { table, set } => {
                 write!(f, "set {set} does not exist in table {table}")
             }
-            Self::MapInvalid {
+            Self::SetInvalid {
                 set,
                 detail,
                 interrupted,
             } => {
-                write!(f, "map {set} is not a valid interval map: {detail}")?;
+                write!(f, "set {set} is not a valid interval set: {detail}")?;
                 if *interrupted {
                     write!(f, " (the dump was interrupted)")?;
                 }

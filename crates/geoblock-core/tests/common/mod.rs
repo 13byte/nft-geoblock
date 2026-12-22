@@ -1,7 +1,8 @@
 //! Contract: fixture builders shared by the integration tests (documentation addresses,
 //! product constants and the `KR` protected country only).
-//! Inputs: literal codes and CIDR text. Outputs: `DatasetRanges`, rule maps, packets, and
-//! `lookup`, the kernel-order evaluation of a compiled `TablePlan`.
+//! Inputs: literal codes and CIDR text. Outputs: `DatasetRanges`, rule maps, packets, and the
+//! kernel-order evaluation of a compiled `TablePlan`: `lookup` (the chain `input`) and `early`
+//! (the chain `early`, for a TCP SYN).
 //! Must not: hold host data.
 
 #![allow(dead_code, reason = "each test crate uses a different subset")]
@@ -79,19 +80,28 @@ impl Kernel {
     };
 }
 
-fn map_lookup<A: Copy + Ord, R>(
-    map: &[(R, ChainKind)],
-    bounds: impl Fn(&R) -> (A, A),
-    addr: A,
-) -> Option<ChainKind> {
-    let index = map.partition_point(|(r, _)| bounds(r).1 < addr);
-    let (range, target) = map.get(index)?;
-    (bounds(range).0 <= addr).then_some(*target)
+fn holds<A: Copy + Ord, R>(set: &[R], bounds: impl Fn(&R) -> (A, A), addr: A) -> bool {
+    let index = set.partition_point(|r| bounds(r).1 < addr);
+    set.get(index).is_some_and(|r| bounds(r).0 <= addr)
+}
+
+fn in_always(plan: &TablePlan, src: Addr) -> bool {
+    match src {
+        Addr::V4(a) => holds(plan.always4(), |r| (r.first(), r.last()), a),
+        Addr::V6(a) => holds(plan.always6(), |r| (r.first(), r.last()), a),
+    }
+}
+
+fn in_src(plan: &TablePlan, src: Addr) -> bool {
+    match src {
+        Addr::V4(a) => holds(plan.src4(), |r| (r.first(), r.last()), a),
+        Addr::V6(a) => holds(plan.src6(), |r| (r.first(), r.last()), a),
+    }
 }
 
 /// Run the two rules of chain `kind`: an accept log fires for a new connection to a
-/// non-multicast destination, a drop log for every packet. A map element whose chain the plan
-/// does not have is a compiler bug.
+/// non-multicast destination, a drop log for every packet. A `goto` to a chain the plan does
+/// not have is a renderer bug.
 fn run_chain(plan: &TablePlan, packet: &Packet, family: Family, kind: ChainKind) -> Kernel {
     let chain = plan
         .chains()
@@ -107,26 +117,47 @@ fn run_chain(plan: &TablePlan, packet: &Packet, family: Family, kind: ChainKind)
     }
 }
 
-/// Evaluate a compiled plan the way the kernel does (input chain order of the table:
-/// established, always map, lo, src map, default chain).
+/// Evaluate the chain `input` of a compiled plan the way the kernel does (established, always
+/// set, lo, src set, default chain).
 pub fn lookup(plan: &TablePlan, packet: &Packet) -> Kernel {
     if matches!(packet.ct, CtState::Established | CtState::Related) {
         return Kernel::SILENT_ACCEPT;
     }
     let family = packet.src.family();
-    let always = match packet.src {
-        Addr::V4(a) => map_lookup(plan.always4(), |r| (r.first(), r.last()), a),
-        Addr::V6(a) => map_lookup(plan.always6(), |r| (r.first(), r.last()), a),
-    };
-    if let Some(kind) = always {
-        return run_chain(plan, packet, family, kind);
+    if in_always(plan, packet.src) {
+        return run_chain(plan, packet, family, ChainKind::Allow);
     }
     if packet.iif_lo {
         return Kernel::SILENT_ACCEPT;
     }
-    let src = match packet.src {
-        Addr::V4(a) => map_lookup(plan.src4(), |r| (r.first(), r.last()), a),
-        Addr::V6(a) => map_lookup(plan.src6(), |r| (r.first(), r.last()), a),
+    let kind = if in_src(plan, packet.src) {
+        plan.exception_kind()
+    } else {
+        ChainKind::Default
     };
-    run_chain(plan, packet, family, src.unwrap_or(ChainKind::Default))
+    run_chain(plan, packet, family, kind)
+}
+
+/// Evaluate the chain `early` for `packet` as a TCP SYN to an address of the host (to a
+/// multicast group when `dst_multicast`): what the policy chain it ends in does, or `None` when
+/// it leaves the packet to `input`. It runs before connection tracking, so `ct` plays no part.
+pub fn early(plan: &TablePlan, packet: &Packet) -> Option<Kernel> {
+    if packet.iif_lo {
+        return None;
+    }
+    let family = packet.src.family();
+    match plan.default_verdict() {
+        Verdict::Drop => {
+            if in_src(plan, packet.src) || packet.dst_multicast {
+                return None;
+            }
+            Some(run_chain(plan, packet, family, ChainKind::Default))
+        }
+        Verdict::Accept => {
+            if packet.dst_multicast || !in_src(plan, packet.src) {
+                return None;
+            }
+            Some(run_chain(plan, packet, family, ChainKind::Deny))
+        }
+    }
 }

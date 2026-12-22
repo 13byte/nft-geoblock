@@ -42,7 +42,7 @@
 # keep_files = 8
 
 # [reconcile]
-# Seconds between two full element comparisons of the kernel maps.
+# Seconds between two full element comparisons of the kernel sets.
 # deep_interval = 86400
 # Seconds to wait for the writer lock (inf = wait forever).
 # lock_timeout = 30

@@ -1,6 +1,6 @@
 //! Contract: the doctor kernel section: shallow state against the stored proof (else the
 //! desired identity), recorded vs observed fingerprint, generation and counts, proof age, the
-//! recorded `last_error`, and with `deep` the element dump of the proof's maps.
+//! recorded `last_error`, and with `deep` the element dump of the proof's sets.
 //! Inputs: `Ctx`, the proof, the desired state, the recorded last error, `deep`.
 //! Outputs: `KernelSection`.
 //! Invariants: the deep result is reported only; nothing is recorded (doctor is read-only).
@@ -13,18 +13,18 @@ use geoblock_state::runtime::NftProof;
 
 use super::sections::{DeepSummary, KernelSection};
 use crate::ctx::Ctx;
-use crate::deep::expected_maps;
+use crate::deep::expected_sets;
 use crate::desired::Desired;
 use crate::observe::{self, second_of};
 
 fn deep_summary(proof: Option<&NftProof>) -> DeepSummary {
     let Some(proof) = proof else {
         return DeepSummary {
-            error: Some("no proof of an apply to compare the maps with".to_owned()),
+            error: Some("no proof of an apply to compare the sets with".to_owned()),
             ..DeepSummary::default()
         };
     };
-    match verify::deep(&expected_maps(proof)) {
+    match verify::deep(&expected_sets(proof)) {
         Ok(found) => DeepSummary {
             matches: Some(found.matches),
             mismatched: found.mismatched,

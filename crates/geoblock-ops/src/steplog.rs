@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::fmt::Display;
 
 use geoblock_core::canon::Sha256Hex;
-use geoblock_core::compile::plan::{MapName, PerMap};
+use geoblock_core::compile::plan::{PerSet, SetName};
 use geoblock_core::country::CountryCode;
 use geoblock_dataset::JournalRecovery;
 use geoblock_kernel::verify::KernelState;
@@ -41,7 +41,7 @@ pub(crate) enum StepDetail<'a> {
     /// `compile`.
     Compiled {
         chains: usize,
-        elements: PerMap<u64>,
+        elements: PerSet<u64>,
     },
     /// `index`: whether the country index file of the active bundle had to be written.
     IndexEnsured { written: bool },
@@ -51,7 +51,7 @@ pub(crate) enum StepDetail<'a> {
     FullVerified {
         fingerprint: &'a Sha256Hex,
         genid: u32,
-        kernel_counts: &'a BTreeMap<MapName, u32>,
+        kernel_counts: &'a BTreeMap<SetName, u32>,
     },
     /// `verify` by generation id (`tier` is `quick`).
     QuickChecked {
@@ -68,7 +68,7 @@ pub(crate) enum StepDetail<'a> {
     DeepChecked {
         interrupted_retries: u32,
         matches: bool,
-        mismatched: &'a [MapName],
+        mismatched: &'a [SetName],
     },
     /// `expire`.
     Expired { removed: u64 },
@@ -141,7 +141,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use geoblock_core::canon::Sha256Hex;
-    use geoblock_core::compile::plan::{MapName, PerMap};
+    use geoblock_core::compile::plan::{PerSet, SetName};
     use geoblock_core::country::CountryCode;
     use geoblock_dataset::JournalRecovery;
     use geoblock_kernel::verify::KernelState;
@@ -155,7 +155,7 @@ mod tests {
     fn every_detail_is_the_object_the_log_has_always_held() {
         let sha = Sha256Hex::parse(&"a".repeat(64)).unwrap();
         let a = "a".repeat(64);
-        let counts = BTreeMap::from([(MapName::Src6, 9), (MapName::Always4, 1)]);
+        let counts = BTreeMap::from([(SetName::Src6, 9), (SetName::Always4, 1)]);
         let tables = ["old".to_owned()];
         let added = [CountryCode::parse("KR").unwrap()];
         let warnings = ["w".to_owned()];
@@ -185,7 +185,7 @@ mod tests {
             (
                 StepDetail::Compiled {
                     chains: 3,
-                    elements: PerMap {
+                    elements: PerSet {
                         always4: 1,
                         always6: 2,
                         src4: 3,
@@ -233,7 +233,7 @@ mod tests {
                 StepDetail::DeepChecked {
                     interrupted_retries: 1,
                     matches: false,
-                    mismatched: &[MapName::Src4],
+                    mismatched: &[SetName::Src4],
                 },
                 "{\"interrupted_retries\":1,\"matches\":false,\"mismatched\":[\"src4\"]}"
                     .to_owned(),

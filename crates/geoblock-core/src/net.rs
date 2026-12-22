@@ -80,7 +80,7 @@ pub struct Range6 {
 }
 
 /// An inclusive range of one family, for the interval algorithms that work on both families
-/// (`compile::intervals`, `mapdigest`).
+/// (`compile::intervals`, `setdigest`).
 pub(crate) trait Interval: Copy + Ord {
     type Addr: Copy + Ord;
     /// The lowest address of the family.

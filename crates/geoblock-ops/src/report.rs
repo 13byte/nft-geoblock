@@ -8,7 +8,7 @@
 use std::time::{Duration, Instant};
 
 use geoblock_core::canon::Sha256Hex;
-use geoblock_core::compile::plan::MapName;
+use geoblock_core::compile::plan::SetName;
 use geoblock_kernel::verify::KernelState;
 use geoblock_state::OpLog;
 use serde::Serialize;
@@ -61,7 +61,7 @@ pub struct DeepReport {
     pub ran: bool,
     pub matches: Option<bool>,
     pub duration_ms: u64,
-    pub mismatched: Vec<MapName>,
+    pub mismatched: Vec<SetName>,
     pub repaired: bool,
     /// Code of the error that stopped the deep phase (`null` when it completed or did not
     /// run); phase 1 stays applied and reported.

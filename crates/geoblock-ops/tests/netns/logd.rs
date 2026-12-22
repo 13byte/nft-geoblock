@@ -10,7 +10,6 @@
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
 
 use geoblock_core::action::Verdict;
 use geoblock_core::logline::LogRecord;
@@ -21,7 +20,7 @@ use geoblock_state::settings::LogRotation;
 use geoblock_state::{Store, clock};
 
 use crate::reconcile::DATASET_A;
-use crate::support::{Env, HOST4, PORT, at, enabled, listen, reachable};
+use crate::support::{Env, HOST4, PORT, at, enabled, eventually, listen, reachable};
 
 /// Reconcile under `ctx` and return the mode of the apply.
 fn apply(env: &Env, ctx: &Ctx) -> ApplyMode {
@@ -81,15 +80,6 @@ struct StopOnDrop<'a>(&'a AtomicBool);
 impl Drop for StopOnDrop<'_> {
     fn drop(&mut self) {
         self.0.store(true, Ordering::Relaxed);
-    }
-}
-
-/// Poll `condition` for up to five seconds.
-fn eventually(what: &str, mut condition: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !condition() {
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(50));
     }
 }
 

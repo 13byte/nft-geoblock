@@ -27,7 +27,7 @@ use std::collections::BTreeMap;
 use sha2::{Digest, Sha256};
 
 use crate::canon::Sha256Hex;
-use crate::compile::intervals::{MapTarget, flatten4, flatten6};
+use crate::compile::intervals::{RangeSource, flatten4, flatten6};
 use crate::country::CountryCode;
 use crate::dataset::DatasetRanges;
 use crate::net::{Addr, Range4, Range6};
@@ -141,21 +141,21 @@ impl CountryIndex {
     pub fn build(dataset: &DatasetRanges) -> CountryIndex {
         let statics4 = static_ranges4();
         let statics6 = static_ranges6();
-        let mut sources4: Vec<(MapTarget, &[Range4])> = vec![(MapTarget::Static, &statics4)];
-        let mut sources6: Vec<(MapTarget, &[Range6])> = vec![(MapTarget::Static, &statics6)];
+        let mut sources4: Vec<(RangeSource, &[Range4])> = vec![(RangeSource::Static, &statics4)];
+        let mut sources6: Vec<(RangeSource, &[Range6])> = vec![(RangeSource::Static, &statics6)];
         // Token ids follow the source order: 0 is STATIC, then the countries ascending.
         let mut tokens: Vec<Token> = Token::new(TOKEN_STATIC).into_iter().collect();
         let mut ids: BTreeMap<CountryCode, u16> = BTreeMap::new();
         for (code, ranges) in &dataset.countries {
-            sources4.push((MapTarget::Country(*code), &ranges.v4));
-            sources6.push((MapTarget::Country(*code), &ranges.v6));
+            sources4.push((RangeSource::Country(*code), &ranges.v4));
+            sources6.push((RangeSource::Country(*code), &ranges.v6));
             ids.insert(*code, u16::try_from(tokens.len()).unwrap_or(0));
             tokens.extend(Token::new(code.as_str()));
         }
-        let id = |target: MapTarget| -> u16 {
-            match target {
-                MapTarget::Static => 0,
-                MapTarget::Country(code) => ids.get(&code).copied().unwrap_or(0),
+        let id = |source: RangeSource| -> u16 {
+            match source {
+                RangeSource::Static => 0,
+                RangeSource::Country(code) => ids.get(&code).copied().unwrap_or(0),
             }
         };
         let flat4 = flatten4(&sources4);
@@ -164,10 +164,10 @@ impl CountryIndex {
             dataset_sha256: dataset.sha256.clone(),
             first4: flat4.iter().map(|(range, _)| range.first()).collect(),
             last4: flat4.iter().map(|(range, _)| range.last()).collect(),
-            token4: flat4.iter().map(|(_, target)| id(*target)).collect(),
+            token4: flat4.iter().map(|(_, source)| id(*source)).collect(),
             first6: flat6.iter().map(|(range, _)| range.first()).collect(),
             last6: flat6.iter().map(|(range, _)| range.last()).collect(),
-            token6: flat6.iter().map(|(_, target)| id(*target)).collect(),
+            token6: flat6.iter().map(|(_, source)| id(*source)).collect(),
             tokens,
         }
     }

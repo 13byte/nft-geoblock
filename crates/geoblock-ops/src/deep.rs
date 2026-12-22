@@ -4,7 +4,7 @@
 //! Outputs: `DeepReport`; a failure stops the phase and is reported in it (`error_code`/`error`;
 //! `ran: false` when the first dump or the lock failed, so its result was not used), leaving
 //! phase 1 applied and reported. The only error returned is `DeepRepairUnverified`. Also `due`
-//! (is a dump due) and `expected_maps` (the proof's map digests).
+//! (is a dump due) and `expected_sets` (the proof's set digests).
 //! Invariants: due when forced, when the proof has no `deep_at`, or when `deep_at` is not in
 //! `[now - interval, now]` on the real clock; after re-taking the lock the result is recorded
 //! only if the proof still describes the same apply (`at`, fingerprint, policy, dataset);
@@ -19,9 +19,9 @@
 
 use std::time::Instant;
 
-use geoblock_core::compile::plan::MapName;
+use geoblock_core::compile::plan::SetName;
 use geoblock_core::time::UtcSecond;
-use geoblock_kernel::verify::{self, DeepStatus, ExpectedMap, KernelState};
+use geoblock_kernel::verify::{self, DeepStatus, ExpectedSet, KernelState};
 use geoblock_state::runtime::NftProof;
 use geoblock_state::{OpLog, Store, WriterLock, clock};
 
@@ -46,12 +46,12 @@ fn deep_due_at(forced: bool, deep_at: Option<f64>, interval: f64, now: f64) -> b
     }
 }
 
-/// The maps a deep check compares, from the proof's recorded digests.
-pub(crate) fn expected_maps(proof: &NftProof) -> Vec<ExpectedMap> {
+/// The sets a deep check compares, from the proof's recorded digests.
+pub(crate) fn expected_sets(proof: &NftProof) -> Vec<ExpectedSet> {
     proof
         .elements
         .iter()
-        .map(|(name, digest)| ExpectedMap {
+        .map(|(name, digest)| ExpectedSet {
             name: *name,
             digest: digest.clone(),
         })
@@ -65,7 +65,7 @@ fn same_apply(a: &NftProof, b: &NftProof) -> bool {
         && a.dataset_sha256 == b.dataset_sha256
 }
 
-/// Dumps the maps of `proof` (no lock held); a failure is reported in `report` and gives `None`.
+/// Dumps the sets of `proof` (no lock held); a failure is reported in `report` and gives `None`.
 fn dump(
     oplog: &mut OpLog,
     step: &str,
@@ -73,7 +73,7 @@ fn dump(
     report: &mut DeepReport,
 ) -> Option<DeepStatus> {
     let started = Instant::now();
-    let result = verify::deep(&expected_maps(proof));
+    let result = verify::deep(&expected_sets(proof));
     let detail = match &result {
         Ok(deep) => StepDetail::DeepChecked {
             interrupted_retries: deep.interrupted_retries,
@@ -165,8 +165,8 @@ fn record(
         return Ok(None);
     }
     let detail = format!(
-        "deep check: map elements differ: {}",
-        MapName::join(&deep.mismatched)
+        "deep check: set elements differ: {}",
+        SetName::join(&deep.mismatched)
     );
     record::drift_without_proof(store, &detail, now)?;
     let options = ReconcileOptions {
@@ -212,8 +212,8 @@ fn recheck(
         return record::proof_only(store, &current, now);
     }
     let detail = format!(
-        "deep check after the repair: map elements differ: {}",
-        MapName::join(&again.mismatched)
+        "deep check after the repair: set elements differ: {}",
+        SetName::join(&again.mismatched)
     );
     record::drift_without_proof(store, &detail, now)?;
     Err(OpsError::DeepRepairUnverified(again.mismatched.clone()))
@@ -252,7 +252,7 @@ mod tests {
         let mut store = Store::open(&ctx.settings).unwrap();
         let mut oplog = OpLog::start(&ctx.settings, "reconcile");
         let sha = Sha256Hex::parse(&"a".repeat(64)).unwrap();
-        // No maps: the dump succeeds without touching the kernel.
+        // No sets: the dump succeeds without touching the kernel.
         let proof = NftProof {
             at: 1.0,
             genid: 1,

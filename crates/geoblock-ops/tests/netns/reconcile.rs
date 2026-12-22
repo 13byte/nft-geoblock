@@ -173,7 +173,7 @@ fn tiers_drills_and_failures() {
         "the quick tier must not run nft"
     );
 
-    // Policy change: the maps hold other ranges, so the table is replaced; verdict flips.
+    // Policy change: the sets hold other ranges, so the table is replaced; verdict flips.
     let changed = request(&env, allow("US", None), t0).unwrap();
     assert!(changed.changed);
     assert_eq!(
@@ -237,7 +237,7 @@ fn tiers_drills_and_failures() {
     // Element swapped keeping the count (JP's range out, blocked AU's in): invisible to the
     // shallow tier, found by --deep.
     owned("delete element inet geoblock src4 '{ 198.18.64.0/24 }'");
-    owned("add element inet geoblock src4 '{ 203.0.113.0/24 : goto allow4 }'");
+    owned("add element inet geoblock src4 '{ 203.0.113.0/24 }'");
     assert!(reachable("203.0.113.10"));
     let blind = run(&env, ReconcileOptions::default(), t);
     assert_tier(&blind, VerifyTier::Shallow, ApplyMode::None);
@@ -249,7 +249,7 @@ fn tiers_drills_and_failures() {
             && deep
                 .deep
                 .mismatched
-                .contains(&geoblock_core::compile::plan::MapName::Src4),
+                .contains(&geoblock_core::compile::plan::SetName::Src4),
         "{deep:#?}"
     );
     assert_eq!(writes(&env), 1);
@@ -263,7 +263,7 @@ fn tiers_drills_and_failures() {
 
     // The same mismatch with a failing repair: the drift record stays, status is not healthy.
     owned("delete element inet geoblock src4 '{ 198.18.64.0/24 }'");
-    owned("add element inet geoblock src4 '{ 203.0.113.0/24 : goto allow4 }'");
+    owned("add element inet geoblock src4 '{ 203.0.113.0/24 }'");
     env.set_nft_failing(true);
     let unrepaired = run(&env, forced_deep(), t);
     env.set_nft_failing(false);
@@ -277,7 +277,7 @@ fn tiers_drills_and_failures() {
     );
     assert_eq!(
         store.runtime_get(FIREWALL_DETAIL).unwrap(),
-        Some(serde_json::json!("deep check: map elements differ: src4"))
+        Some(serde_json::json!("deep check: set elements differ: src4"))
     );
     let last_error = store.runtime_get(LAST_ERROR).unwrap();
     assert!(
@@ -300,7 +300,7 @@ fn tiers_drills_and_failures() {
     // A repair that does not hold (something swaps the element again after every apply):
     // drift is recorded and the run fails as unhealthy instead of reporting success.
     let swap = format!(
-        "{nft} -f - <<'X'\ndelete element inet geoblock src4 {{ 198.18.64.0/24 }}\nadd element inet geoblock src4 {{ 203.0.113.0/24 : goto allow4 }}\nX\n",
+        "{nft} -f - <<'X'\ndelete element inet geoblock src4 {{ 198.18.64.0/24 }}\nadd element inet geoblock src4 {{ 203.0.113.0/24 }}\nX\n",
         nft = env.real_nft
     );
     sh(&swap);
@@ -321,7 +321,7 @@ fn tiers_drills_and_failures() {
     assert_eq!(
         store.runtime_get(FIREWALL_DETAIL).unwrap(),
         Some(serde_json::json!(
-            "deep check after the repair: map elements differ: src4"
+            "deep check after the repair: set elements differ: src4"
         ))
     );
     assert_eq!(

@@ -4,11 +4,13 @@
 //! overlap-free, both families, ranges at `0`, at all-ones and inside static networks, KR
 //! always present in both families), random rules (both shapes, including attempts to block a
 //! protected country), random protected sets (`KR` alone, or any dual-stack countries of the
-//! dataset, with or without `KR`) and packets at range boundaries. The maps hold nothing but
-//! exceptions to the default verdict, merged; every protected country is always accepted;
-//! every plan renders under every log setting. The country a record carries
-//! (`ccindex::CountryIndex`) is the code of the model's log token wherever the model names a
-//! country that is the first to list the address, `STATIC` inside a static network and
+//! dataset, with or without `KR`) and packets at range boundaries. The chain `early`
+//! (`common::early`) drops a new local TCP SYN exactly when `input` would, with the same log,
+//! and nothing else. The set `src` holds nothing but exceptions to the default verdict, merged:
+//! all of `always` under a drop default, none of it under an accept default. Every protected
+//! country is always accepted; every plan renders under every log setting. The country a record
+//! carries (`ccindex::CountryIndex`) is the code of the model's log token wherever the model
+//! names a country that is the first to list the address, `STATIC` inside a static network and
 //! `UNKNOWN` outside every range.
 //! Inputs: generated cases. Outputs: test failures with the shrunk case.
 //! Must not: share logic with the code under test beyond public types.
@@ -20,7 +22,7 @@ use std::collections::BTreeMap;
 use geoblock_core::action::{Action, Verdict};
 use geoblock_core::canon::sha256_hex;
 use geoblock_core::ccindex::{CountryIndex, TOKEN_STATIC, TOKEN_UNKNOWN};
-use geoblock_core::compile::plan::{ChainKind, compile};
+use geoblock_core::compile::plan::compile;
 use geoblock_core::compile::render::render_full;
 use geoblock_core::country::{CountryCode, KR, ProtectedCountries};
 use geoblock_core::dataset::{CountryRanges, DatasetRanges};
@@ -225,6 +227,23 @@ fn in_static(src: Addr) -> bool {
     }
 }
 
+/// The `(first, last)` pairs of a set.
+fn bounds<R, A>(set: &[R], of: impl Fn(&R) -> (A, A)) -> Vec<(A, A)> {
+    set.iter().map(of).collect()
+}
+
+/// True when every element of `inner` lies in one element of the merged set `outer`.
+fn contains<A: Ord>(outer: &[(A, A)], inner: &[(A, A)]) -> bool {
+    inner
+        .iter()
+        .all(|i| outer.iter().any(|o| o.0 <= i.0 && i.1 <= o.1))
+}
+
+/// True when no element of `a` shares an address with one of `b`.
+fn disjoint_from<A: Ord>(a: &[(A, A)], b: &[(A, A)]) -> bool {
+    a.iter().all(|x| b.iter().all(|y| x.1 < y.0 || y.1 < x.0))
+}
+
 /// True when no two elements touch or overlap and all are ascending.
 fn merged<A: Copy + Ord>(bounds: &[(A, A)], next: impl Fn(A) -> Option<A>) -> bool {
     bounds
@@ -325,6 +344,13 @@ proptest! {
                 let compiled = common::lookup(&plan, &packet);
                 prop_assert_eq!(compiled.verdict, model.verdict, "packet {:?} shape {:?}", packet, shape);
                 prop_assert_eq!(compiled.logged, model.log_token.is_some(), "packet {:?} shape {:?}", packet, shape);
+                // The early chain: a drop exactly where `input` drops a new local SYN, by the
+                // same kind of chain; it leaves `lo` and multicast to `input`.
+                if packet.ct == CtState::New {
+                    let local = !packet.iif_lo && !packet.dst_multicast;
+                    let dropped = (local && compiled.verdict == Verdict::Drop).then_some(compiled);
+                    prop_assert_eq!(common::early(&plan, &packet), dropped, "packet {:?} shape {:?}", packet, shape);
+                }
             }
         }
         // Protected countries: accepted, and logged when new and unicast, for every rules map.
@@ -335,36 +361,38 @@ proptest! {
                 let decision = common::lookup(&plan, &packet);
                 prop_assert_eq!(decision.verdict, Verdict::Accept);
                 prop_assert!(decision.logged);
+                prop_assert_eq!(common::early(&plan, &packet), None);
             }
         }
-        // Maps: `always` only accepts; `src` holds nothing but exceptions to the default, so
-        // every element of a map has the same target; touching elements are merged; digest
-        // counts agree with element counts.
-        let exception = match shape.default {
-            Verdict::Drop => ChainKind::Allow,
-            Verdict::Accept => ChainKind::Deny,
-        };
-        prop_assert!(plan.always4().iter().all(|(_, kind)| *kind == ChainKind::Allow));
-        prop_assert!(plan.always6().iter().all(|(_, kind)| *kind == ChainKind::Allow));
-        prop_assert!(plan.src4().iter().all(|(_, kind)| *kind == exception));
-        prop_assert!(plan.src6().iter().all(|(_, kind)| *kind == exception));
-        let bounds4 = |map: &[(Range4, ChainKind)]| map.iter().map(|(r, _)| (r.first(), r.last())).collect::<Vec<_>>();
-        let bounds6 = |map: &[(Range6, ChainKind)]| map.iter().map(|(r, _)| (r.first(), r.last())).collect::<Vec<_>>();
-        prop_assert!(merged(&bounds4(plan.always4()), |a| a.checked_add(1)));
-        prop_assert!(merged(&bounds4(plan.src4()), |a| a.checked_add(1)));
-        prop_assert!(merged(&bounds6(plan.always6()), |a| a.checked_add(1)));
-        prop_assert!(merged(&bounds6(plan.src6()), |a| a.checked_add(1)));
-        // Every element target has its chain.
-        for (family, kinds) in [
-            (geoblock_core::net::Family::V4, plan.src4().iter().map(|(_, k)| *k).chain(plan.always4().iter().map(|(_, k)| *k)).collect::<Vec<_>>()),
-            (geoblock_core::net::Family::V6, plan.src6().iter().map(|(_, k)| *k).chain(plan.always6().iter().map(|(_, k)| *k)).collect::<Vec<_>>()),
-        ] {
-            for kind in kinds {
-                prop_assert!(plan.chains().iter().any(|c| c.family == family && c.kind == kind));
+        // Sets: touching elements are merged; under a drop default `src` contains all of
+        // `always`, under an accept default none of it.
+        let always4 = bounds(plan.always4(), |r| (r.first(), r.last()));
+        let always6 = bounds(plan.always6(), |r| (r.first(), r.last()));
+        let src4 = bounds(plan.src4(), |r| (r.first(), r.last()));
+        let src6 = bounds(plan.src6(), |r| (r.first(), r.last()));
+        prop_assert!(!always4.is_empty() && !always6.is_empty());
+        for set in [&always4, &src4] {
+            prop_assert!(merged(set, |a| a.checked_add(1)));
+        }
+        for set in [&always6, &src6] {
+            prop_assert!(merged(set, |a| a.checked_add(1)));
+        }
+        match shape.default {
+            Verdict::Drop => {
+                prop_assert!(contains(&src4, &always4) && contains(&src6, &always6));
             }
+            Verdict::Accept => {
+                prop_assert!(disjoint_from(&src4, &always4) && disjoint_from(&src6, &always6));
+            }
+        }
+        // The chain `src` goes to is the opposite of the default, and exists in both families.
+        let exception = plan.exception_kind();
+        for family in geoblock_core::net::Family::ALL {
+            let chain = plan.chains().iter().find(|c| c.family == family && c.kind == exception);
+            prop_assert!(chain.is_some_and(|c| c.verdict != shape.default));
         }
         let counts = plan.element_counts();
-        for (name, digest) in plan.map_digests().iter() {
+        for (name, digest) in plan.set_digests().iter() {
             prop_assert_eq!(counts.get(name), &digest.count);
         }
         let script = render_full(&plan);

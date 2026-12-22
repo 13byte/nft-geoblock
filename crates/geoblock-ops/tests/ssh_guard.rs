@@ -362,7 +362,7 @@ fn the_first_apply_of_other_protected_countries_is_checked_again() {
         elements: BTreeMap::new(),
         kernel_counts: BTreeMap::new(),
         deep_at: None,
-        layout: 2,
+        layout: geoblock_core::script::LAYOUT_VERSION,
         logging: geoblock_core::rate::LogSettings::default().identity(),
         protected: None,
     };

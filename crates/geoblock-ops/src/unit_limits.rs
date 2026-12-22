@@ -22,7 +22,7 @@ const fn secs(duration: Duration) -> u64 {
 
 const GENID: u64 = secs(RECV_TIMEOUT);
 const LISTING: u64 = secs(READ_TIMEOUT);
-/// The kernel's element counts of the four maps, one netlink request each.
+/// The kernel's element counts of the four sets, one netlink request each.
 const COUNTS: u64 = 4 * secs(RECV_TIMEOUT);
 const APPLY: u64 = secs(APPLY_TIMEOUT);
 /// Generation id, listing, counts, generation id.

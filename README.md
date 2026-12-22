@@ -37,15 +37,22 @@ systemctl enable --now nft-geoblock.service nft-geoblock-logd.service \
 ## What it does
 
 - **Filters inbound traffic** by the country of the source address.
-- **Owns one kernel object:** `table inet geoblock` (one base chain on the `input` hook at
-  priority `filter - 5`). It never writes any other table, the forward path or sshd's
-  configuration.
+- **Owns one kernel object:** `table inet geoblock`. It never writes any other table, a rule of
+  the forward path or sshd's configuration. The table has two base chains:
+  - `early` (hook `prerouting`, priority `raw`) drops new TCP connections from a blocked source
+    before connection tracking, NAT and routing. It only drops.
+  - `input` (hook `input`, priority `filter - 5`) decides every packet that then reaches the
+    host itself.
+- **A TCP port published with DNAT is filtered too,** for example the port of a Docker
+  container, over IPv4 and IPv6. Not filtered: UDP and other protocols to such a port, and
+  traffic that is routed through the host without DNAT.
 - **Protected countries** are always accepted and can never be blocked. The default is South
   Korea (`KR`); set `protected_countries` to the country, or countries, you manage the host
   from (see [Configuration](#configuration)). There is always at least one, and a dataset in
   which one of them has no ranges is refused.
-- **Always accepted, whatever the policy:** established and related connections, the loopback
-  interface and private networks (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`,
+- **Always accepted, whatever the policy:** established and related connections (a TCP
+  connection that a blocked source opens itself always counts as new), the loopback interface
+  and private networks (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`,
   `169.254.0.0/16`, `fc00::/7`, `fe80::/10`). Nothing else: Cloudflare's published ranges,
   which 4.1.0 and older also accepted, follow the policy of their country like any address.
 - **A new installation blocks every country except the protected ones,** and the first policy
@@ -69,6 +76,8 @@ systemctl enable --now nft-geoblock.service nft-geoblock-logd.service \
 - OpenSSH `sshd` (the SSH ports are read from `sshd -T`).
 - A kernel with nflog (`nfnetlink_log`, in every distribution kernel), for the packet logs.
   No syslog daemon and no logrotate are needed.
+- A kernel with the nftables `fib` expression (`nft_fib_inet`, in every distribution kernel),
+  for the chain `early`.
 - An x86_64 or aarch64 machine for the released binaries, which are static: they use no
   library of the distribution. Any other machine builds from source with Rust 1.100.1
   (`rust-toolchain.toml`).

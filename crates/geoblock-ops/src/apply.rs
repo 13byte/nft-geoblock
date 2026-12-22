@@ -19,7 +19,7 @@
 
 use std::collections::BTreeMap;
 
-use geoblock_core::compile::plan::{MapName, compile};
+use geoblock_core::compile::plan::{SetName, compile};
 use geoblock_core::compile::render::render_full;
 use geoblock_core::script::{LAYOUT_VERSION, NftScript};
 use geoblock_dataset::{DatasetError, ensure_active_index_from, load_active_dataset};
@@ -42,7 +42,7 @@ const READ_BACK_ATTEMPTS: u32 = 2;
 struct AppliedTable {
     genid: u32,
     listing: OwnedListing,
-    counts: BTreeMap<MapName, u32>,
+    counts: BTreeMap<SetName, u32>,
 }
 
 fn apply_script(ctx: &Ctx, script: &NftScript, steps: &mut Steps<'_>) -> Result<(), OpsError> {
@@ -57,7 +57,7 @@ fn apply_script(ctx: &Ctx, script: &NftScript, steps: &mut Steps<'_>) -> Result<
     )
 }
 
-/// Generation id, the listing (its markers must describe `expected`), the map counts, then
+/// Generation id, the listing (its markers must describe `expected`), the set counts, then
 /// the generation id again, which must not have moved (see the contract).
 fn read_back(ctx: &Ctx, expected: &Expected) -> Result<AppliedTable, OpsError> {
     let mut moved = Vec::new();
@@ -115,9 +115,9 @@ fn read_once(ctx: &Ctx, expected: &Expected) -> Result<AppliedTable, OpsError> {
     })
 }
 
-/// Element counts the kernel reports for the four maps (maps it does not count are left out).
-fn kernel_counts() -> Result<BTreeMap<MapName, u32>, OpsError> {
-    Ok(netlink::owned_set_counts(&MapName::ALL)?
+/// Element counts the kernel reports for the four sets (sets it does not count are left out).
+fn kernel_counts() -> Result<BTreeMap<SetName, u32>, OpsError> {
+    Ok(netlink::owned_set_counts(&SetName::ALL)?
         .into_iter()
         .filter_map(|(name, found)| found.map(|n| (name, n)))
         .collect())
@@ -199,7 +199,7 @@ pub(crate) fn full(
                 policy_hash: desired.policy_hash.clone(),
                 fingerprint: table.listing.fingerprint,
                 elements: plan
-                    .map_digests()
+                    .set_digests()
                     .iter()
                     .map(|(name, digest)| (name, digest.clone()))
                     .collect(),

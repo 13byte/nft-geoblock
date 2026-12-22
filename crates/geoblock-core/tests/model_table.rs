@@ -1,7 +1,7 @@
 //! Contract: hand-written expected decisions for a small readable fixture; documents the
 //! verdict semantics (the Python implementation's rule list) and checks the reference model (`verdict::decide`: verdict,
 //! the oracle's log token, the deciding rule), the compiled plan (`common::lookup`: verdict and
-//! whether a log rule fires) and the country index (the `cc` a record of the packet carries)
+//! whether a log rule fires; `common::early`: the new unicast connections it drops) and the country index (the `cc` a record of the packet carries)
 //! against them.
 //! Inputs: the fixture below (documentation addresses and private networks).
 //! Outputs: test failures naming the row.
@@ -9,7 +9,7 @@
 
 mod common;
 
-use common::{cc, dataset, packet, rules};
+use common::{cc, dataset, packet, rules, v4, v6};
 use geoblock_core::action::{Action, Verdict};
 use geoblock_core::ccindex::CountryIndex;
 use geoblock_core::compile::plan::compile;
@@ -343,6 +343,16 @@ fn check(
             "{name} plan: {}",
             r.what
         );
+        // As a TCP SYN the packet is dropped early exactly when it is a dropped new one to an
+        // address of the host.
+        if r.packet.ct == CtState::New {
+            assert_eq!(
+                common::early(&plan, &r.packet).is_some(),
+                r.verdict == Verdict::Drop && !r.packet.dst_multicast,
+                "{name} early: {}",
+                r.what
+            );
+        }
         // The record's country: the code of the oracle's token unless the row says otherwise.
         if let Some(token) = r.token {
             let code = token.split_once('-').map_or(token, |(_, code)| code);
@@ -419,7 +429,7 @@ fn established_from_kr_is_decided_by_different_rules() {
 }
 
 /// Under a drop default nothing a blocked country owns is in the kernel; under an accept
-/// default nothing an allowed country owns is.
+/// default nothing an allowed country owns is, the protected one's own set aside.
 #[test]
 fn only_the_exceptions_to_the_default_are_compiled() {
     use geoblock_core::compile::plan::ChainKind;
@@ -427,41 +437,45 @@ fn only_the_exceptions_to_the_default_are_compiled() {
     let kr = ProtectedCountries::default();
     let dropping = compile(&data, &drop_rules(), &kr, LogSettings::default())
         .unwrap_or_else(|e| unreachable_plan(&e));
-    assert!(
-        dropping
-            .src4()
-            .iter()
-            .all(|(_, kind)| *kind == ChainKind::Allow)
+    // The private networks (KR's 10.9.0.0/24 is inside one), CA and KR; FR's 192.0.2.128/25
+    // belongs to DE, which lists it first.
+    assert_eq!(
+        dropping.src4(),
+        [
+            v4("10.0.0.0/8"),
+            v4("169.254.0.0/16"),
+            v4("172.16.0.0/12"),
+            v4("192.168.0.0/16"),
+            v4("198.18.0.0/24"),
+            v4("203.0.113.0/24"),
+        ]
     );
-    assert!(
-        dropping
-            .src6()
-            .iter()
-            .all(|(_, kind)| *kind == ChainKind::Allow)
+    assert_eq!(
+        dropping.src6(),
+        [
+            v6("2001:db8:1::/48"),
+            v6("2001:db8:4::/48"),
+            v6("fc00::/7"),
+            v6("fe80::/10"),
+        ]
     );
+    assert_eq!(dropping.exception_kind(), ChainKind::Allow);
     assert!(dropping.chains().iter().all(|c| c.kind != ChainKind::Deny));
     let accepting = compile(&data, &accept_rules(), &kr, LogSettings::default())
         .unwrap_or_else(|e| unreachable_plan(&e));
-    assert!(
-        accepting
-            .src4()
-            .iter()
-            .all(|(_, kind)| *kind == ChainKind::Deny)
+    // DE, GB, and US outside the private networks.
+    assert_eq!(
+        accepting.src4(),
+        [
+            v4("192.0.2.0/24"),
+            v4("198.18.0.128/25"),
+            v4("198.51.100.128/25"),
+        ]
     );
-    assert!(
-        accepting
-            .src6()
-            .iter()
-            .all(|(_, kind)| *kind == ChainKind::Deny)
-    );
-    // DE and GB (192.0.2.0/24, 198.18.0.128/25) and US outside the private networks (198.51.100.128/25).
-    assert_eq!(accepting.src4().len(), 3);
+    assert_eq!(accepting.src6(), [v6("2001:db8:2::/48")]);
+    assert_eq!(accepting.exception_kind(), ChainKind::Deny);
     for plan in [&dropping, &accepting] {
-        assert!(
-            plan.always4()
-                .iter()
-                .all(|(_, kind)| *kind == ChainKind::Allow)
-        );
-        assert_eq!(plan.always4().len(), 2);
+        assert_eq!(plan.always4(), [v4("10.9.0.0/24"), v4("203.0.113.0/24")]);
+        assert_eq!(plan.always6(), [v6("2001:db8:1::/48")]);
     }
 }

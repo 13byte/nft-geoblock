@@ -21,7 +21,9 @@ the compatibility tests it is called the oracle.
 
 ## What the tool owns
 
-- Kernel: exactly one object, `table inet geoblock`. Nothing else is ever written.
+- Kernel: exactly one object, `table inet geoblock`, with two base chains: `early` (hook
+  `prerouting`, priority `raw`) and `input` (hook `input`, priority `filter - 5`). Nothing else
+  is ever written.
 - Files under `GEOBLOCK_VAR_DIR` (default `/var/lib/nft-geoblock`): `rules.db`,
   `datasets/`, `dataset-current`, `dataset-publication.json`, `locks/`, `candidates/`.
 - Every log in one directory, `GEOBLOCK_LOG_DIR` (root:root 0750; default `/var/log/nft-geoblock`
@@ -75,6 +77,8 @@ other command touches them; `doctor` only reports them (`legacy_log_config`).
 
 It does not own: any other nftables table (`ip filter`, `ip6 filter`, `sshguard`, Docker,
 libvirt, anything else), the FORWARD path, sshd, the log analysis tool that reads its output.
+A TCP port another table publishes with DNAT is still filtered by country: its SYN is addressed
+to the host when `early` sees it. UDP to such a port and traffic routed without DNAT are not.
 
 ## Invariants and where they are enforced
 
@@ -84,10 +88,11 @@ libvirt, anything else), the FORWARD path, sshd, the log analysis tool that read
 | No intermediate kernel state | every change is one `nft -f` transaction (`geoblock_core::compile::render`) |
 | The management path stays open | every table variant accepts established, loopback and the protected countries, or (rescue) the sshd ports; `geoblock_core::country::ProtectedCountries` cannot be empty and `TablePlan` cannot be built without ranges of every protected country in both families |
 | A protected country can never be blocked | `geoblock_core::country::BlockableCountry` (built only against the configured `ProtectedCountries`), `geoblock_state::store::Mutation` and `PolicyMap`, `geoblock_core::policy::effective` (stored rows are overridden) |
-| A change of the protected countries rebuilds the maps | `geoblock_ops::decide::plan` (`FullReason::Protected`: the proof records the set it was compiled for), the policy hash (`always_allow`) |
+| A change of the protected countries rebuilds the sets | `geoblock_ops::decide::plan` (`FullReason::Protected`: the proof records the set it was compiled for), the policy hash (`always_allow`) |
 | No change locks out a live SSH session unasked | `geoblock_ops::sshguard` (every policy command inside the store transaction, the first apply of a protected set in `reconcile_locked`); `--allow-lockout` is the only way past; `tests/netns/cli/config.sh` with real sessions |
 | An upgraded host without a configuration file filters as before | `ProtectedCountries::default()` and `SanityLimits::builtin` (`KR`, the oracle's limits), `NftProof::protected_field` (a default proof keeps its exact form), the committed vectors and goldens |
-| The kernel holds only the exceptions to the default verdict, and no address changes its verdict for it (addresses outside the dataset included) | `geoblock_core::compile::plan` (one map per family: allowed ranges under a drop default, blocked ranges under an accept default, merged), the property tests below (every address class, both defaults), `crates/geoblock-core/tests/model_table.rs` |
+| The kernel holds only the exceptions to the default verdict, and no address changes its verdict for it (addresses outside the dataset included) | `geoblock_core::compile::plan` (one interval set `src<f>` per family: allowed ranges, the protected ones included, under a drop default; blocked ranges without the protected ones under an accept default; merged; the set `always<f>` of the protected countries comes first in `input` as an independent guarantee), the property tests below (every address class, both defaults), `crates/geoblock-core/tests/model_table.rs` |
+| The chain `early` drops nothing `input` would accept for a new connection, and drops every new TCP connection to the host that `input` would; both count, log and limit in the same chain, and a packet passes only one of them | `geoblock_core::compile::render` (one set lookup, in `src<f>`), the property test `compiled_plan_equals_reference_model` (`common::early` against `common::lookup`, `always<f>` against `src<f>`), `crates/geoblock-ops/tests/netns/early.rs` (real packets, both defaults, both families, every counter accounted for) |
 | A packet record carries the verdict of the rule that logged it and the country of its source | `geoblock_ops::logd::record` (verdict from the nflog prefix, `cc` from `geoblock_core::ccindex` of the active dataset), `crates/geoblock-core/tests/log_records.rs` (the 3.0 records as vectors), `logd::records_packets_with_their_country` and `tests/netns/cli/logd.sh` (real packets through the applied table) |
 | Lost log messages are counted, never silent | `geoblock_kernel::nflog` (sequence numbers per group, `ENOBUFS`), `geoblock_ops::logd` (`lost` events), `doctor` (`log_records_lost`) |
 | Same verdict as the Python implementation, except its Cloudflare ranges, which are no static networks here (one deployment's setting, not the tool's) | `geoblock_core::verdict::decide` (literal model of its rule list), property tests against the kernel-order evaluation of the compiled `TablePlan` (`crates/geoblock-core/tests/common`), the committed verdict vectors |
@@ -120,7 +125,8 @@ Everything that changes a kernel runs inside `unshare --net --mount` through
 - `ops`: apply tiers, drift drills, rescue, state compatibility (a second reader of the
   database, `tests/netns/ops/state_reader.py`), and the log daemon against the applied table
   (records with their country, a new dataset's index, rotation, a second listener refused, a
-  drop-log rate).
+  drop-log rate), and the chain `early` (blocked connections dropped before connection
+  tracking, published ports, routed traffic, the host's own connections).
 - `availability`: a prober connects from a protected-country source during every kind of change.
 - `cli`: the boot path and CLI scenarios of the `nft-geoblock` binary in a namespace, the
   README's first run with `block-all --except` as the first policy command among them, and
@@ -172,7 +178,7 @@ The operator reference is in `docs/`; agents use the same commands with `--json`
   `docs/configuration.md`. Units and the dataset: `docs/units.md`. The log files, the packet
   record schema and `nft-geoblock logs`: `docs/logs.md`. The SSH pre-check and the rescue
   table: `docs/ssh.md`.
-- Kernel layout (version 2) and transactions: the contracts of `geoblock_core::compile::plan`
+- Kernel layout (version 3) and transactions: the contracts of `geoblock_core::compile::plan`
   and `geoblock_core::compile::render`; verification tiers: `geoblock_ops::{decide,reconcile,
   deep,apply}`; why the verdicts equal the Python rule list: `geoblock_core::verdict` and
   `crates/geoblock-core/tests/model_table.rs`.
@@ -186,6 +192,7 @@ The operator reference is in `docs/`; agents use the same commands with `--json`
 | Reference verdict model (the specification) | `crates/geoblock-core/src/verdict.rs` |
 | Interval flattening, table plan, nft script text | `crates/geoblock-core/src/compile/` |
 | Script type and owned-table validation | `crates/geoblock-core/src/script.rs` |
+| Digest of an interval set (compiled plan against kernel dump) | `crates/geoblock-core/src/setdigest.rs` |
 | Packet log record (JSONL), packet facts, country index | `crates/geoblock-core/src/{logline,packet,ccindex}.rs` |
 | Log rates and the nflog group | `crates/geoblock-core/src/rate.rs` |
 | Paths and knobs from the environment | `crates/geoblock-state/src/settings.rs` |

@@ -124,10 +124,18 @@ Upgrading is the same command from the new binary, or `install.sh` again.
   proxy needs the countries of the proxy addresses allowed, or the proxy is refused.
 - From 4.2.0 or older: those releases recorded every dropped packet unless `drop_log_rate`
   was set; this one records at most 50 per second and address family, after a burst of 100.
-  The burst of a rate that is set goes from 10 to 100. The next reconcile replaces the table
-  (`log settings changed`); what is accepted and dropped stays the same. To keep a record of
-  every dropped packet, set `drop_log_rate = "unlimited"` before upgrading
+  The burst of a rate that is set goes from 10 to 100. To keep a record of every dropped
+  packet, set `drop_log_rate = "unlimited"` before upgrading
   (see [Log volume](logs.md#log-volume)).
+- From 4.2.0 or older: a TCP port published with DNAT, for example the port of a Docker
+  container, was open to every country. This release filters it by country like the host's own
+  ports, over IPv4 and IPv6, from the next reconcile on, which replaces the table
+  (`table layout changed`). There is no exception per port: to keep such a port open to a
+  country, allow the country. UDP and other protocols to a published port are still not
+  filtered. The only other difference is that a TCP connection a blocked source opens is
+  dropped even when it belongs to one the host started: a simultaneous open no longer
+  completes, nor does the data connection of active FTP where a connection tracking helper is
+  configured for it.
 
 ### Over an installation made by hand
 

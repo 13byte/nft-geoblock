@@ -1,6 +1,6 @@
 //! Contract: the REFERENCE MODEL of a packet decision: a literal, linear transcription of the
 //! oracle's per-family iptables rule list (`firewall.py` `_chain_rules`), deliberately
-//! independent of `compile` (no maps, no flattening, no chains).
+//! independent of `compile` (no sets, no flattening, no chains).
 //! Inputs: the dataset ranges, the policy shape, one packet. Outputs: `Decision` (verdict,
 //! the log prefix token a log rule would emit ignoring rate limits, the matching rule class).
 //! Invariants (oracle order, per family of the source address):

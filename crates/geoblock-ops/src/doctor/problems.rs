@@ -17,7 +17,7 @@
 //! Must not: probe anything.
 
 use geoblock_core::action::Verdict;
-use geoblock_core::compile::plan::MapName;
+use geoblock_core::compile::plan::SetName;
 use geoblock_core::rate::UNLIMITED;
 use geoblock_kernel::verify::KernelState;
 
@@ -139,7 +139,7 @@ pub(crate) fn derive(report: &DoctorReport) -> Vec<Problem> {
             out.push(Problem::new(
                 "kernel_deep_mismatch",
                 Severity::Error,
-                format!("map elements differ: {}", MapName::join(&deep.mismatched)),
+                format!("set elements differ: {}", SetName::join(&deep.mismatched)),
             ));
         }
         if let Some(error) = &deep.error {
