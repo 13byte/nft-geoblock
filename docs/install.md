@@ -122,6 +122,12 @@ Upgrading is the same command from the new binary, or `install.sh` again.
   index is rebuilt too (its old file counts them as `STATIC`): once the log daemon is
   restarted, their records name their country. A host that is reached through Cloudflare's
   proxy needs the countries of the proxy addresses allowed, or the proxy is refused.
+- From 4.2.0 or older: those releases recorded every dropped packet unless `drop_log_rate`
+  was set; this one records at most 50 per second and address family, after a burst of 100.
+  The burst of a rate that is set goes from 10 to 100. The next reconcile replaces the table
+  (`log settings changed`); what is accepted and dropped stays the same. To keep a record of
+  every dropped packet, set `drop_log_rate = "unlimited"` before upgrading
+  (see [Log volume](logs.md#log-volume)).
 
 ### Over an installation made by hand
 

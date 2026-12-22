@@ -192,7 +192,7 @@ mod tests {
         );
         for (key, value) in [
             ("logging.accept_log_rate", json!("unlimited")),
-            ("logging.drop_log_rate", json!("unlimited")),
+            ("logging.drop_log_rate", json!("50/sec")),
             ("logging.nflog_group", json!(4237)),
             ("logging.max_file_bytes", json!(67_108_864)),
             ("logging.keep_files", json!(8)),

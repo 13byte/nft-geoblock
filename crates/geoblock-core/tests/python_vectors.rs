@@ -217,8 +217,8 @@ fn country_and_action_normalisation() {
 }
 
 /// The oracle normalised a rate it could read and fell back to its default (`1/min`) for one
-/// it could not. This tool reads the same rates the same way and refuses the others (its own
-/// default is "no limit", which must never be reached through a typo).
+/// it could not. This tool reads the same rates the same way and refuses the others: a typo
+/// must never silently become another limit, or none.
 #[test]
 fn log_rate() {
     let oracle_default = rows("statics.jsonl")

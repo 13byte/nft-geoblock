@@ -41,7 +41,7 @@ table inet geoblock {
 	}
 
 	chain deny4 {
-		counter log prefix "GEOBLOCK-DROP" group 4237
+		limit rate 50/second burst 100 packets counter log prefix "GEOBLOCK-DROP" group 4237
 		counter drop
 	}
 
@@ -56,7 +56,7 @@ table inet geoblock {
 	}
 
 	chain deny6 {
-		counter log prefix "GEOBLOCK-DROP" group 4237
+		limit rate 50/second burst 100 packets counter log prefix "GEOBLOCK-DROP" group 4237
 		counter drop
 	}
 

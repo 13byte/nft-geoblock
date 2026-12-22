@@ -61,7 +61,7 @@ table inet geoblock {
 	}
 
 	chain dflt4 {
-		limit rate 30/minute burst 10 packets counter log prefix "GEOBLOCK-DROP" group 7
+		limit rate 30/minute burst 100 packets counter log prefix "GEOBLOCK-DROP" group 7
 		counter drop comment "nft-geoblock:policy=fd923c1f13b931bce6a55c1ecf7ee764af25814a046511de267df9625cf43810 family=4"
 	}
 
@@ -71,7 +71,7 @@ table inet geoblock {
 	}
 
 	chain dflt6 {
-		limit rate 30/minute burst 10 packets counter log prefix "GEOBLOCK-DROP" group 7
+		limit rate 30/minute burst 100 packets counter log prefix "GEOBLOCK-DROP" group 7
 		counter drop comment "nft-geoblock:policy=fd923c1f13b931bce6a55c1ecf7ee764af25814a046511de267df9625cf43810 family=6"
 	}
 

@@ -55,8 +55,8 @@
 #              logs` shows the drop; with `max_file_bytes` lowered in the configuration file
 #              and the daemon restarted, the access log rotates to `<file>.1` and
 #              `<file>.2.gz`, keeps no more than `keep_files`, and `logs` reads on into `.1`.
-#     doctor   `doctor --json`: ok; the only entry is the information that logging is not
-#              rate limited; with both rates set and a reconcile, no entry at all.
+#     doctor   `doctor --json`: ok; the only entry is the information that accepted
+#              connections are logged without a limit; with both rates set and a reconcile, no entry at all.
 #     reboot   restart the container (a new boot and a new, empty network namespace): the boot
 #              unit applies the whole table (mode full) before anything else is asked, status
 #              is healthy, the log daemon and both timers are active.
@@ -523,6 +523,8 @@ doctor() {
     box nft-geoblock doctor --json > "${work}/doctor.json" || return 1
     js 'd["data"]["ok"] is True' \
         '[(p["code"], p["severity"]) for p in d["data"]["problems"]] == [("log_rate_unlimited", "info")]' \
+        '"(logging.accept_log_rate unlimited)" in d["data"]["problems"][0]["message"]' \
+        'd["data"]["log_pipeline"]["drop_log_rate"] == "50/sec"' \
         < "${work}/doctor.json" || return 1
     box sh -ec 'printf "\n[logging]\naccept_log_rate = \"1/min\"\ndrop_log_rate = \"30/min\"\n" >> /etc/nft-geoblock/config.toml' \
         || return 1
@@ -532,7 +534,7 @@ doctor() {
     js 'd["data"]["ok"] is True' 'd["data"]["problems"] == []' < "${work}/doctor.json" || return 1
 }
 if doctor > "${work}/doctor.log" 2>&1; then
-    note doctor true "ok; unlimited logging reported as information, nothing once both rates are set"
+    note doctor true "ok; the unlimited accept log reported as information, nothing once both rates are set"
 else
     note doctor false "$(tail -n 2 "${work}/doctor.log" | tr '\n' ' ') $(field 'json.dumps(d["data"]["problems"])' < "${work}/doctor.json" 2>&1 | head -c 600)"
     finish

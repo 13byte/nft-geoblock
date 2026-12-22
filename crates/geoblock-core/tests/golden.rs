@@ -1,6 +1,6 @@
 //! Contract: golden nft scripts for every transaction variant, from a small fixed
-//! fixture: `full_drop_default`, `full_accept_default`, `full_overlap` (no log limits),
-//! `full_limited` (both log rates set, another group), `rescue`, `delete` under
+//! fixture: `full_drop_default`, `full_accept_default` (default log settings), `full_overlap`
+//! (no log limits), `full_limited` (both log rates set, another group), `rescue`, `delete` under
 //! `tests/golden/`.
 //! Inputs: the fixture below; `GEOBLOCK_BLESS=1` rewrites the files instead of comparing.
 //! Outputs: byte comparison failures; a second test runs `nft -c -f` (check only, never
@@ -86,7 +86,12 @@ fn full(overlap: bool, accept: bool, logging: LogSettings, name: &str) -> NftScr
 
 fn goldens() -> Vec<(&'static str, NftScript)> {
     let ports = ManagementPorts::new(&[2222, 22, 22]).unwrap_or_else(|| panic!("rescue ports"));
-    let unlimited = LogSettings::default();
+    let defaults = LogSettings::default();
+    let unlimited = LogSettings {
+        accept_rate: None,
+        drop_rate: None,
+        ..defaults
+    };
     let limited = LogSettings {
         group: 7,
         accept_rate: LogRate::parse("1/min").ok(),
@@ -95,11 +100,11 @@ fn goldens() -> Vec<(&'static str, NftScript)> {
     vec![
         (
             "full_drop_default.nft",
-            full(false, false, unlimited, "drop"),
+            full(false, false, defaults, "drop"),
         ),
         (
             "full_accept_default.nft",
-            full(false, true, unlimited, "accept"),
+            full(false, true, defaults, "accept"),
         ),
         ("full_overlap.nft", full(true, true, unlimited, "overlap")),
         ("full_limited.nft", full(false, false, limited, "limited")),

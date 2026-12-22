@@ -166,7 +166,7 @@ chk "${ok_env}" 'd["data"]["ok"] is True' \
     'not [p for p in d["data"]["problems"] if p["code"].startswith("kernel_")]' \
     '[(f["name"], f["path"].rsplit("/", 1)[-1]) for f in d["data"]["log_pipeline"]["files"]] == [("drop_log", "drop.jsonl"), ("access_log", "access.jsonl"), ("ops_log", "ops.jsonl"), ("update_log", "update.jsonl")]' \
     'd["data"]["log_pipeline"]["nflog_group"] == 4237' \
-    '(d["data"]["log_pipeline"]["accept_log_rate"], d["data"]["log_pipeline"]["drop_log_rate"]) == ("unlimited", "unlimited")' \
+    '(d["data"]["log_pipeline"]["accept_log_rate"], d["data"]["log_pipeline"]["drop_log_rate"]) == ("unlimited", "50/sec")' \
     'd["data"]["log_pipeline"]["legacy_configs"] == []' \
     '[p["severity"] for p in d["data"]["problems"] if p["code"] == "log_rate_unlimited"] == ["info"]'
 

@@ -275,10 +275,10 @@ All logs are JSON Lines in `/var/log/nft-geoblock/`:
 
 `nft-geoblock logs` reads them (`--follow`, `--json`, `--country`, `--verdict`, `--src`).
 
-By default nothing is rate-limited: a scan or a flood is written as fast as it arrives. Disk
-use stays bounded by rotation; to bound the volume itself, set `logging.drop_log_rate` and
-`logging.accept_log_rate`. The numbers, the record format and lost records:
-[docs/logs.md](docs/logs.md).
+By default at most 50 dropped packets per second and address family are recorded
+(`logging.drop_log_rate`), so a flood does not push the earlier records out within minutes;
+accepted connections are not rate-limited (`logging.accept_log_rate`). Disk use stays bounded
+by rotation. The numbers, the record format and lost records: [docs/logs.md](docs/logs.md).
 
 ## The SSH pre-check
 

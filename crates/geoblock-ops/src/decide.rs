@@ -289,6 +289,10 @@ mod tests {
                 drop_rate: LogRate::parse("30/min").ok(),
                 ..LogSettings::default()
             },
+            LogSettings {
+                drop_rate: None,
+                ..LogSettings::default()
+            },
         ] {
             assert_eq!(
                 plan(Some(&proof), &want, changed, &kr(), &seen(7), false),
@@ -304,6 +308,35 @@ mod tests {
                 Plan::TrustQuick
             );
         }
+    }
+
+    /// 4.2.0 and older rendered a limited drop log with a burst of 10 and recorded no burst:
+    /// the first reconcile after the upgrade replaces such a table although its rate is the
+    /// same, and leaves one without a drop limit alone.
+    #[test]
+    fn a_drop_limit_recorded_without_its_burst_is_replaced() {
+        let planned = |recorded: &str, drop_rate: Option<LogRate>| {
+            let proof = NftProof {
+                logging: recorded.to_owned(),
+                ..proof()
+            };
+            let logging = LogSettings {
+                drop_rate,
+                ..LogSettings::default()
+            };
+            plan(Some(&proof), &want(), logging, &kr(), &seen(7), false)
+        };
+        assert_eq!(
+            planned(
+                "group=4237 accept=unlimited drop=30/min",
+                LogRate::parse("30/min").ok()
+            ),
+            Plan::Full(FullReason::Logging)
+        );
+        assert_eq!(
+            planned("group=4237 accept=unlimited drop=unlimited", None),
+            Plan::TrustQuick
+        );
     }
 
     /// The proof 3.0 stored (layout 1) has other keys: it does not parse, so the first

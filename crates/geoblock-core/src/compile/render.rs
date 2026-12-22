@@ -7,11 +7,11 @@
 //! `NFLOG_PREFIX_DROP` and nothing else (no text reaches the kernel log); an accept log fires
 //! for `ct state new` packets to a non-multicast destination, limited per source address and
 //! source port only when an accept rate is set (the `acc4`/`acc6` sets exist only then); a
-//! drop log fires for every packet, limited per chain only when a drop rate is set; the
-//! dataset marker sits on the first `input` rule, the policy marker on the verdict rule of
-//! `dflt4`/`dflt6`; map elements are one per line `<range> : goto <chain>` in ascending order
-//! and an empty map has no `elements` clause; the full script is built in one pre-sized
-//! `String`; same input, same bytes.
+//! drop log fires for every packet, limited per chain (with a burst of `DROP_LOG_BURST`)
+//! only when a drop rate is set; the dataset marker sits on the first `input` rule, the
+//! policy marker on the verdict rule of `dflt4`/`dflt6`; map elements are one per line
+//! `<range> : goto <chain>` in ascending order and an empty map has no `elements` clause; the
+//! full script is built in one pre-sized `String`; same input, same bytes.
 //! Must not: name another table, emit `flush ruleset`, or log in the rescue table.
 
 use core::fmt;
@@ -42,8 +42,9 @@ impl fmt::Display for OwnedTable {
 const TABLE: OwnedTable = OwnedTable;
 /// Size of the accept-log dedup sets (oracle `--hashlimit-htable-max`).
 const ACC_SET_SIZE: u32 = 65_536;
-/// Burst of a limited drop log (oracle `--limit-burst 10`).
-const DROP_LOG_BURST: u32 = 10;
+/// Burst of a limited drop log, whatever its rate: an ordinary port scan is recorded whole
+/// (the oracle's `--limit-burst 10` cut it short).
+pub(crate) const DROP_LOG_BURST: u32 = 100;
 /// Comment marking a rescue table.
 pub const RESCUE_MARKER: &str = "nft-geoblock:rescue";
 

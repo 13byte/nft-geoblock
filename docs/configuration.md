@@ -72,14 +72,16 @@ has them built in.
 - Default: `unlimited`
 
 Accepted connections: at most this many records per source address and source port
-(`N/sec`, `N/min`, `N/hour`, `N/day`).
+(`N/sec`, `N/min`, `N/hour`, `N/day`), or `unlimited` for a record of every new connection.
 
 **`logging.drop_log_rate`**
 
 - Variable: `GEOBLOCK_DROP_LOG_RATE`
-- Default: `unlimited`
+- Default: `50/sec`
 
-Dropped packets: at most this many records per address family, with a burst of 10.
+Dropped packets: at most this many records per address family, with a burst of 100, or
+`unlimited` for a record of every dropped packet
+(see [Log volume](logs.md#log-volume)).
 
 **`logging.nflog_group`**
 

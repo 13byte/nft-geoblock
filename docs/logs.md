@@ -108,22 +108,34 @@ newest `--lines` records (continuing into `<file>.1`), then with `--follow` new 
 
 ## Log volume
 
-By default nothing is rate-limited: every accepted new connection and every dropped packet
-becomes a record of about 170 bytes. A scan or a flood against the host is therefore written
-as fast as it arrives:
+Disk use is bounded: each of the two files is rotated at `max_file_bytes` and only
+`keep_files` rotated files are kept (with the defaults at most 64 MiB plus eight older files
+of each, compressed from the second on). What a flood can do is push older records out, so
+the drop log is also rate-limited by default.
+
+**Dropped packets**: `logging.drop_log_rate` is `50/sec` by default. At most 50 drop records
+per second are written for each address family, after a burst of 100.
+
+- At about 200 bytes a record that is about 10 KB per second for each family, so the nine
+  default files hold roughly 17 hours of a sustained IPv4 flood.
+- The nft counters still count every dropped packet: `nft-geoblock counters`.
+- A packet the limit left without a record is not a `lost` record
+  (see [Lost records](#lost-records)): the kernel never sent it to the daemon.
+
+**Accepted connections**: `logging.accept_log_rate` is `unlimited` by default, so every
+accepted new connection becomes a record. Set it on a host with many of them.
+
+`drop_log_rate = "unlimited"` records every dropped packet, as 4.2.0 and older did by default.
+A scan or a flood is then written as fast as it arrives, in records of about 170 bytes:
 
 - about 17 MB per second at 100,000 packets per second,
-- most of one processor core for the daemon at several hundred thousand.
+- most of one processor core for the daemon at several hundred thousand,
+- at 10,000 packets per second, every earlier drop record is rotated away within about six
+  minutes.
 
-Disk use stays bounded, because each of the two files is rotated at `max_file_bytes` and only
-`keep_files` rotated files are kept (with the defaults at most 64 MiB plus eight older files
-of each, compressed from the second on). A flood costs disk writes and processor time and
-pushes older records out.
-
-To bound the volume itself, set `logging.drop_log_rate` (for example `"30/min"`) and, on a
-host with many accepted connections, `logging.accept_log_rate`
-(see [Configuration](configuration.md#logging)). `doctor` reports `log_rate_unlimited`
-(information) while a rate is unlimited.
+Both settings are described in [Configuration](configuration.md#logging). `doctor` reports
+`log_rate_unlimited` (information) with the keys whose rate is unlimited, which by default is
+the accept rate.
 
 ## Lost records
 

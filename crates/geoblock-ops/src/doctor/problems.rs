@@ -10,9 +10,10 @@
 //! a new connection is `ssh_session_blocked` (the session stays, the next login fails); every
 //! missing log file is `log_file_missing` except the update log, which appears with the first
 //! `update`; a file of the 3.0 log pipeline that is still installed is `legacy_log_config`;
-//! a log rate without a limit is `log_rate_unlimited` (`info`: it is the default, and the
-//! owner of an exposed host should know what a flood costs); a `lost` event of the log daemon
-//! among the recent operations is `log_records_lost`.
+//! a log rate without a limit is `log_rate_unlimited`, naming only the unlimited keys (`info`:
+//! only the accept rate is unlimited by default, and the owner of an exposed host should know
+//! what a flood costs); a `lost` event of the log daemon among the recent operations is
+//! `log_records_lost`.
 //! Must not: probe anything.
 
 use geoblock_core::action::Verdict;
@@ -261,8 +262,9 @@ pub(crate) fn derive(report: &DoctorReport) -> Vec<Problem> {
             "log_rate_unlimited",
             Severity::Info,
             format!(
-                "packet logging is not rate limited ({} unset): under a flood every packet \
-                 costs CPU and a record, and the packet logs keep only the most recent records",
+                "packet logging is not rate limited ({} unlimited): under a flood every packet \
+                 logged without a limit costs CPU and a record, and its log keeps only the most \
+                 recent records",
                 unlimited.join(", ")
             ),
         ));

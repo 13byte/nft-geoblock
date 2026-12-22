@@ -11,10 +11,10 @@
 //! `nan` included); an unusable lock timeout, threshold, ceiling or protected-country list is
 //! `InvalidSetting`, an unusable deep interval falls back to its default. The log settings:
 //! `GEOBLOCK_ACCEPT_LOG_RATE` and `GEOBLOCK_DROP_LOG_RATE` are a rate (`N/sec|min|hour|day`) or
-//! `unlimited`, the default (anything else is `InvalidSetting`: a typo never becomes "no
-//! limit"); `GEOBLOCK_NFLOG_GROUP` is 0..=65535 (default 4237); `GEOBLOCK_LOG_MAX_BYTES`
-//! (4096 or more, default 64 MiB) and `GEOBLOCK_LOG_KEEP_FILES` (1..=1000, default 8) rotate the
-//! packet logs.
+//! `unlimited`; unset they are the rates of `LogSettings::default()` (accept `unlimited`, drop
+//! `50/sec`), and anything else is `InvalidSetting` (a typo never becomes "no limit");
+//! `GEOBLOCK_NFLOG_GROUP` is 0..=65535 (default 4237); `GEOBLOCK_LOG_MAX_BYTES` (4096 or more,
+//! default 64 MiB) and `GEOBLOCK_LOG_KEEP_FILES` (1..=1000, default 8) rotate the packet logs.
 //! `GEOBLOCK_PROTECTED_COUNTRIES` is a comma-separated list of country codes (two upper-case
 //! letters each, at least one, none twice; default `KR`). The dataset sanity limits are per
 //! protected country (`GEOBLOCK_<CC>_MIN_IPV4_THRESHOLD`, `GEOBLOCK_<CC>_MAX_IPV4_ADDRESSES`);
@@ -157,7 +157,7 @@ pub struct Settings {
     /// events of `update`.
     pub update_log_file: PathBuf,
     /// `GEOBLOCK_NFLOG_GROUP`, `GEOBLOCK_ACCEPT_LOG_RATE`, `GEOBLOCK_DROP_LOG_RATE`: what the
-    /// table's log rules are rendered with (no rate limit unless one is set).
+    /// table's log rules are rendered with (unset: `LogSettings::default()`).
     pub logging: LogSettings,
     /// `GEOBLOCK_LOG_MAX_BYTES`, `GEOBLOCK_LOG_KEEP_FILES`: rotation of the packet logs.
     pub log_rotation: LogRotation,
@@ -233,10 +233,14 @@ fn protected_countries(env: &BTreeMap<String, String>) -> Result<ProtectedCountr
         .ok_or_else(|| invalid(PROTECTED_COUNTRIES_VAR, raw))
 }
 
-/// An optional log rate: unset is no limit; set, it is a rate or `unlimited`.
-fn log_rate(env: &BTreeMap<String, String>, name: &str) -> Result<Option<LogRate>, StateError> {
+/// A log rate: `default` when the variable is unset; set, it is a rate or `unlimited` (`None`).
+fn log_rate(
+    env: &BTreeMap<String, String>,
+    name: &str,
+    default: Option<LogRate>,
+) -> Result<Option<LogRate>, StateError> {
     match env.get(name) {
-        None => Ok(None),
+        None => Ok(default),
         Some(raw) => LogRate::parse_optional(raw).map_err(|_| invalid(name, raw)),
     }
 }
@@ -320,15 +324,11 @@ impl Settings {
             log_dir.join("update.jsonl")
         });
 
+        let defaults = LogSettings::default();
         let logging = LogSettings {
-            group: bounded(
-                env,
-                "GEOBLOCK_NFLOG_GROUP",
-                LogSettings::DEFAULT_GROUP,
-                0..=u16::MAX,
-            )?,
-            accept_rate: log_rate(env, "GEOBLOCK_ACCEPT_LOG_RATE")?,
-            drop_rate: log_rate(env, "GEOBLOCK_DROP_LOG_RATE")?,
+            group: bounded(env, "GEOBLOCK_NFLOG_GROUP", defaults.group, 0..=u16::MAX)?,
+            accept_rate: log_rate(env, "GEOBLOCK_ACCEPT_LOG_RATE", defaults.accept_rate)?,
+            drop_rate: log_rate(env, "GEOBLOCK_DROP_LOG_RATE", defaults.drop_rate)?,
         };
         let log_rotation = LogRotation {
             max_bytes: bounded(
@@ -686,12 +686,17 @@ mod tests {
     }
 
     #[test]
-    fn log_rates_are_unlimited_unless_set_and_a_bad_rate_is_refused() {
+    fn unset_log_rates_are_the_defaults_and_a_bad_rate_is_refused() {
         let settings = Settings::from_map(&map(&[])).unwrap();
         assert_eq!(settings.logging, LogSettings::default());
+        assert_eq!(settings.logging.accept_rate, None);
         assert_eq!(
-            settings.logging.identity(),
-            "group=4237 accept=unlimited drop=unlimited"
+            settings
+                .logging
+                .drop_rate
+                .map(|rate| rate.as_python())
+                .as_deref(),
+            Some("50/sec")
         );
         let settings = Settings::from_map(&map(&[
             ("GEOBLOCK_ACCEPT_LOG_RATE", "2/ hours"),
@@ -701,14 +706,15 @@ mod tests {
         .unwrap();
         assert_eq!(
             settings.logging.identity(),
-            "group=7 accept=2/hour drop=30/min"
+            "group=7 accept=2/hour drop=30/min burst=100"
         );
         let settings = Settings::from_map(&map(&[
             ("GEOBLOCK_ACCEPT_LOG_RATE", "unlimited"),
             ("GEOBLOCK_DROP_LOG_RATE", "Unlimited"),
         ]))
         .unwrap();
-        assert_eq!(settings.logging, LogSettings::default());
+        assert_eq!(settings.logging.accept_rate, None);
+        assert_eq!(settings.logging.drop_rate, None);
         for (name, value) in [
             ("GEOBLOCK_ACCEPT_LOG_RATE", "garbage"),
             ("GEOBLOCK_ACCEPT_LOG_RATE", ""),
