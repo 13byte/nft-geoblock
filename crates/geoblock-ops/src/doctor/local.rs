@@ -2,7 +2,8 @@
 //! paths, writer lock, units, sshd ports and live SSH sessions, log pipeline and recent
 //! operations.
 //! Inputs: `Ctx` (settings, programs). Outputs: section values.
-//! Invariants: read-only probes; each failure lands in the section's `error`.
+//! Invariants: read-only probes; each failure lands in the section's `error`, the failed check of
+//! the SSH sessions in `sessions_error` (the ports are reported all the same).
 //! Must not: change files, units or the kernel.
 
 use std::os::unix::fs::MetadataExt;
@@ -111,22 +112,27 @@ pub(super) fn config(ctx: &Ctx) -> ConfigSection {
 }
 
 pub(super) fn ssh(ctx: &Ctx, desired: Option<&Desired>) -> SshSection {
-    // Best effort: without a policy or a readable dataset there is no verdict to show.
-    let sessions = desired
-        .and_then(|desired| Some(SshGuard::observe(ctx).ok()?.verdicts(&desired.shape)))
-        .unwrap_or_default();
-    match sshd::effective_ports(&ctx.programs) {
-        Ok(ports) => SshSection {
-            ok: true,
-            error: None,
-            ports: ports.as_slice().to_vec(),
-            sessions,
-        },
-        Err(error) => SshSection {
-            error: Some(error.to_string()),
-            sessions,
-            ..SshSection::default()
-        },
+    // Without a policy there is no verdict to show; the policy section reports why.
+    let observed = desired
+        .map(|desired| SshGuard::observe(ctx).map(|guard| guard.verdicts(&desired.shape)))
+        .transpose();
+    let (sessions, sessions_error) = match observed {
+        Ok(sessions) => (sessions.unwrap_or_default(), None),
+        Err(error) => (
+            Vec::new(),
+            Some(format!("{}: {error}", error.code().as_str())),
+        ),
+    };
+    let (ports, error) = match sshd::effective_ports(&ctx.programs) {
+        Ok(ports) => (ports.as_slice().to_vec(), None),
+        Err(error) => (Vec::new(), Some(error.to_string())),
+    };
+    SshSection {
+        ok: error.is_none() && sessions_error.is_none(),
+        error,
+        ports,
+        sessions,
+        sessions_error,
     }
 }
 

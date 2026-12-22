@@ -109,6 +109,7 @@ ssh.sessions.0.verdict: accept
 ssh.sessions.1.address: 203.0.113.5
 ssh.sessions.1.country: US
 ssh.sessions.1.verdict: drop
+ssh.sessions_error: -
 units.error: -
 units.ok: true
 units.units: -
