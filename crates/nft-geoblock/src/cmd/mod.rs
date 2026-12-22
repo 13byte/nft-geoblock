@@ -7,7 +7,8 @@
 //! the configuration file they locate are resolved only by commands that build a `Ctx` and by
 //! `config` (`help`, `version`, `schema` and `admin probe-tcp` never read them); when they
 //! cannot be resolved the command fails with that error, except `admin boot-restore`, which
-//! then installs the rescue table on a host without a table (`geoblock_ops::boot_rescue`); the clock is read once per command,
+//! then takes the rescue path (`geoblock_ops::boot_rescue`), unless the configured sshd cannot be
+//! told or run (`Ctx::for_boot_rescue`); the clock is read once per command,
 //! by the caller, and passed down; writer commands open the operation log before calling
 //! `geoblock-ops` and finish it after rendering (ok when the exit status is 0; a failure with
 //! its error code), and so does `admin install` when it changes the running system; JSON or text is chosen once from `GlobalOptions::json`.
@@ -36,8 +37,8 @@ use std::ffi::OsString;
 use geoblock_core::script::NftScript;
 use geoblock_core::time::UtcSecond;
 use geoblock_ops::{Ctx, ErrorClass, OpsError, ReconcileOptions};
-use geoblock_state::StateError;
 use geoblock_state::oplog::OpLog;
+use geoblock_state::settings::variable_text;
 use serde::Serialize;
 
 use crate::cli::command::{Command, Invocation};
@@ -114,11 +115,7 @@ pub fn nft_geoblock_env(
         let Some(name) = name.to_str().filter(|name| name.starts_with("GEOBLOCK_")) else {
             continue;
         };
-        let text = value.to_str().ok_or_else(|| StateError::InvalidSetting {
-            name: name.to_owned(),
-            value: value.to_string_lossy().into_owned(),
-        })?;
-        map.insert(name.to_owned(), text.to_owned());
+        map.insert(name.to_owned(), variable_text(name, value)?);
     }
     Ok(map)
 }

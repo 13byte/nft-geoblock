@@ -1,23 +1,25 @@
 //! Contract: the operation context: resolved settings plus external program paths, and where
 //! each of them comes from.
 //! Inputs: an explicit variable map (`from_map`, pure), or the process variables plus the
-//! configuration file they locate (`load`), or the process variables alone after `load` failed
+//! configuration file they locate (`load`), or after `load` failed what is still usable of both
 //! (`for_boot_rescue`, for the boot rescue only). Outputs: `Ctx`. Invariants: `programs` and
 //! `settings` are resolved from the same map; `load` resolves from the file's variables
 //! overridden by the process variables (`geoblock_state::config`), so a built-in default
 //! yields to the file and the file to the environment; `origin` names the file and the
-//! variables each side set, nothing else is remembered of either. `for_boot_rescue` reads no
-//! file and takes from the environment the state paths and program paths only, so what made
-//! `load` fail cannot make it fail.
-//! Must not: mutate the environment.
+//! variables each side set, nothing else is remembered of either. `for_boot_rescue` takes
+//! the state paths and program paths only, each on its own, so what made `load` fail makes it
+//! fail only when it concerns sshd.
+//! Must not: mutate the environment; let the boot rescue ask another sshd than the configured one.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::PathBuf;
 
 use geoblock_kernel::Programs;
+use geoblock_kernel::programs::PROGRAM_KEYS;
 use geoblock_state::Settings;
-use geoblock_state::config::{self, KEYS, Source};
+use geoblock_state::config::{self, CONFIG_VAR, SSHD_VAR, Source};
+use geoblock_state::settings::variable_text;
 
 use crate::error::OpsError;
 
@@ -80,30 +82,50 @@ impl Ctx {
         Ok(ctx)
     }
 
-    /// The context of `boot_rescue` when `load` failed, for nothing else: it knows where the
-    /// writer lock and the operation log are and which programs to run, not the policy
-    /// settings the operator wrote. No configuration file is read. Of the raw process
-    /// variables `env` only those of the `paths` and `programs` keys count, and only with
-    /// valid text; when a program path among them is refused, every program is the built-in
-    /// one.
+    /// The context of `boot_rescue` when `load` failed, for nothing else: where the writer lock
+    /// and the operation log are and which programs to run, not the policy settings. The
+    /// variables are what `config::rescue_variables` finds in the file, overridden by those of
+    /// the raw process variables `env` that name the same keys with valid text. A refused
+    /// `nft` or `systemctl` is replaced by the built-in one; sshd never is, because the ports of
+    /// another sshd are not the ones to keep open. `origin` is left empty.
     ///
     /// # Errors
-    /// None in practice: a path variable is taken as it is, and without program variables no
-    /// program path can be refused.
+    /// The configured sshd cannot be told or run: `invalid_config` (`programs.sshd` is not a
+    /// path), `invalid_setting` (`GEOBLOCK_SSHD` is not UTF-8), `invalid_program_path`.
     pub fn for_boot_rescue(env: &[(OsString, OsString)]) -> Result<Ctx, OpsError> {
-        let variables = |table: &str| -> BTreeMap<String, String> {
-            KEYS.iter()
-                .filter(|key| key.table == table)
-                .filter_map(|key| {
-                    let (_, value) = env.iter().rfind(|(name, _)| name == key.var)?;
-                    Some((key.var.to_owned(), value.to_str()?.to_owned()))
-                })
-                .collect()
+        let raw = |var: &str| {
+            env.iter()
+                .rfind(|(name, _)| name == var)
+                .map(|(_, value)| value)
         };
-        let paths = variables("paths");
-        let mut all = variables("programs");
-        all.extend(paths.clone());
-        Ctx::from_map(&all).or_else(|_| Ctx::from_map(&paths))
+        // Lossy, so that a location that is not UTF-8 finds no file rather than the default one.
+        let location = [CONFIG_VAR, "GEOBLOCK_VAR_DIR"]
+            .into_iter()
+            .filter_map(|var| Some((var.to_owned(), raw(var)?.to_string_lossy().into_owned())))
+            .collect();
+        let mut variables = config::rescue_variables(&location)?;
+        for key in config::rescue_keys() {
+            let Some(value) = raw(key.var) else { continue };
+            match variable_text(key.var, value) {
+                Ok(text) => {
+                    variables.insert(key.var.to_owned(), text);
+                }
+                Err(error) if key.var == SSHD_VAR => return Err(error.into()),
+                Err(_) => {}
+            }
+        }
+        for (var, _) in PROGRAM_KEYS.iter().filter(|(var, _)| *var != SSHD_VAR) {
+            if let Some(value) = variables.get(*var)
+                && Programs::from_map(&BTreeMap::from([((*var).to_owned(), value.clone())]))
+                    .is_err()
+            {
+                variables.remove(*var);
+            }
+        }
+        Ok(Ctx {
+            origin: Origin::default(),
+            ..Ctx::from_map(&variables)?
+        })
     }
 }
 
@@ -166,51 +188,93 @@ mod tests {
         Programs::from_map(&BTreeMap::new()).unwrap()
     }
 
+    /// The code `for_boot_rescue` fails with.
+    fn rescue_error(env: &[(OsString, OsString)]) -> &'static str {
+        Ctx::for_boot_rescue(env).unwrap_err().code().as_str()
+    }
+
     #[test]
-    fn the_boot_rescue_uses_nothing_of_a_file_that_cannot_be_used() {
+    fn the_boot_rescue_keeps_the_paths_and_programs_of_an_invalid_file() {
         let dir = TempDir::new("file");
         let var = dir.0.join("var").display().to_string();
-        let log = dir.0.join("log").display().to_string();
-        std::fs::create_dir_all(&var).unwrap();
-        let loose = dir.file("loose-nft", "#!/bin/sh\n", 0o777);
-        let refused_program = format!("[programs]\nnft = \"{loose}\"\n");
-        let paths = "[paths]\ndb_path = \"/elsewhere/rules.db\"\nlock_dir = \"/elsewhere\"\n";
-        for (text, mode, code) in [
+        let sshd = dir.file("sshd", "#!/bin/sh\n", 0o755);
+        let other = dir.file("other-sshd", "#!/bin/sh\n", 0o755);
+        let loose = dir.file("loose", "#!/bin/sh\n", 0o777);
+        let paths = "[paths]\nlog_dir = \"/elsewhere/log\"\nlock_dir = \"/elsewhere/locks\"\n";
+        let text = format!(
+            "{paths}[programs]\nsshd = \"{sshd}\"\nnft = \"{loose}\"\n[logging]\nkeep_file = 3\n"
+        );
+        let config = dir.file("config.toml", &text, 0o644);
+        let env = [
+            ("GEOBLOCK_VAR_DIR", var.as_str()),
+            ("GEOBLOCK_CONFIG", config.as_str()),
+        ];
+        assert_eq!(load_error(&env), "invalid_config");
+        let ctx = Ctx::for_boot_rescue(&raw(&env)).unwrap();
+        let expected = Settings::from_map(&BTreeMap::from([
+            ("GEOBLOCK_VAR_DIR".to_owned(), var.clone()),
+            ("GEOBLOCK_LOG_DIR".to_owned(), "/elsewhere/log".to_owned()),
             (
-                format!("{paths}[logging]\nkeep_files = 0\n"),
-                0o644,
-                "invalid_config",
+                "GEOBLOCK_LOCK_DIR".to_owned(),
+                "/elsewhere/locks".to_owned(),
             ),
-            (paths.to_owned(), 0o666, "invalid_config"),
+        ]))
+        .unwrap();
+        assert_eq!(ctx.settings, expected);
+        // The refused nft is the built-in one, and sshd is the configured one all the same.
+        let programs = Programs {
+            sshd: PathBuf::from(&sshd),
+            ..builtin_programs()
+        };
+        assert_eq!(ctx.programs, programs);
+
+        // The environment wins over the file.
+        let mut over = env.to_vec();
+        over.push(("GEOBLOCK_SSHD", other.as_str()));
+        over.push(("GEOBLOCK_LOCK_DIR", "/env/locks"));
+        let ctx = Ctx::for_boot_rescue(&raw(&over)).unwrap();
+        assert_eq!(ctx.programs.sshd, Path::new(&other));
+        assert_eq!(ctx.settings.lock_dir, Path::new("/env/locks"));
+        assert_eq!(ctx.settings.log_dir, Path::new("/elsewhere/log"));
+
+        // A file that others can write names nothing.
+        dir.file("config.toml", &text, 0o666);
+        let ctx = Ctx::for_boot_rescue(&raw(&env)).unwrap();
+        assert_eq!(ctx.programs, builtin_programs());
+        assert_eq!(ctx.settings.lock_dir, dir.0.join("var/locks"));
+    }
+
+    #[test]
+    fn the_boot_rescue_never_asks_another_sshd_than_the_configured_one() {
+        let dir = TempDir::new("sshd");
+        let sshd = dir.file("sshd", "#!/bin/sh\n", 0o755);
+        let loose = dir.file("loose", "#!/bin/sh\n", 0o777);
+        for (value, code) in [
+            (format!("\"{loose}\""), "invalid_program_path"),
             (
-                format!("{paths}{refused_program}"),
-                0o644,
+                format!("\"{}/missing\"", dir.0.display()),
                 "invalid_program_path",
             ),
+            ("\"sshd\"".to_owned(), "invalid_config"),
+            ("true".to_owned(), "invalid_config"),
         ] {
-            let config = dir.file("config.toml", &text, mode);
-            let env = [
-                ("GEOBLOCK_VAR_DIR", var.as_str()),
-                ("GEOBLOCK_LOG_DIR", log.as_str()),
-                ("GEOBLOCK_CONFIG", config.as_str()),
-            ];
-            assert_eq!(load_error(&env), code, "{text}");
-            let ctx = Ctx::for_boot_rescue(&raw(&env)).unwrap();
-            // The state and log directories of the environment, and defaults below them.
-            let expected = Settings::from_map(&BTreeMap::from([
-                ("GEOBLOCK_VAR_DIR".to_owned(), var.clone()),
-                ("GEOBLOCK_LOG_DIR".to_owned(), log.clone()),
-            ]))
-            .unwrap();
-            assert_eq!(ctx.settings, expected, "{text}");
-            assert_eq!(
-                ctx.settings.lock_file.parent(),
-                Some(&*dir.0.join("var/locks"))
-            );
-            assert_eq!(ctx.settings.ops_log_file, dir.0.join("log/ops.jsonl"));
-            assert_eq!(ctx.programs, builtin_programs(), "{text}");
-            assert_eq!((ctx.origin.file, ctx.origin.file_present), (None, false));
+            let text = format!("surprise = 1\n[programs]\nsshd = {value}\n");
+            let config = dir.file("config.toml", &text, 0o644);
+            let env = raw(&[("GEOBLOCK_CONFIG", &config)]);
+            assert_eq!(rescue_error(&env), code, "{value}");
         }
+
+        // The file names a good one, the environment that overrides it does not.
+        let text = format!("[programs]\nsshd = \"{sshd}\"\n");
+        let config = dir.file("config.toml", &text, 0o644);
+        let env = raw(&[("GEOBLOCK_CONFIG", &config), ("GEOBLOCK_SSHD", &loose)]);
+        assert_eq!(rescue_error(&env), "invalid_program_path");
+        let mut env = raw(&[("GEOBLOCK_CONFIG", &config)]);
+        env.push((
+            OsString::from("GEOBLOCK_SSHD"),
+            OsString::from_vec(b"/x/\xff".to_vec()),
+        ));
+        assert_eq!(rescue_error(&env), "invalid_setting");
     }
 
     #[test]
@@ -218,46 +282,64 @@ mod tests {
         let dir = TempDir::new("env");
         let var = dir.0.display().to_string();
         let sshd = dir.file("sshd", "#!/bin/sh\n", 0o755);
+        let systemctl = dir.file("systemctl", "#!/bin/sh\n", 0o755);
         let loose = dir.file("nft", "#!/bin/sh\n", 0o777);
 
-        // A value that is not a path does not count, the good program does.
+        // A value that is not a path does not count.
         let env = [
             ("GEOBLOCK_VAR_DIR", var.as_str()),
-            ("GEOBLOCK_SSHD", sshd.as_str()),
             ("GEOBLOCK_PROTECTED_COUNTRIES", "kr"),
             ("GEOBLOCK_RECONCILE_LOCK_TIMEOUT", "soon"),
             ("GEOBLOCK_NFLOG_GROUP", "-1"),
         ];
         assert_eq!(load_error(&env), "invalid_setting");
         let ctx = Ctx::for_boot_rescue(&raw(&env)).unwrap();
-        assert_eq!(ctx.settings.var_dir, dir.0);
-        assert_eq!(ctx.settings.log_dir, dir.0.join("logs"));
-        assert_eq!(
-            ctx.settings.protected,
-            geoblock_core::country::ProtectedCountries::default()
-        );
-        assert_eq!(ctx.programs.sshd, Path::new(&sshd));
-        assert_eq!(ctx.programs.nft, builtin_programs().nft);
+        let expected = Settings::from_map(&BTreeMap::from([(
+            "GEOBLOCK_VAR_DIR".to_owned(),
+            var.clone(),
+        )]))
+        .unwrap();
+        assert_eq!(ctx.settings, expected);
+        assert_eq!(ctx.programs, builtin_programs());
 
-        // One refused program: every built-in one, and the paths stay.
+        // One refused program does not take the others with it.
         let env = [
             ("GEOBLOCK_VAR_DIR", var.as_str()),
             ("GEOBLOCK_SSHD", sshd.as_str()),
+            ("GEOBLOCK_SYSTEMCTL", systemctl.as_str()),
             ("GEOBLOCK_NFT", loose.as_str()),
         ];
         assert_eq!(load_error(&env), "invalid_program_path");
         let ctx = Ctx::for_boot_rescue(&raw(&env)).unwrap();
-        assert_eq!(ctx.programs, builtin_programs());
-        assert_eq!(ctx.settings.var_dir, dir.0);
+        assert_eq!(
+            ctx.programs,
+            Programs {
+                nft: builtin_programs().nft,
+                sshd: PathBuf::from(&sshd),
+                systemctl: PathBuf::from(&systemctl),
+            }
+        );
 
-        // A value that is not UTF-8 is as good as unset.
+        // A path that is not UTF-8 is as good as unset.
+        let not_utf8 = || OsString::from_vec(b"/x/\xff".to_vec());
         let mut env = raw(&[("GEOBLOCK_VAR_DIR", &var)]);
-        env.push((
-            OsString::from("GEOBLOCK_LOG_DIR"),
-            OsString::from_vec(b"/x/\xff".to_vec()),
-        ));
+        env.push((OsString::from("GEOBLOCK_LOG_DIR"), not_utf8()));
         let ctx = Ctx::for_boot_rescue(&env).unwrap();
         assert_eq!(ctx.settings.var_dir, dir.0);
         assert_eq!(ctx.settings.log_dir, dir.0.join("logs"));
+
+        // As the name of the file it finds none, not the one at the default place.
+        dir.file(
+            "config.toml",
+            &format!("[programs]\nsshd = \"{sshd}\"\n"),
+            0o644,
+        );
+        let env = raw(&[("GEOBLOCK_VAR_DIR", &var)]);
+        let ctx = Ctx::for_boot_rescue(&env).unwrap();
+        assert_eq!(ctx.programs.sshd, Path::new(&sshd));
+        let mut env = env;
+        env.push((OsString::from("GEOBLOCK_CONFIG"), not_utf8()));
+        let ctx = Ctx::for_boot_rescue(&env).unwrap();
+        assert_eq!(ctx.programs, builtin_programs());
     }
 }

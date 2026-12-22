@@ -95,10 +95,15 @@ installs a rescue table instead:
 
 With an invalid configuration file (see
 [The file is strict](configuration.md#the-file-is-strict)), or an invalid `GEOBLOCK_*` variable
-or program path, boot cannot know the policy and installs the rescue table too. It then uses
-nothing from the file, its paths included: the operation log is the one the environment or the
-default names. Until the file is fixed that table stays, and it accepts only the sshd ports,
-established connections, loopback and the private networks.
+or program path, boot cannot know the policy and installs the rescue table too. Until the
+configuration is fixed that table stays, and it accepts only the sshd ports, established
+connections, loopback and the private networks.
+
+Of such a file boot still uses every `paths` and `programs` entry that is valid on its own,
+below the environment as always: it asks the sshd that `programs.sshd` names, and writes the
+operation log where `paths.log_dir` says. A file that cannot be trusted or parsed, or in which
+that key is misspelt, cannot name another sshd: unless `GEOBLOCK_SSHD` names one, the ports are
+then those of the built-in `/usr/sbin/sshd`.
 
 `nft-geoblock doctor` reports the rescue table, except while the configuration file is invalid:
 then `doctor` fails with `invalid_config` like every other command. `nft-geoblock reconcile`
@@ -106,4 +111,5 @@ then `doctor` fails with `invalid_config` like every other command. `nft-geobloc
 is fixed.
 
 When the sshd ports cannot be determined, boot installs nothing and fails, leaving the host
-unfiltered rather than unreachable.
+unfiltered rather than unreachable. That includes a configured sshd that is not a usable program
+path: no other sshd is asked in its place.

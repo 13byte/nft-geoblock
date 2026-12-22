@@ -1,9 +1,10 @@
 //! Contract: `boot_restore`: install the policy at boot, or the rescue table when it cannot be
 //! built and no table exists (the `rescue` transaction of `geoblock_core::compile::render`);
-//! `boot_rescue`: the same rescue when the configuration could not be loaded, so that no
-//! policy can even be read.
+//! `boot_rescue`: the same rescue when the configuration could not be loaded, so that the
+//! policy settings are unknown.
 //! Inputs: `Ctx`, `OpLog`, `now`; for `boot_rescue` the context `Ctx::for_boot_rescue` and the
-//! configuration error. Outputs: `BootReport` (`Full`/`None` with the apply
+//! configuration error (that context fails, and nothing is installed, when the configured sshd
+//! cannot be told or run: the ports are unknown then). Outputs: `BootReport` (`Full`/`None` with the apply
 //! report, or `Rescue` with `degraded: true`).
 //! Invariants of `boot_restore`: the caller ensures root (`admin boot-restore` needs root); the owned table's presence is read first (an unreadable kernel
 //! counts as present); then the writer lock (30 s), the store and `reconcile_locked`
@@ -26,8 +27,8 @@
 //! writer lock is taken as above and the presence read again; `lock_busy`, or a table another
 //! writer installed meanwhile, returns the configuration error and installs nothing. Otherwise
 //! it is the rescue described above (one implementation, `rescue`), with one difference: the
-//! outcome is in the operation log and the report only. The policy database is never opened,
-//! because the file that could not be read may be what names it. The rescue table stays until
+//! outcome is in the operation log and the report only. The policy database is never opened:
+//! what the configuration says about it cannot be relied on. The rescue table stays until
 //! the file is fixed; the next `reconcile` then replaces it with the policy.
 //! Timing: every path ends within the sum of its step timeouts, below the unit's
 //! `TimeoutStartSec` (`unit_limits`).
@@ -163,7 +164,7 @@ pub fn boot_rescue(ctx: &Ctx, oplog: &mut OpLog, error: OpsError) -> Result<Boot
     if matches!(&lock, Err(StateError::LockBusy { .. })) || table_present(ctx) {
         return Err(error);
     }
-    // Nothing is recorded: the database may be one that only the unusable file names.
+    // Nothing is recorded: the configuration that names the database is not usable as a whole.
     rescue(ctx, oplog, &error, |_, _, _, _| {})
 }
 

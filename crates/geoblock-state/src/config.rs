@@ -2,7 +2,8 @@
 //! Inputs: the process variables (to locate the file), the file's text.
 //! Outputs: `Loaded` (where the file is, whether it exists, its settings lowered into variable
 //! names and values) and `Loaded::variables`, the map `Settings::from_map` and
-//! `geoblock_kernel::Programs::from_map` resolve from: built-in default < file < environment.
+//! `geoblock_kernel::Programs::from_map` resolve from: built-in default < file < environment;
+//! `rescue_variables`, for the boot rescue only, after `load` or what is resolved from it failed.
 //! Location: `GEOBLOCK_CONFIG` when set (the file must then exist); else
 //! `/etc/nft-geoblock/config.toml` when the state directory is the default one (`GEOBLOCK_VAR_DIR`
 //! unset or `/var/lib/nft-geoblock`), else `<GEOBLOCK_VAR_DIR>/config.toml`, so pointing only the
@@ -16,7 +17,11 @@
 //! the effective user and not writable by group or others (it decides which sources are
 //! always accepted and which programs a privileged run executes). `KEYS` lists every fixed
 //! key with its variable, in documentation order; the per-country sanity keys are
-//! `sanity_keys`.
+//! `sanity_keys`. `rescue_variables` reads the file under the same trust check and size limit,
+//! and is lenient in one way: of a file that parses as TOML it takes every `paths` and
+//! `programs` entry that is valid on its own, whatever else is wrong; only an invalid
+//! `programs.sshd` is an error, because no other sshd may be asked for the ports to keep open.
+//! Any other file yields nothing.
 //! Must not: read the environment itself, resolve settings (that is `Settings::from_map`),
 //! write anything.
 
@@ -42,6 +47,8 @@ pub const DEFAULT_CONFIG_PATH: &str = "/etc/nft-geoblock/config.toml";
 pub const CONFIG_FILE_NAME: &str = "config.toml";
 /// The key of the protected-country list.
 pub const PROTECTED_COUNTRIES_KEY: &str = "protected_countries";
+/// The variable naming sshd, whose ports the boot rescue keeps open.
+pub const SSHD_VAR: &str = "GEOBLOCK_SSHD";
 /// Largest configuration file that is read.
 const MAX_CONFIG_BYTES: u64 = 1 << 20;
 
@@ -188,9 +195,15 @@ pub const KEYS: [Key; 25] = [
     ),
     key("paths", "proc_dir", "GEOBLOCK_PROC_DIR", Kind::Path),
     key("programs", "nft", "GEOBLOCK_NFT", Kind::Path),
-    key("programs", "sshd", "GEOBLOCK_SSHD", Kind::Path),
+    key("programs", "sshd", SSHD_VAR, Kind::Path),
     key("programs", "systemctl", "GEOBLOCK_SYSTEMCTL", Kind::Path),
 ];
+
+/// The keys the boot rescue uses: where the state and the logs are, and which programs to run.
+pub fn rescue_keys() -> impl Iterator<Item = &'static Key> {
+    KEYS.iter()
+        .filter(|key| matches!(key.table, "paths" | "programs"))
+}
 
 /// The two sanity keys of `code` with their variables: `dataset.sanity.<CC>.min_ipv4_ranges`
 /// and `dataset.sanity.<CC>.max_ipv4_addresses`.
@@ -503,26 +516,21 @@ fn refusal(is_file: bool, owner: u32, mode: u32, euid: u32) -> Option<String> {
     None
 }
 
-/// Locate, check and parse the configuration file (see the module contract).
-///
-/// # Errors
-/// `InvalidConfig` with the file's path: a file named by `GEOBLOCK_CONFIG` that does not
-/// exist, a file that cannot be read or trusted, and every parse or validation error.
-pub fn load(env: &BTreeMap<String, String>) -> Result<Loaded, StateError> {
-    let (path, explicit) = locate(env);
-    let invalid = |message: String| StateError::InvalidConfig {
-        path: path.clone(),
+fn invalid_config(path: &Path, message: String) -> StateError {
+    StateError::InvalidConfig {
+        path: path.to_owned(),
         message,
-    };
-    let meta = match std::fs::metadata(&path) {
+    }
+}
+
+/// The text of the file at `path`, once it may be trusted; `None` when there is none and
+/// `GEOBLOCK_CONFIG` did not name it (`explicit`).
+fn read(path: &Path, explicit: bool) -> Result<Option<String>, StateError> {
+    let invalid = |message: String| invalid_config(path, message);
+    let meta = match std::fs::metadata(path) {
         Ok(meta) => meta,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound && !explicit => {
-            return Ok(Loaded {
-                path,
-                explicit,
-                present: false,
-                file: ConfigFile::default(),
-            });
+            return Ok(None);
         }
         Err(error) => return Err(invalid(error.to_string())),
     };
@@ -535,14 +543,64 @@ pub fn load(env: &BTreeMap<String, String>) -> Result<Loaded, StateError> {
             "it is larger than {MAX_CONFIG_BYTES} bytes"
         )));
     }
-    let text = std::fs::read_to_string(&path).map_err(|error| invalid(error.to_string()))?;
-    let file = ConfigFile::parse(&text).map_err(invalid)?;
+    std::fs::read_to_string(path)
+        .map(Some)
+        .map_err(|error| invalid(error.to_string()))
+}
+
+/// Locate, check and parse the configuration file (see the module contract).
+///
+/// # Errors
+/// `InvalidConfig` with the file's path: a file named by `GEOBLOCK_CONFIG` that does not
+/// exist, a file that cannot be read or trusted, and every parse or validation error.
+pub fn load(env: &BTreeMap<String, String>) -> Result<Loaded, StateError> {
+    let (path, explicit) = locate(env);
+    let text = read(&path, explicit)?;
+    let file = match &text {
+        Some(text) => ConfigFile::parse(text).map_err(|message| invalid_config(&path, message))?,
+        None => ConfigFile::default(),
+    };
     Ok(Loaded {
         path,
         explicit,
-        present: true,
+        present: text.is_some(),
         file,
     })
+}
+
+/// What the boot rescue can use of the file `env` locates (see the module contract): the
+/// variables of its valid `rescue_keys`; none when the file is absent, cannot be read or
+/// trusted, or is not TOML (`load` reports why).
+///
+/// # Errors
+/// `InvalidConfig` when `programs.sshd` is present and not an absolute path.
+pub fn rescue_variables(
+    env: &BTreeMap<String, String>,
+) -> Result<BTreeMap<String, String>, StateError> {
+    let (path, explicit) = locate(env);
+    let mut variables = BTreeMap::new();
+    let Ok(Some(text)) = read(&path, explicit) else {
+        return Ok(variables);
+    };
+    let Ok(document) = text.parse::<Table>() else {
+        return Ok(variables);
+    };
+    for spec in rescue_keys() {
+        let Some(value) = document
+            .get(spec.table)
+            .and_then(|section| section.get(spec.name))
+        else {
+            continue;
+        };
+        match fixed(spec, value) {
+            Ok(text) => {
+                variables.insert(spec.var.to_owned(), text);
+            }
+            Err(message) if spec.var == SSHD_VAR => return Err(invalid_config(&path, message)),
+            Err(_) => {}
+        }
+    }
+    Ok(variables)
 }
 
 #[cfg(test)]
@@ -551,7 +609,10 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
 
-    use super::{ConfigFile, KEYS, Kind, Source, load, locate, refusal};
+    use super::{
+        ConfigFile, KEYS, Kind, MAX_CONFIG_BYTES, Source, load, locate, refusal, rescue_keys,
+        rescue_variables,
+    };
     use crate::error::Code;
     use crate::settings::Settings;
     use crate::testutil::TempDir;
@@ -914,6 +975,84 @@ systemctl = "/opt/bin/systemctl"
             loaded.source(&env, "GEOBLOCK_PROTECTED_COUNTRIES"),
             Source::Env
         );
+    }
+
+    #[test]
+    fn the_boot_rescue_takes_every_path_and_program_that_is_valid_on_its_own() {
+        let dir = TempDir::new("config-rescue");
+        let file = dir.path().join("config.toml");
+        let env = map(&[("GEOBLOCK_CONFIG", &file.display().to_string())]);
+
+        // Every key of the two tables, and nothing else of a file `load` refuses.
+        write_config(&file, &format!("{FULL}\n[surprise]\nx = 1\n"));
+        assert_eq!(load(&env).unwrap_err().code(), Code::InvalidConfig);
+        let full = ConfigFile::parse(FULL).unwrap();
+        let expected: BTreeMap<String, String> = rescue_keys()
+            .map(|key| (key.var.to_owned(), full.variables()[key.var].clone()))
+            .collect();
+        assert_eq!(expected.len(), 17);
+        assert_eq!(rescue_variables(&env).unwrap(), expected);
+
+        // An invalid neighbour does not take the valid entries with it.
+        write_config(
+            &file,
+            "protected_countries = 1\nlogging = 2\n[paths]\nvar_dir = \"relative\"\n\
+             db_path = 7\nlock_dir = \"/srv/locks\"\nunknown = \"/x\"\n\
+             [programs]\nnft = []\nsshd = \"/opt/sshd\"\n",
+        );
+        assert_eq!(
+            rescue_variables(&env).unwrap(),
+            map(&[
+                ("GEOBLOCK_LOCK_DIR", "/srv/locks"),
+                ("GEOBLOCK_SSHD", "/opt/sshd")
+            ])
+        );
+        write_config(&file, "paths = \"/x\"\nprograms = 3\n");
+        assert!(rescue_variables(&env).unwrap().is_empty());
+
+        // The one entry that is never skipped.
+        for (value, needle) in [
+            (
+                "\"sshd\"",
+                "programs.sshd: \"sshd\" is not an absolute path",
+            ),
+            ("22", "programs.sshd: expected a path, found an integer"),
+        ] {
+            write_config(
+                &file,
+                &format!("[paths]\nlock_dir = \"/l\"\n[programs]\nsshd = {value}\n"),
+            );
+            let error = rescue_variables(&env).unwrap_err();
+            assert_eq!(error.code(), Code::InvalidConfig);
+            let text = error.to_string();
+            assert!(text.contains(needle), "{text}");
+            assert!(text.contains(&file.display().to_string()), "{text}");
+        }
+    }
+
+    #[test]
+    fn the_boot_rescue_takes_nothing_from_a_file_it_cannot_trust_or_parse() {
+        let dir = TempDir::new("config-rescue-none");
+        let file = dir.path().join("config.toml");
+        let env = map(&[("GEOBLOCK_CONFIG", &file.display().to_string())]);
+        let good = "[programs]\nsshd = \"/opt/sshd\"\n";
+        let nothing = |case: &str| {
+            assert!(load(&env).is_err(), "{case}");
+            assert!(rescue_variables(&env).unwrap().is_empty(), "{case}");
+        };
+        nothing("absent");
+        write_config(&file, good);
+        assert_eq!(rescue_variables(&env).unwrap().len(), 1);
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o666)).unwrap();
+        nothing("writable by others");
+        write_config(&file, &format!("{good}[paths\n"));
+        nothing("not TOML");
+        let padding = "#".repeat(usize::try_from(MAX_CONFIG_BYTES).unwrap());
+        write_config(&file, &format!("{good}{padding}"));
+        nothing("too large");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        nothing("not a regular file");
     }
 
     #[test]

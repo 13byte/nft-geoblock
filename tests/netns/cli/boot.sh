@@ -11,8 +11,12 @@
 #     step in the operation log of the environment's log directory, every other command fails
 #     with invalid_config; a second boot-restore fails the same way and leaves the table as it
 #     is; the database is unchanged and none appears at the default place. The table deleted
-#     again, a file others can write, a refused program path in the file, a bad value and one
-#     that is not UTF-8 in the environment end in the rescue table too. With the file repaired
+#     again, a file others can write, a refused nft path in the file, a bad value and one
+#     that is not UTF-8 in the environment end in the rescue table too. The sshd asked is the
+#     configured one: a shim (port 2222) that an invalid file names, together with the log
+#     directory of that file, or that the environment names next to a refused nft, gives a
+#     table that opens 2222 and not 22; an sshd that is refused or no path, in the file or the
+#     environment, gives exit 1 and no table. With the file repaired
 #     `reconcile` replaces the rescue table with the policy and status is healthy.
 #     Checked by listing markers and by real connections from the peer namespace with
 #     `nft-geoblock admin probe-tcp` (KR and US sources to port 22 connect, to port 2222 do
@@ -100,14 +104,26 @@ plain() {
     printf '{"check":"%s","ok":%s,"exit":%s,"want_exit":%s,"failed":[]}\n' "${name}" "$1" \
         "${got}" "${want}" | tee -a "${results}"
 }
-# rescued <name> <code> [NAME=value...]: `admin boot-restore` with these variables on top
-# installs the rescue table because of <code>.
+# rescued <name> <code> [env arguments...]: `admin boot-restore` in the environment changed by
+# them (NAME=value, -u NAME) installs the rescue table because of <code>, for the sshd ports
+# ${want_ports} (default [22]).
 rescued() {
     local check="$1" code="$2"
     shift 2
     x "${check}" 0 env "$@" "${bin}" admin boot-restore --json
     chk "${ok_env}" 'd["data"]["mode"] == "rescue"' 'd["data"]["degraded"] is True' \
-        'd["data"]["ssh_ports"] == [22]' "d['data']['detail'].startswith('rescue: ${code}: ')"
+        "d['data']['ssh_ports'] == ${want_ports:-[22]}" \
+        "d['data']['detail'].startswith('rescue: ${code}: ')"
+}
+# no_rescue <name> <code> <text> [env arguments...]: `admin boot-restore` in that environment
+# fails with <code> and a message naming <text>, and there is no table.
+no_rescue() {
+    local check="$1" code="$2" text="$3"
+    shift 3
+    x "${check}" 1 env "$@" "${bin}" admin boot-restore --json
+    chk 'd["ok"] is False' "d['error']['code'] == '${code}'" "'${text}' in d['error']['message']"
+    x "${check}-no-table" 1 nft list table inet geoblock
+    chk
 }
 # rescue_shape: the table in the kernel is the rescue table; its listing goes to rescue.nft.
 rescue_shape() {
@@ -226,6 +242,38 @@ if [[ "${variant}" == invalid ]]; then
     rescued boot-invalid-variable invalid_setting GEOBLOCK_PROTECTED_COUNTRIES=kr
     nft delete table inet geoblock || true
     rescued boot-invalid-not-utf8 invalid_setting GEOBLOCK_DATASETS_DIR=$'/x/\xff'
+    nft delete table inet geoblock || true
+
+    # The ports are those of the configured sshd, never of another one.
+    sshd="${state}/bin/sshd-2222"
+    printf '#!/usr/bin/env bash\n# Contract: test shim for sshd -T: port 2222.\necho "port 2222"\n' \
+        > "${sshd}"
+    chmod 0755 "${sshd}"
+    write_config "${good_config[@]}" "log_dir = \"${state}/file-log\"" '[logging]' 'keep_file = 3' \
+        '[programs]' "sshd = \"${sshd}\""
+    want_ports='[2222]' rescued boot-invalid-file-sshd invalid_config -u GEOBLOCK_SSHD -u GEOBLOCK_LOG_DIR
+    probe file-sshd-us-2222 198.18.32.9 198.18.0.1:2222 True
+    probe file-sshd-us-22 198.18.32.9 198.18.0.1:22 False
+    x boot-invalid-file-log 0 cat "${state}/file-log/ops.jsonl"
+    chk --lines '[l["detail"]["ports"] for l in d if l["step"] == "rescue"] == [[2222]]'
+    nft delete table inet geoblock || true
+    write_config "${good_config[@]}"
+    want_ports='[2222]' rescued boot-invalid-env-sshd invalid_program_path \
+        GEOBLOCK_SSHD="${sshd}" GEOBLOCK_NFT="${state}/bin/loose-nft"
+    probe env-sshd-us-2222 198.18.32.9 198.18.0.1:2222 True
+    nft delete table inet geoblock || true
+
+    # A configured sshd that cannot be asked: no ports, so no table.
+    write_config "${good_config[@]}" '[logging]' 'keep_file = 3' '[programs]' 'sshd = "sshd"'
+    no_rescue boot-invalid-relative-sshd invalid_config programs.sshd -u GEOBLOCK_SSHD
+    cp "${sshd}" "${state}/bin/loose-sshd"
+    chmod 0777 "${state}/bin/loose-sshd"
+    write_config "${good_config[@]}" '[programs]' "sshd = \"${state}/bin/loose-sshd\""
+    no_rescue boot-invalid-refused-sshd invalid_program_path GEOBLOCK_SSHD -u GEOBLOCK_SSHD
+    write_config "${good_config[@]}"
+    no_rescue boot-invalid-env-not-utf8-sshd invalid_setting GEOBLOCK_SSHD GEOBLOCK_SSHD=$'/x/\xff'
+
+    rescued boot-invalid-before-repair invalid_setting GEOBLOCK_PROTECTED_COUNTRIES=kr
 
     x boot-invalid-database 0 database_digest
     if [[ "$(< "${out}")" == "${database_before}" && -n "${database_before}" \

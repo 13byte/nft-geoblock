@@ -174,11 +174,15 @@ These are errors (`invalid_config`, exit 1) that name the file and the key:
 
 Until the file is fixed no command that reads it runs, the units included. A table already in
 the kernel keeps filtering, but **a boot cannot apply the policy and installs the
-[rescue table](ssh.md#ssh-ports-and-the-rescue-table)**, using nothing from the file. That
-table stays until the file is fixed and accepts only the sshd ports, established connections,
-loopback and the private networks: a server's other ports are closed to everyone else. Once the
-file is fixed, the next `reconcile` replaces it with the policy. Run `nft-geoblock config`
-after every edit.
+[rescue table](ssh.md#ssh-ports-and-the-rescue-table)**. That table stays until the file is
+fixed and accepts only the sshd ports, established connections, loopback and the private
+networks: a server's other ports are closed to everyone else. Once the file is fixed, the next
+`reconcile` replaces it with the policy. Run `nft-geoblock config` after every edit.
+
+For the rescue table boot uses only the valid `paths` and `programs` entries of the file; a file
+that cannot be trusted or parsed cannot name another sshd, so the ports are then those of
+`/usr/sbin/sshd` (unless `GEOBLOCK_SSHD` is set). When `programs.sshd` itself cannot be used,
+boot installs nothing and fails.
 
 The file must be a regular file owned by root (or the user running the command) and not
 writable by group or others.

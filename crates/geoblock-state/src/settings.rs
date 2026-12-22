@@ -27,6 +27,7 @@
 //! Must not: mutate the environment, touch the file system, read the clock.
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -186,6 +187,14 @@ fn path_or(
     default: impl FnOnce() -> PathBuf,
 ) -> PathBuf {
     env.get(name).map_or_else(default, PathBuf::from)
+}
+
+/// The text of the process variable `name`; one that is not UTF-8 is `InvalidSetting`.
+pub fn variable_text(name: &str, value: &OsStr) -> Result<String, StateError> {
+    value
+        .to_str()
+        .map(str::to_owned)
+        .ok_or_else(|| invalid(name, &value.to_string_lossy()))
 }
 
 fn invalid(name: &str, value: &str) -> StateError {

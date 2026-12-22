@@ -6,11 +6,15 @@
 //! the full apply committed keeps the committed table. A first apply that would lock out a
 //! live SSH session installs nothing at all (neither the policy nor the rescue table); once a
 //! table was applied, a boot never looks at sessions. `boot_rescue` (the configuration could
-//! not be loaded): the same rescue table without opening the policy database; a busy lock and a
-//! table that is present, at the first look or only under the lock, return the configuration
-//! error with nothing installed or changed.
+//! not be loaded; the context comes from the invalid file and the environment): the same rescue
+//! table with nothing recorded in the policy database; a busy lock in the lock directory the
+//! file names and a table that is present, at the first look or only under the lock, return the
+//! configuration error with nothing installed or changed.
 
+use std::ffi::OsString;
+use std::os::unix::fs::PermissionsExt;
 use std::process::{Child, Command};
+use std::time::Duration;
 
 use geoblock_core::canon::Sha256Hex;
 use geoblock_dataset::error::Code as DatasetCode;
@@ -20,7 +24,7 @@ use geoblock_ops::{
 };
 use geoblock_state::error::Code as StateCode;
 use geoblock_state::runtime::{FIREWALL_DETAIL, FIREWALL_STATUS};
-use geoblock_state::{StateError, Store, clock};
+use geoblock_state::{StateError, Store, WriterLock, clock};
 
 use geoblock_kernel::sessions::SshSession;
 use geoblock_kernel::sessions::fixture::write_live;
@@ -244,15 +248,32 @@ fn a_boot_without_a_configuration_installs_the_rescue_table_only() {
     let env = Env::new("boot-unconfigured");
     listen();
     let foreign = foreign_view(&env.ctx, false).unwrap();
-    // A database path at which nothing exists: the rescue must not notice, nor create it.
-    let mut ctx = env.ctx.clone();
-    let stray = env.dir.join("stray");
-    std::fs::create_dir(&stray).unwrap();
-    ctx.settings.db_path = stray.join("rules.db");
+    // An invalid file that names a lock directory of its own; the rest from the environment.
+    let locks = env.dir.join("file-locks");
+    let config = env.dir.join("var/config.toml");
+    let text = format!(
+        "[paths]\nlock_dir = \"{}\"\n[logging]\nkeep_file = 3\n",
+        locks.display()
+    );
+    std::fs::write(&config, text).unwrap();
+    std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let vars: Vec<(OsString, OsString)> = [
+        ("GEOBLOCK_VAR_DIR", &env.ctx.settings.var_dir),
+        ("GEOBLOCK_PROC_DIR", &env.ctx.settings.proc_dir),
+        ("GEOBLOCK_NFT", &env.ctx.programs.nft),
+        ("GEOBLOCK_SSHD", &env.ctx.programs.sshd),
+    ]
+    .map(|(name, value)| (name.into(), value.into()))
+    .to_vec();
+    let ctx = Ctx::for_boot_rescue(&vars).unwrap();
+    assert_eq!(ctx.settings.lock_file.parent(), Some(locks.as_path()));
+    assert_eq!(ctx.settings.db_path, env.ctx.settings.db_path);
     let invalid = Code::State(StateCode::InvalidConfig);
 
-    // Another writer is at work: nothing is installed, and the configuration is the error.
+    // Another writer holds the lock of that directory: nothing is installed, and the
+    // configuration is the error.
     env.publish(&DATASET_A, "a", at(clock::now().unix()));
+    drop(WriterLock::acquire(&ctx.settings, Some(Duration::ZERO)).unwrap());
     let mut holder = hold_lock(&ctx);
     let busy = boot_unconfigured(&env, &ctx);
     let _ = holder.kill();
@@ -295,6 +316,15 @@ fn a_boot_without_a_configuration_installs_the_rescue_table_only() {
     let rescue = owned(&ctx);
     assert_eq!(boot_unconfigured(&env, &ctx).unwrap_err().code(), invalid);
     assert_eq!(owned(&ctx), rescue);
+    // Unlike `boot_restore`, it recorded nothing in the database.
+    let store = Store::open(&ctx.settings).unwrap();
+    assert_eq!(
+        store
+            .runtime_get::<serde_json::Value>(FIREWALL_STATUS)
+            .unwrap(),
+        None
+    );
+    drop(store);
 
     // The policy table is left alone too, and so is a kernel that cannot be read.
     boot(&env).unwrap();
@@ -309,7 +339,6 @@ fn a_boot_without_a_configuration_installs_the_rescue_table_only() {
     assert_eq!(error.code(), invalid);
     assert!(owned(&ctx).is_none());
 
-    assert_eq!(std::fs::read_dir(&stray).unwrap().count(), 0);
     assert_eq!(foreign_view(&ctx, false).unwrap(), foreign);
     let _ = std::fs::remove_dir_all(&env.dir);
 }

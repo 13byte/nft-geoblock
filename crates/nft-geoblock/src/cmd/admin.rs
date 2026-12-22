@@ -22,8 +22,9 @@ use crate::cmd::{Out, Reply, context, write};
 use crate::error::CliError;
 use crate::exit::ExitStatus;
 
-/// `admin boot-restore`. When the configuration cannot be loaded, the rescue path that needs
-/// none runs instead.
+/// `admin boot-restore`. When the configuration cannot be loaded, the rescue path runs instead,
+/// with what `Ctx::for_boot_rescue` can still tell; its error (no sshd to ask) is the
+/// command's.
 pub fn boot_restore(
     env: &[(OsString, OsString)],
     out: Out,
