@@ -32,7 +32,7 @@ pub const HEALTH_RULE: &str = "status, doctor, check and reconcile print their f
      print their report with exit 0. An apply whose table does not verify \
      fails with kernel_unhealthy (ok:false, exit 3); a reconcile whose deep repair still \
      differs when the repaired table is dumped again fails with deep_repair_unverified \
-     (ok:false, exit 3, error.detail.mismatched names the maps)";
+     (ok:false, exit 3, error.detail.mismatched names the sets)";
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
 pub struct SchemaVersions {

@@ -10,7 +10,7 @@
 use core::fmt;
 
 use geoblock_core::canon::Sha256Hex;
-use geoblock_core::compile::plan::MapName;
+use geoblock_core::compile::plan::SetName;
 use geoblock_core::country::CountryCode;
 use geoblock_core::error::{Code as CoreCode, CoreError};
 use geoblock_dataset::DatasetError;
@@ -66,8 +66,8 @@ pub enum OpsError {
     /// Neither the policy nor the rescue table could be installed at boot.
     RescueFailed(String),
     /// A deep mismatch was repaired by a full apply, and a dump of the new table still differs
-    /// in these maps (sorted).
-    DeepRepairUnverified(Vec<MapName>),
+    /// in these sets (sorted).
+    DeepRepairUnverified(Vec<SetName>),
     /// The table about to be enforced would refuse new connections from the source of a live
     /// SSH session of this host; nothing was stored or applied.
     SshLockout {
@@ -253,7 +253,7 @@ impl Code {
                 | KernelCode::OutputParse
                 | KernelCode::Netlink
                 | KernelCode::SetMissing
-                | KernelCode::MapInvalid
+                | KernelCode::SetInvalid
                 | KernelCode::TableAbsent
                 | KernelCode::ForeignObjectRefused
                 | KernelCode::SshConfig
@@ -308,7 +308,7 @@ impl OpsError {
             }
             Self::UnknownExceptCountry(codes) => json!({ "countries": codes }),
             Self::KernelUnhealthy { state, detail } => json!({"state": state, "detail": detail}),
-            Self::DeepRepairUnverified(maps) => json!({ "mismatched": maps }),
+            Self::DeepRepairUnverified(sets) => json!({ "mismatched": sets }),
             Self::SshLockout { sessions } => json!({ "sessions": sessions }),
             Self::SavedNotApplied {
                 revision,
@@ -367,11 +367,11 @@ impl fmt::Display for OpsError {
                 write!(f, "boot rescue table could not be installed: {text}")
             }
             Self::InstallFailed(text) => write!(f, "installation failed: {text}"),
-            Self::DeepRepairUnverified(maps) => write!(
+            Self::DeepRepairUnverified(sets) => write!(
                 f,
-                "the table applied to repair a deep mismatch still differs in map elements: {}; \
+                "the table applied to repair a deep mismatch still differs in set elements: {}; \
                  drift is recorded",
-                MapName::join(maps)
+                SetName::join(sets)
             ),
             Self::SshLockout { sessions } => {
                 let mut countries: Vec<CountryCode> =

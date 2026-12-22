@@ -10,8 +10,8 @@
 #     status exit 3 unattached; a `block-all --except` naming a country the dataset does not
 #     have -> exit 2, nothing stored, still no table; `block-all --except AU --except JP` as the
 #     first policy command -> stored and the whole table applied (mode full, healthy); the
-#     kernel holds KR in the protected maps, AU and JP in the exception maps (goto the accept
-#     chain), US nowhere, and the default chains drop; explain for each; list; status exit 0;
+#     kernel holds KR in the protected sets, KR, AU and JP in the exception sets (which go to
+#     the accept chain), US nowhere, and the default chains drop; explain for each; list; status exit 0;
 #     `allow US` afterwards replaces the table (mode full); the same `block-all` again takes
 #     US back (changed, mode full) and a third time changes nothing. Foreign objects (rust_state.sh ngbr_foreign_setup) are created first;
 #     the foreign view is compared with its baseline after every step.
@@ -69,8 +69,8 @@ verdict_of() {
         awk '$1 == "counter" && ($2 == "accept" || $2 == "drop") {v = $2} END {print v}'
 }
 
-# in_map <map> <address>: exit 0 when the map of the owned table has an element holding it.
-in_map() {
+# in_set <set> <address>: exit 0 when the set of the owned table has an element holding it.
+in_set() {
     nft get element inet geoblock "$1" "{ $2 }" > /dev/null 2>&1
 }
 
@@ -109,9 +109,9 @@ kernel="$(for chain in allow4 allow6 dflt4 dflt6; do
 done
 for element in always4:198.18.16.5 always6:2001:db8:10::5 src4:198.18.48.5 src6:2001:db8:30::5 \
     src4:198.18.96.5 src6:2001:db8:60::5 src4:198.18.32.5 src6:2001:db8:20::5 src4:198.18.16.5; do
-    printf '%s=%s ' "${element}" "$(in_map "${element%%:*}" "${element#*:}" && echo yes || echo no)"
+    printf '%s=%s ' "${element}" "$(in_set "${element%%:*}" "${element#*:}" && echo yes || echo no)"
 done)"
-want_kernel='allow4=accept allow6=accept dflt4=drop dflt6=drop always4:198.18.16.5=yes always6:2001:db8:10::5=yes src4:198.18.48.5=yes src6:2001:db8:30::5=yes src4:198.18.96.5=yes src6:2001:db8:60::5=yes src4:198.18.32.5=no src6:2001:db8:20::5=no src4:198.18.16.5=no '
+want_kernel='allow4=accept allow6=accept dflt4=drop dflt6=drop always4:198.18.16.5=yes always6:2001:db8:10::5=yes src4:198.18.48.5=yes src6:2001:db8:30::5=yes src4:198.18.96.5=yes src6:2001:db8:60::5=yes src4:198.18.32.5=no src6:2001:db8:20::5=no src4:198.18.16.5=yes '
 [[ "${kernel}" == "${want_kernel}" ]] || printf 'kernel verdicts: %s\n' "${kernel}" >&2
 plain "$([[ ${got} -eq 0 && "${kernel}" == "${want_kernel}" ]] && echo true || echo false)"
 

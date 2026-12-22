@@ -20,7 +20,7 @@
 #       the session with its verdict; `block US` is refused and `block US --allow-lockout`
 #       applied, after which an unrelated change is not refused and doctor reports
 #       ssh_session_blocked;
-#     the file now protects AU and KR: reconcile replaces the whole table (the always maps
+#     the file now protects AU and KR: reconcile replaces the whole table (the always sets
 #       change), KR is accepted; a session from a KR source, the file back to AU only:
 #       reconcile is refused (the table in force is untouched), `reconcile --allow-lockout`
 #       applies it and KR is dropped again.
@@ -89,16 +89,16 @@ verdict_of() {
     nft -s list chain inet geoblock "$1" |
         awk '$1 == "counter" && ($2 == "accept" || $2 == "drop") {v = $2} END {print v}'
 }
-# in_map <map> <address>: exit 0 when the map of the owned table has an element holding it.
-in_map() {
+# in_set <set> <address>: exit 0 when the set of the owned table has an element holding it.
+in_set() {
     nft get element inet geoblock "$1" "{ $2 }" > /dev/null 2>&1
 }
-# kernel_view <map:address...>: `map:address=yes|no ` for each.
+# kernel_view <set:address...>: `set:address=yes|no ` for each.
 kernel_view() {
     local element
     for element in "$@"; do
         printf '%s=%s ' "${element}" \
-            "$(in_map "${element%%:*}" "${element#*:}" && echo yes || echo no)"
+            "$(in_set "${element%%:*}" "${element#*:}" && echo yes || echo no)"
     done
 }
 # connects <source>: exit 0 when a new TCP connection from <source> (peer namespace) to the
@@ -221,10 +221,10 @@ kernel="$(kernel_view always4:198.18.48.5 always6:2001:db8:30::5 src4:198.18.16.
 want_kernel='always4:198.18.48.5=yes always6:2001:db8:30::5=yes src4:198.18.16.5=no src6:2001:db8:10::5=no src4:198.18.32.5=yes src4:198.18.96.5=yes src4:198.18.64.5=no allow4=accept dflt4=drop '
 [[ "${kernel}" == "${want_kernel}" ]] || printf 'kernel verdicts: %s\n' "${kernel}" >&2
 plain "$([[ ${got} -eq 0 && "${kernel}" == "${want_kernel}" ]] && echo true || echo false)"
-# The protected country is the one in the always maps, and packets agree.
-x guard-always-map 0 nft list map inet geoblock always4
-always="$(kernel_view always4:198.18.48.5 always4:198.18.16.5)"
-plain "$([[ "${always}" == 'always4:198.18.48.5=yes always4:198.18.16.5=no ' ]] && echo true || echo false)"
+# The protected country is the one in the always sets and in src, and packets agree.
+x guard-always-set 0 nft list set inet geoblock always4
+always="$(kernel_view always4:198.18.48.5 src4:198.18.48.5 always4:198.18.16.5)"
+plain "$([[ "${always}" == 'always4:198.18.48.5=yes src4:198.18.48.5=yes always4:198.18.16.5=no ' ]] && echo true || echo false)"
 x guard-probes 0 true
 probes="$(for src in 198.18.48.9 198.18.32.9 198.18.16.9 198.18.80.9; do
     connects "${src}" && printf 'open ' || printf 'closed '
@@ -248,7 +248,7 @@ chk "${ok_env}" 'd["data"]["apply"]["mode"] == "full"'
 x guard-block-waived 0 ngbr block US --allow-lockout
 chk "${ok_env}" 'd["data"]["changed"] is True' 'd["data"]["apply"]["mode"] == "full"'
 x guard-us-dropped 0 true
-plain "$(! in_map src4 198.18.32.9 && ! connects 198.18.32.9 && echo true || echo false)"
+plain "$(! in_set src4 198.18.32.9 && ! connects 198.18.32.9 && echo true || echo false)"
 # A session an earlier, deliberate change shut out does not hold later changes back.
 x guard-later-change 0 ngbr block BR
 chk "${ok_env}" 'd["data"]["apply"]["mode"] == "full"'
@@ -263,7 +263,7 @@ x protected-added 0 ngbr reconcile
 chk "${ok_env}" 'd["data"]["apply"]["mode"] == "full"' \
     '"protected countries changed" in d["data"]["apply"]["detail"]' \
     'd["data"]["apply"]["kernel_state"] == "healthy"'
-x protected-added-kernel 0 nft list map inet geoblock always4
+x protected-added-kernel 0 nft list set inet geoblock always4
 kernel="$(kernel_view always4:198.18.48.5 always4:198.18.16.9 always6:2001:db8:10::9)"
 plain "$([[ "${kernel}" == 'always4:198.18.48.5=yes always4:198.18.16.9=yes always6:2001:db8:10::9=yes ' ]] &&
     connects 198.18.16.9 && echo true || echo false)"
@@ -289,7 +289,7 @@ x protected-removed-waived 0 ngbr reconcile --allow-lockout
 chk "${ok_env}" 'd["data"]["apply"]["mode"] == "full"' \
     'd["data"]["apply"]["kernel_state"] == "healthy"'
 x protected-removed-kernel 0 true
-plain "$(! in_map always4 198.18.16.9 && ! in_map src4 198.18.16.9 && ! connects 198.18.16.9 &&
+plain "$(! in_set always4 198.18.16.9 && ! in_set src4 198.18.16.9 && ! connects 198.18.16.9 &&
     connects 198.18.48.9 && echo true || echo false)"
 x protected-removed-healthy 0 ngbr status
 chk "${ok_env}" 'd["data"]["healthy"] is True'

@@ -1,7 +1,11 @@
 //! Contract: the country index file of a bundle (`datasets/<sha256>/country-index.bin`), which
-//! the log daemon reads to name the source country of a logged packet.
+//! the log daemon reads to name the source country of a logged packet and a full apply to
+//! compile the table.
 //! Inputs: `Settings` paths; for `ensure_active_index` the caller holds the writer lock.
-//! Outputs: `load_active_index`: the index of the active bundle and where it came from
+//! Outputs: `read_active_index`: the index of the active bundle from its file only (`None`
+//! when there is no intact file of this format for this dataset, or when the active pointer is
+//! not a link to a bundle directory below `datasets_dir`, which `validate_bundle` refuses
+//! too); it never reads the ranges, so it says nothing about them; `load_active_index`: the index of the active bundle and where it came from
 //! (`File`, or `Built` from the ranges when the file is absent, damaged or of another dataset;
 //! a built index is not written, so a reader needs no write access); `ensure_active_index`
 //! and `ensure_active_index_from` (for a caller that already holds the active ranges):
@@ -25,7 +29,7 @@ use serde::Serialize;
 
 use crate::bundle::{active_dataset_sha, load_active_dataset};
 use crate::error::DatasetError;
-use crate::fsutil::{fsync_dir, hidden_sibling, parent_of, rename, write_synced};
+use crate::fsutil::{fsync_dir, hidden_sibling, is_symlink, parent_of, rename, write_synced};
 
 /// File name of the index inside a bundle directory.
 pub const INDEX_FILE: &str = "country-index.bin";
@@ -51,6 +55,18 @@ pub struct LoadedIndex {
 fn read_index(path: &Path, sha: &geoblock_core::canon::Sha256Hex) -> Option<CountryIndex> {
     let bytes = fs::read(path).ok()?;
     CountryIndex::decode(&bytes).filter(|index| index.dataset_sha256() == sha)
+}
+
+/// The index of the active bundle, from its file only (see the module contract).
+#[must_use]
+pub fn read_active_index(settings: &Settings) -> Option<CountryIndex> {
+    let sha = active_dataset_sha(settings).ok()??;
+    let bundle = active_bundle(settings).ok()?;
+    let datasets = fs::canonicalize(&settings.datasets_dir).ok()?;
+    if !is_symlink(&settings.dataset_current) || bundle.parent() != Some(datasets.as_path()) {
+        return None;
+    }
+    read_index(&bundle.join(INDEX_FILE), &sha)
 }
 
 /// The index of the active bundle (see the module contract).
@@ -138,8 +154,9 @@ mod tests {
 
     use super::{
         INDEX_FILE, IndexOrigin, ensure_active_index, ensure_active_index_from, load_active_index,
+        read_active_index,
     };
-    use crate::bundle::load_active_dataset;
+    use crate::bundle::{RANGES_FILE, load_active_dataset};
     use crate::error::DatasetError;
     use crate::publish::publish;
     use crate::testutil::{Fixture, dataset_b, now, source};
@@ -240,30 +257,79 @@ mod tests {
     }
 
     #[test]
-    fn an_index_file_of_4_1_0_for_the_same_dataset_is_rebuilt() {
-        // 4.1.0 wrote `NGBCIDX1` files in which Cloudflare's ranges are `STATIC`; after an
+    fn reading_the_index_file_never_needs_the_ranges() {
+        let fx = published("index-read");
+        let settings = &fx.settings;
+        let path = settings.dataset_current.join(INDEX_FILE);
+        assert_eq!(read_active_index(settings), None, "no file");
+        assert!(ensure_active_index(settings).unwrap());
+        let index = load_active_index(settings).unwrap().index;
+
+        // The ranges are gone: only the file is read.
+        let ranges = settings.dataset_current.join(RANGES_FILE);
+        let text = fs::read(&ranges).unwrap();
+        fs::remove_file(&ranges).unwrap();
+        assert_eq!(read_active_index(settings), Some(index.clone()));
+        fs::write(&ranges, &text).unwrap();
+
+        // A damaged file and a file of another dataset are no index, and nothing is written.
+        let good = fs::read(&path).unwrap();
+        let mut damaged = good.clone();
+        damaged[80] ^= 0xff;
+        let mut other = load_active_dataset(settings).unwrap();
+        other.sha256 = geoblock_core::canon::Sha256Hex::parse(&"e".repeat(64)).unwrap();
+        let foreign = geoblock_core::ccindex::CountryIndex::build(&other).encode();
+        for bytes in [damaged, foreign] {
+            fs::write(&path, &bytes).unwrap();
+            assert_eq!(read_active_index(settings), None);
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+        }
+        fs::write(&path, &good).unwrap();
+        assert_eq!(read_active_index(settings), Some(index));
+
+        // A pointer to a copy of the bundle outside the datasets directory.
+        let bundle = fs::canonicalize(&settings.dataset_current).unwrap();
+        let outside = fx.dir.join("elsewhere").join(bundle.file_name().unwrap());
+        fs::create_dir_all(&outside).unwrap();
+        for name in [INDEX_FILE, RANGES_FILE, "dataset-meta.json"] {
+            fs::copy(bundle.join(name), outside.join(name)).unwrap();
+        }
+        fs::remove_file(&settings.dataset_current).unwrap();
+        std::os::unix::fs::symlink(&outside, &settings.dataset_current).unwrap();
+        assert_eq!(read_active_index(settings), None);
+        assert!(load_active_dataset(settings).is_err());
+    }
+
+    #[test]
+    fn an_index_file_of_an_older_release_for_the_same_dataset_is_rebuilt() {
+        // 4.1.0 wrote `NGBCIDX1` files in which Cloudflare's ranges are `STATIC`, 4.2.0 wrote
+        // `NGBCIDX2` files without the disjoint byte after the dataset SHA-256; after an
         // upgrade the bundle (same dataset) still holds one, intact and of the right dataset.
         let fx = published("index-old-format");
         let settings = &fx.settings;
         assert!(ensure_active_index(settings).unwrap());
         let path = settings.dataset_current.join(INDEX_FILE);
         let current = fs::read(&path).unwrap();
-        let mut old = current[..current.len() - 32].to_vec();
-        old[..8].copy_from_slice(b"NGBCIDX1");
-        let digest = Sha256::digest(&old);
-        old.extend_from_slice(&digest);
-        fs::write(&path, &old).unwrap();
+        for magic in [b"NGBCIDX1", b"NGBCIDX2"] {
+            let mut old = current[..current.len() - 32].to_vec();
+            old[..8].copy_from_slice(magic);
+            old.remove(8 + 64);
+            let digest = Sha256::digest(&old);
+            old.extend_from_slice(&digest);
+            fs::write(&path, &old).unwrap();
 
-        assert_eq!(
-            load_active_index(settings).unwrap().origin,
-            IndexOrigin::Built
-        );
-        assert!(ensure_active_index(settings).unwrap());
-        assert_eq!(fs::read(&path).unwrap(), current);
-        assert_eq!(
-            load_active_index(settings).unwrap().origin,
-            IndexOrigin::File
-        );
+            assert_eq!(read_active_index(settings), None);
+            assert_eq!(
+                load_active_index(settings).unwrap().origin,
+                IndexOrigin::Built
+            );
+            assert!(ensure_active_index(settings).unwrap());
+            assert_eq!(fs::read(&path).unwrap(), current);
+            assert_eq!(
+                load_active_index(settings).unwrap().origin,
+                IndexOrigin::File
+            );
+        }
     }
 
     #[test]
@@ -292,6 +358,7 @@ mod tests {
     #[test]
     fn without_an_active_bundle_there_is_no_index() {
         let fx = Fixture::new("index-none");
+        assert_eq!(read_active_index(&fx.settings), None);
         assert!(matches!(
             load_active_index(&fx.settings),
             Err(DatasetError::DatasetMissing)

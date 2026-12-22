@@ -5,7 +5,9 @@
 //! Invariants: every length is bounds-checked before slicing; attribute types are masked with
 //! `NLA_TYPE_MASK`; integers inside nftables attributes are big endian, netlink headers native.
 //! Messages with another sequence number are ignored (stale replies).
-//! Must not: panic on malformed input; guess a missing verdict.
+//! An element that carries data is a map element: it belongs to no set of this tool and is
+//! invalid, whatever the data is.
+//! Must not: panic on malformed input; decode element data.
 
 use crate::error::KernelError;
 
@@ -43,16 +45,10 @@ const NFTA_SET_ELEM_DATA: u16 = 2;
 const NFTA_SET_ELEM_FLAGS: u16 = 3;
 const NFTA_SET_ELEM_KEY_END: u16 = 10;
 const NFTA_DATA_VALUE: u16 = 1;
-const NFTA_DATA_VERDICT: u16 = 2;
-const NFTA_VERDICT_CODE: u16 = 1;
-const NFTA_VERDICT_CHAIN: u16 = 2;
 const NFTA_GEN_ID: u16 = 1;
 
 const NFT_SET_ELEM_INTERVAL_END: u32 = 0x1;
 const NFT_SET_ELEM_CATCHALL: u32 = 0x2;
-
-const NFT_JUMP: i32 = -3;
-const NFT_GOTO: i32 = -4;
 
 pub(crate) const ENOENT: i32 = 2;
 
@@ -65,24 +61,12 @@ pub(crate) struct Message<'a> {
     pub payload: &'a [u8],
 }
 
-/// What a verdict-map element maps to.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Target {
-    /// `goto <chain>`.
-    Goto(String),
-    /// `jump <chain>`.
-    Jump(String),
-    /// Any other verdict (accept, drop, ...), by its numeric code.
-    Verdict(i32),
-}
-
 /// One element as the kernel reports it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct RawElement {
     pub key: u128,
     pub interval_end: bool,
     pub key_end: Option<u128>,
-    pub target: Option<Target>,
 }
 
 fn malformed(detail: impl Into<String>) -> KernelError {
@@ -222,12 +206,12 @@ fn nfnl_payload<'a>(message: &Message<'a>) -> Result<Vec<(u16, &'a [u8])>, Kerne
     attributes(attrs)
 }
 
-/// Why one dumped element is not part of the interval map.
+/// Why one dumped element is not part of the interval set.
 #[derive(Debug)]
 pub(crate) enum ElementError {
     /// The reply itself cannot be decoded (a transport-level failure).
     Malformed(KernelError),
-    /// The reply decodes, but the element cannot belong to an interval map of this family.
+    /// The reply decodes, but the element cannot belong to an interval set of this family.
     Invalid(String),
 }
 
@@ -251,30 +235,6 @@ fn data_value(nested: &[u8], width: usize) -> Result<u128, ElementError> {
         .fold(0_u128, |acc, byte| (acc << 8) | u128::from(*byte)))
 }
 
-fn verdict(nested: &[u8]) -> Result<Target, ElementError> {
-    let data = attributes(nested)?;
-    let verdict = attribute(&data, NFTA_DATA_VERDICT)
-        .ok_or_else(|| ElementError::Invalid("element data is not a verdict".to_owned()))?;
-    let fields = attributes(verdict)?;
-    let code_bytes =
-        attribute(&fields, NFTA_VERDICT_CODE).ok_or_else(|| malformed("verdict without code"))?;
-    let code = i32::from_be_bytes(be32(code_bytes)?.to_be_bytes());
-    if code == NFT_GOTO || code == NFT_JUMP {
-        let chain = attribute(&fields, NFTA_VERDICT_CHAIN)
-            .ok_or_else(|| malformed("goto/jump without chain"))?;
-        let name = chain.split(|byte| *byte == 0).next().unwrap_or_default();
-        let name = std::str::from_utf8(name)
-            .map_err(|_| malformed("chain name is not UTF-8"))?
-            .to_owned();
-        return Ok(if code == NFT_GOTO {
-            Target::Goto(name)
-        } else {
-            Target::Jump(name)
-        });
-    }
-    Ok(Target::Verdict(code))
-}
-
 /// Decodes one `NFTA_LIST_ELEM`.
 pub(crate) fn element(nested: &[u8], width: usize) -> Result<RawElement, ElementError> {
     let attrs = attributes(nested)?;
@@ -284,7 +244,12 @@ pub(crate) fn element(nested: &[u8], width: usize) -> Result<RawElement, Element
         .unwrap_or(0);
     if flags & NFT_SET_ELEM_CATCHALL != 0 {
         return Err(ElementError::Invalid(
-            "catch-all element in an interval map".to_owned(),
+            "catch-all element in an interval set".to_owned(),
+        ));
+    }
+    if attribute(&attrs, NFTA_SET_ELEM_DATA).is_some() {
+        return Err(ElementError::Invalid(
+            "element with data: this is a map, not a set".to_owned(),
         ));
     }
     let key =
@@ -292,14 +257,10 @@ pub(crate) fn element(nested: &[u8], width: usize) -> Result<RawElement, Element
     let key_end = attribute(&attrs, NFTA_SET_ELEM_KEY_END)
         .map(|raw| data_value(raw, width))
         .transpose()?;
-    let target = attribute(&attrs, NFTA_SET_ELEM_DATA)
-        .map(verdict)
-        .transpose()?;
     Ok(RawElement {
         key: data_value(key, width)?,
         interval_end: flags & NFT_SET_ELEM_INTERVAL_END != 0,
         key_end,
-        target,
     })
 }
 
@@ -309,7 +270,7 @@ pub(crate) struct DumpState {
     width: usize,
     seq: u32,
     pub elements: Vec<RawElement>,
-    /// The first element that decoded but cannot belong to the map; the dump continues.
+    /// The first element that decoded but cannot belong to the set; the dump continues.
     pub invalid: Option<String>,
     pub interrupted: bool,
     pub done: bool,
@@ -329,7 +290,7 @@ impl DumpState {
 
     /// Consumes one datagram. `Ok(Err(errno))` reports a kernel error reply (positive errno);
     /// `Err` a reply that
-    /// cannot be decoded. An element that decodes but cannot belong to the map is recorded in
+    /// cannot be decoded. An element that decodes but cannot belong to the set is recorded in
     /// `invalid` and the dump goes on, so `interrupted` and `done` stay exact.
     pub(crate) fn feed(&mut self, datagram: &[u8]) -> Result<Result<(), i32>, KernelError> {
         for message in messages(datagram)? {
@@ -447,6 +408,8 @@ mod tests {
     use crate::error::Code;
 
     const SRC4: &[u8] = include_bytes!("../../tests/fixtures/src4.bin");
+    /// A map (`ipv4_addr : verdict`), not one of this tool's sets.
+    const VERDICTS: &[u8] = include_bytes!("../../tests/fixtures/verdicts.bin");
     const NOSUCH: &[u8] = include_bytes!("../../tests/fixtures/nosuch.bin");
     const GETGEN: &[u8] = include_bytes!("../../tests/fixtures/getgen.bin");
 
@@ -491,7 +454,6 @@ mod tests {
         assert_eq!(starts, 8);
         let first = &state.elements[0];
         assert_eq!(first.key, 0xf000_0000);
-        assert_eq!(first.target, Some(Target::Goto("c4_ZZ".into())));
         assert!(
             state
                 .elements
@@ -537,18 +499,25 @@ mod tests {
     }
 
     #[test]
+    fn elements_with_data_are_invalid_and_the_dump_is_read_to_its_end() {
+        let mut state = DumpState::new(4, 1);
+        assert_eq!(state.feed(VERDICTS).unwrap(), Ok(()));
+        assert!(state.done);
+        assert_eq!(
+            state.invalid.as_deref(),
+            Some("element with data: this is a map, not a set")
+        );
+        // What is left are the interval ends, which carry no data in a map either.
+        assert!(state.elements.iter().all(|element| element.interval_end));
+    }
+
+    #[test]
     fn a_catch_all_element_is_invalid_and_keeps_the_interrupted_flag() {
-        // NFTA_LIST_ELEM { NFTA_SET_ELEM_FLAGS = CATCHALL, NFTA_SET_ELEM_DATA = accept }.
+        // NFTA_LIST_ELEM { NFTA_SET_ELEM_FLAGS = CATCHALL }.
         let flags = [8, 0, 3, 0, 0, 0, 0, 2];
-        let code = [8, 0, 1, 0, 0, 0, 0, 1];
-        let mut verdict = vec![12, 0, 2, 0];
-        verdict.extend_from_slice(&code);
-        let mut data = vec![16, 0, 2, 0];
-        data.extend_from_slice(&verdict);
-        let mut elem = vec![28, 0, 1, 0];
+        let mut elem = vec![12, 0, 1, 0];
         elem.extend_from_slice(&flags);
-        elem.extend_from_slice(&data);
-        let mut list = vec![32, 0, 3, 0];
+        let mut list = vec![16, 0, 3, 0];
         list.extend_from_slice(&elem);
         let mut payload = vec![NFPROTO_INET, 0, 0, 0];
         payload.extend_from_slice(&list);
@@ -565,7 +534,7 @@ mod tests {
         assert_eq!(state.feed(&datagram).unwrap(), Ok(()));
         assert_eq!(
             state.invalid.as_deref(),
-            Some("catch-all element in an interval map")
+            Some("catch-all element in an interval set")
         );
         assert!(state.interrupted);
         assert!(!state.done);

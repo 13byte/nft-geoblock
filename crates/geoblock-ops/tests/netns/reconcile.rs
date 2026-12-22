@@ -1,11 +1,14 @@
-//! Contract: reconcile tiers, policy changes, expiry, drift drills, dataset change and a
-//! failing nft, driven through the public `geoblock-ops` API in a private namespace.
+//! Contract: reconcile tiers, policy changes, expiry, drift drills, dataset change, a
+//! failing nft, and what a full apply compiles the table from (the country index file, or the
+//! ranges when the file is missing, damaged or cannot stand for them), driven through the
+//! public `geoblock-ops` API in a private namespace.
 //! Invariants: every step leaves the foreign view byte-identical; verdicts are proven with
 //! real TCP connections from the peer namespace; nft writes are counted through the shim.
 
 use geoblock_core::canon::Sha256Hex;
 use geoblock_core::country::CountryCode;
 use geoblock_core::duration::DurationSpec;
+use geoblock_dataset::error::Code as DatasetCode;
 use geoblock_kernel::foreign::ForeignView;
 use geoblock_kernel::nft;
 use geoblock_kernel::verify::KernelState;
@@ -14,6 +17,7 @@ use geoblock_ops::{
     ApplyMode, Ctx, ErrorClass, OpsError, PolicyRequest, ReconcileOptions, ReconcileReport,
     VerifyTier, apply_request, doctor, foreign_view, list, reconcile, status,
 };
+use geoblock_state::oplog::OpEvent;
 use geoblock_state::runtime::{FIREWALL_DETAIL, FIREWALL_STATUS, LAST_ERROR};
 use geoblock_state::{Store, clock};
 
@@ -173,7 +177,7 @@ fn tiers_drills_and_failures() {
         "the quick tier must not run nft"
     );
 
-    // Policy change: the maps hold other ranges, so the table is replaced; verdict flips.
+    // Policy change: the sets hold other ranges, so the table is replaced; verdict flips.
     let changed = request(&env, allow("US", None), t0).unwrap();
     assert!(changed.changed);
     assert_eq!(
@@ -237,7 +241,7 @@ fn tiers_drills_and_failures() {
     // Element swapped keeping the count (JP's range out, blocked AU's in): invisible to the
     // shallow tier, found by --deep.
     owned("delete element inet geoblock src4 '{ 198.18.64.0/24 }'");
-    owned("add element inet geoblock src4 '{ 203.0.113.0/24 : goto allow4 }'");
+    owned("add element inet geoblock src4 '{ 203.0.113.0/24 }'");
     assert!(reachable("203.0.113.10"));
     let blind = run(&env, ReconcileOptions::default(), t);
     assert_tier(&blind, VerifyTier::Shallow, ApplyMode::None);
@@ -249,7 +253,7 @@ fn tiers_drills_and_failures() {
             && deep
                 .deep
                 .mismatched
-                .contains(&geoblock_core::compile::plan::MapName::Src4),
+                .contains(&geoblock_core::compile::plan::SetName::Src4),
         "{deep:#?}"
     );
     assert_eq!(writes(&env), 1);
@@ -263,7 +267,7 @@ fn tiers_drills_and_failures() {
 
     // The same mismatch with a failing repair: the drift record stays, status is not healthy.
     owned("delete element inet geoblock src4 '{ 198.18.64.0/24 }'");
-    owned("add element inet geoblock src4 '{ 203.0.113.0/24 : goto allow4 }'");
+    owned("add element inet geoblock src4 '{ 203.0.113.0/24 }'");
     env.set_nft_failing(true);
     let unrepaired = run(&env, forced_deep(), t);
     env.set_nft_failing(false);
@@ -277,7 +281,7 @@ fn tiers_drills_and_failures() {
     );
     assert_eq!(
         store.runtime_get(FIREWALL_DETAIL).unwrap(),
-        Some(serde_json::json!("deep check: map elements differ: src4"))
+        Some(serde_json::json!("deep check: set elements differ: src4"))
     );
     let last_error = store.runtime_get(LAST_ERROR).unwrap();
     assert!(
@@ -300,7 +304,7 @@ fn tiers_drills_and_failures() {
     // A repair that does not hold (something swaps the element again after every apply):
     // drift is recorded and the run fails as unhealthy instead of reporting success.
     let swap = format!(
-        "{nft} -f - <<'X'\ndelete element inet geoblock src4 {{ 198.18.64.0/24 }}\nadd element inet geoblock src4 {{ 203.0.113.0/24 : goto allow4 }}\nX\n",
+        "{nft} -f - <<'X'\ndelete element inet geoblock src4 {{ 198.18.64.0/24 }}\nadd element inet geoblock src4 {{ 203.0.113.0/24 }}\nX\n",
         nft = env.real_nft
     );
     sh(&swap);
@@ -321,7 +325,7 @@ fn tiers_drills_and_failures() {
     assert_eq!(
         store.runtime_get(FIREWALL_DETAIL).unwrap(),
         Some(serde_json::json!(
-            "deep check after the repair: map elements differ: src4"
+            "deep check after the repair: set elements differ: src4"
         ))
     );
     assert_eq!(
@@ -375,6 +379,28 @@ fn tiers_drills_and_failures() {
         .runtime_get("nft_proof")
         .unwrap();
     assert_eq!(proof_before, proof_after);
+
+    // Digests that are not the kernel's are a mismatch, unless they are those of another table
+    // layout (a table 4.2.0 applied, before the first reconcile of this version).
+    let proof = proof_before.unwrap();
+    let deep_problems = |proof: &serde_json::Value| -> Vec<String> {
+        Store::open(&ctx.settings)
+            .unwrap()
+            .runtime_set("nft_proof", proof, at(t))
+            .unwrap();
+        doctor(ctx, true, at(t))
+            .problems
+            .into_iter()
+            .map(|problem| problem.code)
+            .filter(|code| code.starts_with("kernel_deep_"))
+            .collect()
+    };
+    let mut other = proof.clone();
+    other["elements"]["src4"]["sha256"] = "e".repeat(64).into();
+    assert_eq!(deep_problems(&other), ["kernel_deep_mismatch"]);
+    other["layout"] = 2.into();
+    assert_eq!(deep_problems(&other), ["kernel_deep_unavailable"]);
+    assert!(deep_problems(&proof).is_empty());
 
     // Dataset change: full apply.
     let mut dataset_b = DATASET_A.to_vec();
@@ -535,5 +561,114 @@ fn interleaved_commits() {
     healthy(&env, t);
     same_foreign(ctx, &foreign);
     eprintln!("ok: interleaved commits");
+    let _ = std::fs::remove_dir_all(&env.dir);
+}
+
+/// The `source` of the last `load_dataset` event of the operation log.
+fn last_source(env: &Env) -> String {
+    let text = std::fs::read_to_string(&env.ctx.settings.ops_log_file).unwrap();
+    let event = text
+        .lines()
+        .map(|line| serde_json::from_str::<OpEvent>(line).unwrap())
+        .rfind(|event| event.step == "load_dataset")
+        .unwrap();
+    assert!(event.ok, "{event:?}");
+    event.detail["source"].as_str().unwrap().to_owned()
+}
+
+#[test]
+#[ignore = "kernel-changing: run through tests/netns/ops/run.sh"]
+fn a_full_apply_reads_the_index_or_the_ranges() {
+    if !enabled() {
+        return;
+    }
+    let env = Env::new("source");
+    let ctx = &env.ctx;
+    listen();
+    let t = clock::now().unix();
+    let force = ReconcileOptions {
+        force_full: true,
+        ..ReconcileOptions::default()
+    };
+    // One forced full apply: where it read the dataset, and its steps from there on.
+    let apply = || {
+        let report = run(&env, force, t);
+        assert_tier(&report, VerifyTier::None, ApplyMode::Full);
+        let steps: Vec<String> = report.apply.steps.into_iter().map(|s| s.name).collect();
+        let first = steps.iter().position(|s| s == "load_dataset").unwrap();
+        (last_source(&env), steps[first..].join(" "))
+    };
+    let from_index = (
+        "index".to_owned(),
+        "load_dataset compile render nft_apply verify record".to_owned(),
+    );
+    let from_ranges = (
+        "ranges".to_owned(),
+        "load_dataset index compile render nft_apply verify record".to_owned(),
+    );
+    let bundle = |file: &str| {
+        std::fs::canonicalize(&ctx.settings.dataset_current)
+            .unwrap()
+            .join(file)
+    };
+
+    // The publication left the index: the ranges are not read, damaged or not.
+    env.publish(&DATASET_A, "a", at(t));
+    let foreign = foreign_view(ctx, false).unwrap();
+    assert_eq!(apply(), from_index);
+    let table = fingerprint(ctx);
+    let (index, ranges) = (bundle("country-index.bin"), bundle("country-ranges.json"));
+    let (good_index, good_ranges) = (
+        std::fs::read(&index).unwrap(),
+        std::fs::read(&ranges).unwrap(),
+    );
+    std::fs::write(&ranges, b"{\"countries\":").unwrap();
+    assert_eq!(apply(), from_index);
+    assert_eq!(fingerprint(ctx), table);
+    assert!(reachable("198.18.16.10") && !reachable("198.18.32.10"));
+    healthy(&env, t);
+
+    // Neither can be used: the apply fails before nft and the table stays.
+    std::fs::write(&index, b"damaged").unwrap();
+    let _ = env.take_nft_calls();
+    let error = reconcile_result(&env, force, t).unwrap_err();
+    assert_eq!(
+        error.code(),
+        Code::Dataset(DatasetCode::InvalidBundle),
+        "{error}"
+    );
+    assert_eq!(writes(&env), 0);
+    assert_eq!(fingerprint(ctx), table);
+    assert!(reachable("198.18.16.10") && !reachable("198.18.32.10"));
+    std::fs::write(&ranges, &good_ranges).unwrap();
+
+    // Without a usable index the ranges give the same table and the index is written again,
+    // for the next apply.
+    for damage in ["damaged", "missing"] {
+        if damage == "missing" {
+            std::fs::remove_file(&index).unwrap();
+        }
+        assert_eq!(apply(), from_ranges, "{damage}");
+        assert_eq!(fingerprint(ctx), table, "{damage}");
+        assert_eq!(std::fs::read(&index).unwrap(), good_index, "{damage}");
+        assert_eq!(apply(), from_index, "{damage}");
+        assert_eq!(fingerprint(ctx), table, "{damage}");
+    }
+
+    // CN, blocked, lists a network of KR too: the index names CN for it, the policy accepts
+    // it. Every apply of this dataset reads the ranges.
+    let mut overlapping = DATASET_A.to_vec();
+    overlapping[1] = (
+        "CN",
+        &["198.18.16.0/24", "198.18.96.0/24", "2001:db8:50::/48"],
+    );
+    env.publish(&overlapping, "overlap", at(t));
+    for _ in 0..2 {
+        assert_eq!(apply(), from_ranges);
+        assert!(reachable("198.18.16.10") && !reachable("198.18.96.10"));
+    }
+    healthy(&env, t);
+    same_foreign(ctx, &foreign);
+    eprintln!("ok: a full apply from the index, from the ranges, from neither");
     let _ = std::fs::remove_dir_all(&env.dir);
 }

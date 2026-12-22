@@ -15,7 +15,7 @@ use std::path::PathBuf;
 
 use geoblock_core::action::{Action, RuleKind, Verdict};
 use geoblock_core::canon::Sha256Hex;
-use geoblock_core::compile::plan::MapName;
+use geoblock_core::compile::plan::SetName;
 use geoblock_core::country::CountryCode;
 use geoblock_core::time::UtcSecond;
 use geoblock_dataset::JournalRecovery;
@@ -137,7 +137,7 @@ fn reconcile(matches: Option<bool>) -> ReconcileReport {
             matches,
             duration_ms: 0,
             mismatched: if matches == Some(false) {
-                vec![MapName::Src4]
+                vec![SetName::Src4]
             } else {
                 vec![]
             },
@@ -738,8 +738,8 @@ fn doctor_report() -> geoblock_ops::DoctorReport {
             fingerprint_observed: Some(hex('2')),
             genid_recorded: Some(10),
             genid_observed: Some(11),
-            counts_recorded: BTreeMap::from([(MapName::Src4, 4)]),
-            counts_observed: BTreeMap::from([(MapName::Src4, 4)]),
+            counts_recorded: BTreeMap::from([(SetName::Src4, 4)]),
+            counts_observed: BTreeMap::from([(SetName::Src4, 4)]),
             proof_at: Some(at(1_790_000_000)),
             proof_age_seconds: Some(60.5),
             deep_at: None,

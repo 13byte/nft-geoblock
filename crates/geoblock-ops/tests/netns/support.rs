@@ -5,8 +5,8 @@
 //! fails `-f` while a flag file exists and runs the installed hooks: a bash script before an
 //! apply, after a successful apply, or before a listing of the owned table, each with its
 //! output discarded and without being logged; `sshd` that prints fixed ports), published
-//! datasets, TCP reachability probes from the peer namespace, a private proc directory
-//! (`<dir>/proc`, absent until a test writes live SSH sessions into it).
+//! datasets, TCP reachability probes from the peer namespace, a bounded poll, a private proc
+//! directory (`<dir>/proc`, absent until a test writes live SSH sessions into it).
 //! Invariants: nothing kernel-changing runs before `enabled()` proved a private namespace.
 //! Must not: write outside /tmp; run in the host namespace.
 
@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use geoblock_core::canon::Sha256Hex;
 use geoblock_core::time::UtcSecond;
@@ -242,6 +242,15 @@ pub fn reachable(src: &str) -> bool {
         .status()
         .unwrap()
         .success()
+}
+
+/// Poll `condition` for up to five seconds.
+pub fn eventually(what: &str, mut condition: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !condition() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 pub fn at(seconds: i64) -> UtcSecond {

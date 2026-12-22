@@ -174,7 +174,7 @@ mod tests {
         };
         success(&mut store, Some(&proof), "ok", &sha('a'), 0, now).unwrap();
         assert_eq!(read_proof(&store), Some(proof));
-        drift_without_proof(&mut store, "deep check: map elements differ: src4", now).unwrap();
+        drift_without_proof(&mut store, "deep check: set elements differ: src4", now).unwrap();
         assert_eq!(read_proof(&store), None);
         assert_eq!(
             store.runtime_get(FIREWALL_STATUS).unwrap(),
@@ -182,7 +182,7 @@ mod tests {
         );
         assert_eq!(
             last_error(&store).as_deref(),
-            Some("deep check: map elements differ: src4")
+            Some("deep check: set elements differ: src4")
         );
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);

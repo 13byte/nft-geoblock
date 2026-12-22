@@ -8,9 +8,12 @@
 //! on `unit.strip().lower()`, then `^[1-9][0-9]*/(sec|min|hour|day)$`), except counts above
 //! `u32::MAX`, which are rejected; `parse_optional` also reads `unlimited` (no limit) and
 //! rejects everything else `parse` rejects: a rate nobody can read never silently becomes
-//! "no limit". No limit is the default of both rates.
+//! "no limit". By default accept records are not limited and drop records are
+//! (`LogSettings::DEFAULT_DROP_RATE`). `identity()` holds the burst of a limited drop log too:
+//! a table rendered with another burst is replaced like one with another rate.
 //! Must not: read the environment (the caller passes the value).
 
+use crate::compile::render::DROP_LOG_BURST;
 use crate::error::CoreError;
 use crate::pytext::py_strip;
 
@@ -133,12 +136,21 @@ pub struct LogSettings {
 impl LogSettings {
     /// Default of `logging.nflog_group`.
     pub const DEFAULT_GROUP: u16 = 4237;
+    /// Default of `logging.drop_log_rate`: `50/sec`.
+    pub const DEFAULT_DROP_RATE: LogRate = LogRate {
+        count: 50,
+        unit: RateUnit::Second,
+    };
 
-    /// One line naming every setting; two tables log alike exactly when it is equal.
+    /// One line naming every setting, and the burst of a limited drop log; two tables log
+    /// alike exactly when it is equal.
     #[must_use]
     pub fn identity(&self) -> String {
+        let burst = self
+            .drop_rate
+            .map_or_else(String::new, |_| format!(" burst={DROP_LOG_BURST}"));
         format!(
-            "group={} accept={} drop={}",
+            "group={} accept={} drop={}{burst}",
             self.group,
             LogRate::text_of(self.accept_rate),
             LogRate::text_of(self.drop_rate)
@@ -147,12 +159,12 @@ impl LogSettings {
 }
 
 impl Default for LogSettings {
-    /// The default group, no limits.
+    /// The default group, every accepted connection, a limited drop log.
     fn default() -> Self {
         Self {
             group: Self::DEFAULT_GROUP,
             accept_rate: None,
-            drop_rate: None,
+            drop_rate: Some(Self::DEFAULT_DROP_RATE),
         }
     }
 }
@@ -211,6 +223,14 @@ mod tests {
     fn the_identity_names_every_setting() {
         assert_eq!(
             LogSettings::default().identity(),
+            "group=4237 accept=unlimited drop=50/sec burst=100"
+        );
+        let unlimited = LogSettings {
+            drop_rate: None,
+            ..LogSettings::default()
+        };
+        assert_eq!(
+            unlimited.identity(),
             "group=4237 accept=unlimited drop=unlimited"
         );
         let settings = LogSettings {
@@ -218,7 +238,10 @@ mod tests {
             accept_rate: LogRate::parse("1/min").ok(),
             drop_rate: LogRate::parse("30/min").ok(),
         };
-        assert_eq!(settings.identity(), "group=7 accept=1/min drop=30/min");
+        assert_eq!(
+            settings.identity(),
+            "group=7 accept=1/min drop=30/min burst=100"
+        );
         assert_ne!(
             settings.identity(),
             LogSettings {

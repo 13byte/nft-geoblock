@@ -92,7 +92,7 @@ fn the_log_daemon_must_run() {
 
 #[test]
 fn log_settings_and_leftovers_are_reported() {
-    // No limit on either rate: the default, named so that it is a decision.
+    // No limit on either rate: named so that it is a decision.
     let mut r = healthy();
     r.log_pipeline.accept_log_rate = "unlimited".to_owned();
     r.log_pipeline.drop_log_rate = "unlimited".to_owned();
@@ -101,7 +101,7 @@ fn log_settings_and_leftovers_are_reported() {
     assert!(
         problems[0]
             .message
-            .contains("logging.accept_log_rate, logging.drop_log_rate unset"),
+            .contains("(logging.accept_log_rate, logging.drop_log_rate unlimited)"),
         "{}",
         problems[0].message
     );
@@ -109,7 +109,16 @@ fn log_settings_and_leftovers_are_reported() {
     assert!(
         derive(&r)[0]
             .message
-            .contains("(logging.drop_log_rate unset)")
+            .contains("(logging.drop_log_rate unlimited)")
+    );
+    // The defaults: only the accept rate has no limit.
+    r.log_pipeline.accept_log_rate = "unlimited".to_owned();
+    r.log_pipeline.drop_log_rate = "50/sec".to_owned();
+    assert_eq!(codes(&r), one("log_rate_unlimited", Severity::Info));
+    assert!(
+        derive(&r)[0]
+            .message
+            .contains("(logging.accept_log_rate unlimited)")
     );
 
     // What 3.0 installed for syslog-ng and logrotate is still there.

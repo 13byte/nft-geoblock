@@ -7,11 +7,19 @@
 //! `NFLOG_PREFIX_DROP` and nothing else (no text reaches the kernel log); an accept log fires
 //! for `ct state new` packets to a non-multicast destination, limited per source address and
 //! source port only when an accept rate is set (the `acc4`/`acc6` sets exist only then); a
-//! drop log fires for every packet, limited per chain only when a drop rate is set; the
-//! dataset marker sits on the first `input` rule, the policy marker on the verdict rule of
-//! `dflt4`/`dflt6`; map elements are one per line `<range> : goto <chain>` in ascending order
-//! and an empty map has no `elements` clause; the full script is built in one pre-sized
-//! `String`; same input, same bytes.
+//! drop log fires for every packet, limited per chain (with a burst of `DROP_LOG_BURST`)
+//! only when a drop rate is set; the dataset marker sits on the first `input` rule, the
+//! policy marker on the verdict rule of `dflt4`/`dflt6`; set elements are one range per line
+//! in ascending order and an empty set has no `elements` clause; the full script is built in
+//! one pre-sized `String`; same input, same bytes.
+//! Two base chains judge a packet:
+//! - `early` (prerouting, before connection tracking) only drops: a TCP SYN to an address of
+//!   this host, not from `lo`, whose source `input` would drop as a new connection. It ends in
+//!   the same `dflt<f>`/`deny<f>` chain as `input` would, so counters, log and rate limit are
+//!   shared, and a packet passes only one of the two. It looks at one set (`src<f>`) and
+//!   accepts, without a counter, everything it does not drop;
+//! - `input` decides whatever arrives there and is the only chain that logs an accept.
+//!
 //! Must not: name another table, emit `flush ruleset`, or log in the rescue table.
 
 use core::fmt;
@@ -19,13 +27,11 @@ use core::fmt::Write as _;
 
 use crate::action::Verdict;
 use crate::canon::Sha256Hex;
-use crate::compile::intervals::{MapTarget, flatten4, flatten6};
-use crate::compile::plan::{
-    ChainKind, ChainPlan, MapName, TablePlan, chain_name, write_chain_name,
-};
+use crate::compile::intervals::{RangeSource, flatten4, flatten6};
+use crate::compile::plan::{ChainKind, ChainPlan, SetName, TablePlan, chain_name};
 use crate::error::CoreError;
 use crate::logline::{NFLOG_PREFIX_ACCEPT, NFLOG_PREFIX_DROP};
-use crate::net::{Family, Range4, Range6, format_range4_nft, format_range6_nft};
+use crate::net::{Family, Interval, format_range4_nft, format_range6_nft};
 use crate::rate::{LogRate, LogSettings, RateUnit};
 use crate::script::{LAYOUT_VERSION, NftScript, OWNED_TABLE_FAMILY, OWNED_TABLE_NAME, ScriptKind};
 use crate::statics::{MULTICAST4, MULTICAST6, static_ranges4, static_ranges6};
@@ -42,8 +48,9 @@ impl fmt::Display for OwnedTable {
 const TABLE: OwnedTable = OwnedTable;
 /// Size of the accept-log dedup sets (oracle `--hashlimit-htable-max`).
 const ACC_SET_SIZE: u32 = 65_536;
-/// Burst of a limited drop log (oracle `--limit-burst 10`).
-const DROP_LOG_BURST: u32 = 10;
+/// Burst of a limited drop log, whatever its rate: an ordinary port scan is recorded whole
+/// (the oracle's `--limit-burst 10` cut it short).
+pub(crate) const DROP_LOG_BURST: u32 = 100;
 /// Comment marking a rescue table.
 pub const RESCUE_MARKER: &str = "nft-geoblock:rescue";
 
@@ -105,11 +112,16 @@ fn chain_rules(chain: &ChainPlan, logging: LogSettings, policy_hash: &Sha256Hex)
     [log, decide]
 }
 
-fn push_acc_set(out: &mut String, family: Family, rate: LogRate) {
-    let addr = match family {
+/// The nft type of an address of `family`.
+fn addr_type(family: Family) -> &'static str {
+    match family {
         Family::V4 => "ipv4_addr",
         Family::V6 => "ipv6_addr",
-    };
+    }
+}
+
+fn push_acc_set(out: &mut String, family: Family, rate: LogRate) {
+    let addr = addr_type(family);
     let _ = write!(
         out,
         "\tset acc{} {{\n\t\ttype {addr} . inet_service\n\t\tsize {ACC_SET_SIZE}\n\t\tflags dynamic,timeout\n\t\ttimeout {}\n\t}}\n\n",
@@ -118,46 +130,63 @@ fn push_acc_set(out: &mut String, family: Family, rate: LogRate) {
     );
 }
 
-fn push_map_head(out: &mut String, name: &str, family: Family) {
-    let addr = match family {
-        Family::V4 => "ipv4_addr",
-        Family::V6 => "ipv6_addr",
-    };
+/// One interval set with `ranges` (ascending, disjoint) as its elements.
+fn push_set<R: Interval>(out: &mut String, name: SetName, ranges: &[R]) {
+    let addr = addr_type(name.family());
     let _ = write!(
         out,
-        "\tmap {name} {{\n\t\ttype {addr} : verdict\n\t\tflags interval\n"
+        "\tset {name} {{\n\t\ttype {addr}\n\t\tflags interval\n"
     );
-}
-
-fn push_element(out: &mut String, index: usize, range: &str, family: Family, target: ChainKind) {
-    out.push_str(if index == 0 {
-        "\t\telements = {\n\t\t\t"
+    for (index, range) in ranges.iter().enumerate() {
+        out.push_str(if index == 0 {
+            "\t\telements = {\n\t\t\t"
+        } else {
+            ",\n\t\t\t"
+        });
+        out.push_str(&range.nft_text());
+    }
+    out.push_str(if ranges.is_empty() {
+        "\t}\n\n"
     } else {
-        ",\n\t\t\t"
+        "\n\t\t}\n\t}\n\n"
     });
-    out.push_str(range);
-    out.push_str(" : goto ");
-    write_chain_name(out, family, target);
 }
 
-fn push_map_tail(out: &mut String, empty: bool) {
-    out.push_str(if empty { "\t}\n\n" } else { "\n\t\t}\n\t}\n\n" });
-}
-
-fn push_map4(out: &mut String, name: &str, map: &[(Range4, ChainKind)]) {
-    push_map_head(out, name, Family::V4);
-    for (index, (range, target)) in map.iter().enumerate() {
-        push_element(out, index, &format_range4_nft(*range), Family::V4, *target);
+/// The chain `early` (see the module contract). The protocol test comes first: a packet that
+/// is not TCP does not match the flags rule at all and would fall through it.
+fn push_early(out: &mut String, plan: &TablePlan) {
+    out.push_str(
+        "\tchain early {\n\
+         \t\ttype filter hook prerouting priority raw; policy accept;\n\
+         \t\tmeta l4proto != tcp accept\n\
+         \t\ttcp flags & (fin | syn | rst | ack) != syn accept\n\
+         \t\tiifname \"lo\" accept\n",
+    );
+    match plan.default_verdict() {
+        Verdict::Drop => {
+            let _ = write!(
+                out,
+                "\t\tip saddr @src4 accept\n\
+                 \t\tip6 saddr @src6 accept\n\
+                 \t\tfib daddr type != local accept\n\
+                 \t\tmeta nfproto ipv4 goto {}\n\
+                 \t\tgoto {}\n",
+                chain_name(Family::V4, ChainKind::Default),
+                chain_name(Family::V6, ChainKind::Default),
+            );
+        }
+        Verdict::Accept => {
+            let _ = write!(
+                out,
+                "\t\tfib daddr type != local accept\n\
+                 \t\tip saddr @src4 goto {}\n\
+                 \t\tip6 saddr @src6 goto {}\n",
+                chain_name(Family::V4, plan.exception_kind()),
+                chain_name(Family::V6, plan.exception_kind()),
+            );
+        }
     }
-    push_map_tail(out, map.is_empty());
-}
-
-fn push_map6(out: &mut String, name: &str, map: &[(Range6, ChainKind)]) {
-    push_map_head(out, name, Family::V6);
-    for (index, (range, target)) in map.iter().enumerate() {
-        push_element(out, index, &format_range6_nft(*range), Family::V6, *target);
-    }
-    push_map_tail(out, map.is_empty());
+    out.push_str("\t}\n\n");
 }
 
 fn push_replace_head(out: &mut String) {
@@ -171,7 +200,7 @@ fn push_replace_head(out: &mut String) {
 fn estimate(plan: &TablePlan) -> usize {
     let v4 = plan.always4().len() + plan.src4().len();
     let v6 = plan.always6().len() + plan.src6().len();
-    4_096 + v4 * 56 + v6 * 104 + plan.chains().len() * 384
+    4_096 + v4 * 36 + v6 * 84 + plan.chains().len() * 384
 }
 
 /// The full atomic replace: `add table`, `delete table`, the new table, in one file.
@@ -183,10 +212,10 @@ pub fn render_full(plan: &TablePlan) -> Result<NftScript, CoreError> {
         push_acc_set(&mut out, Family::V4, rate);
         push_acc_set(&mut out, Family::V6, rate);
     }
-    push_map4(&mut out, MapName::Always4.as_str(), plan.always4());
-    push_map6(&mut out, MapName::Always6.as_str(), plan.always6());
-    push_map4(&mut out, MapName::Src4.as_str(), plan.src4());
-    push_map6(&mut out, MapName::Src6.as_str(), plan.src6());
+    push_set(&mut out, SetName::Always4, plan.always4());
+    push_set(&mut out, SetName::Always6, plan.always6());
+    push_set(&mut out, SetName::Src4, plan.src4());
+    push_set(&mut out, SetName::Src6, plan.src6());
     for chain in plan.chains() {
         let [log, decide] = chain_rules(chain, logging, plan.policy_hash());
         let _ = write!(
@@ -195,20 +224,25 @@ pub fn render_full(plan: &TablePlan) -> Result<NftScript, CoreError> {
             chain.name
         );
     }
+    push_early(&mut out, plan);
+    let allow4 = chain_name(Family::V4, ChainKind::Allow);
+    let allow6 = chain_name(Family::V6, ChainKind::Allow);
     let _ = write!(
         out,
         "\tchain input {{\n\
          \t\ttype filter hook input priority filter - 5; policy accept;\n\
          \t\tct state established,related accept comment \"nft-geoblock:dataset={} layout={LAYOUT_VERSION}\"\n\
-         \t\tip saddr vmap @always4\n\
-         \t\tip6 saddr vmap @always6\n\
+         \t\tip saddr @always4 goto {allow4}\n\
+         \t\tip6 saddr @always6 goto {allow6}\n\
          \t\tiifname \"lo\" accept\n\
-         \t\tip saddr vmap @src4\n\
-         \t\tip6 saddr vmap @src6\n\
+         \t\tip saddr @src4 goto {}\n\
+         \t\tip6 saddr @src6 goto {}\n\
          \t\tmeta nfproto ipv4 goto {}\n\
          \t\tgoto {}\n\
          \t}}\n}}\n",
         plan.dataset_sha256(),
+        chain_name(Family::V4, plan.exception_kind()),
+        chain_name(Family::V6, plan.exception_kind()),
         chain_name(Family::V4, ChainKind::Default),
         chain_name(Family::V6, ChainKind::Default),
     );
@@ -218,7 +252,7 @@ pub fn render_full(plan: &TablePlan) -> Result<NftScript, CoreError> {
 /// Anonymous-set text of the static networks, sorted and merged as nft lists it back.
 fn static_set4() -> String {
     let ranges = static_ranges4();
-    let merged = flatten4(&[(MapTarget::Static, &ranges)]);
+    let merged = flatten4(&[(RangeSource::Static, &ranges)]);
     let items: Vec<String> = merged
         .into_iter()
         .map(|(r, _)| format_range4_nft(r))
@@ -228,7 +262,7 @@ fn static_set4() -> String {
 
 fn static_set6() -> String {
     let ranges = static_ranges6();
-    let merged = flatten6(&[(MapTarget::Static, &ranges)]);
+    let merged = flatten6(&[(RangeSource::Static, &ranges)]);
     let items: Vec<String> = merged
         .into_iter()
         .map(|(r, _)| format_range6_nft(r))

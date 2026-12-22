@@ -83,7 +83,7 @@ fn classes_follow_the_contract() {
         (OpsError::RescueFailed(String::new()), ErrorClass::Failed),
         (OpsError::InstallFailed(String::new()), ErrorClass::Failed),
         (
-            OpsError::DeepRepairUnverified(vec![geoblock_core::compile::plan::MapName::Src4]),
+            OpsError::DeepRepairUnverified(vec![geoblock_core::compile::plan::SetName::Src4]),
             ErrorClass::Unhealthy,
         ),
         (OpsError::from(KernelError::TableAbsent), ErrorClass::Failed),

@@ -2,15 +2,18 @@
 //! Inputs: `Ctx`, the read-only store (or its open error), the desired state (or its error
 //! text), `deep`, `now`. Outputs: section values.
 //! Invariants: `integrity_check` runs only with `deep`; dataset counts come from the bundle
-//! metadata (the ranges file is not parsed).
+//! metadata; the ranges file is read only with `deep`, which validates the whole active bundle
+//! (an apply that finds the country index intact does not) and reports damage as `error`.
 //! Must not: write anything.
 
 use geoblock_core::time::UtcSecond;
+use geoblock_dataset::load_active_bundle;
 use geoblock_state::{StateError, Store};
 
 use super::sections::{DatabaseSection, DatasetSection, PolicySection};
 use crate::ctx::Ctx;
 use crate::desired::{Desired, count, journal_pending, policy_view};
+use crate::error::OpsError;
 
 pub(super) fn database(
     ctx: &Ctx,
@@ -63,11 +66,20 @@ pub(super) fn dataset(
     ctx: &Ctx,
     found: &Result<Desired, String>,
     store: Option<&Store>,
+    deep: bool,
     now: UtcSecond,
 ) -> DatasetSection {
     let journal = journal_pending(&ctx.settings);
     match found {
         Ok(desired) => {
+            let damage = if deep {
+                load_active_bundle(&ctx.settings).err().map(|error| {
+                    let error = OpsError::from(error);
+                    format!("{}: {error}", error.code().as_str())
+                })
+            } else {
+                None
+            };
             let meta = &desired.meta;
             let (v4, v6) = meta
                 .catalog
@@ -77,8 +89,8 @@ pub(super) fn dataset(
                     (a.saturating_add(n.v4), b.saturating_add(n.v6))
                 });
             DatasetSection {
-                ok: true,
-                error: None,
+                ok: damage.is_none(),
+                error: damage,
                 sha256: Some(meta.dataset_sha256.clone()),
                 published_at: Some(meta.published_at),
                 age_seconds: Some(

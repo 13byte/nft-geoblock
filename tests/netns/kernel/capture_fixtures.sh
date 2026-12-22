@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Contract: regenerate crates/geoblock-kernel/tests/fixtures from a private network namespace.
 # Inputs: none (run as root via `unshare --net --mount tests/netns/kernel/capture_fixtures.sh`).
-# Outputs: netlink reply captures (src4/src6/always4/nosuch/verdicts/getgen/getset-* .bin),
-# `nft -j` counters of the owned fixture table after KR traffic.
+# Outputs: netlink reply captures (src4/src6/always4/nosuch/getgen/getset-* .bin, and
+# verdicts.bin: a map, whose elements the tool must refuse as those of a set), `nft -j` counters of the owned fixture table after KR traffic.
 # Invariants: exits 6 in the host namespace; writes only the fixture directory and /tmp.
 # Must not: run in the host namespace.
 set -euo pipefail

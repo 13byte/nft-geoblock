@@ -7,7 +7,7 @@
 //! Invariants: a proof describes the desired table only if layout, boot id, netns inode,
 //! dataset, protected countries, log settings and policy hash match (a proof without recorded
 //! protected countries describes the default set); anything else is a full apply, the only
-//! transaction there is: the policy decides which ranges are in the maps, so no change can be
+//! transaction there is: the policy decides which ranges are in the sets, so no change can be
 //! applied by rewriting chains. With a matching proof, quick = same generation id; otherwise
 //! the kernel is checked shallowly against the proof's fingerprint and counts, and a healthy
 //! table only refreshes the generation id.
@@ -131,6 +131,7 @@ mod tests {
     use geoblock_core::canon::Sha256Hex;
     use geoblock_core::country::{CountryCode, ProtectedCountries};
     use geoblock_core::rate::{LogRate, LogSettings};
+    use geoblock_core::script::LAYOUT_VERSION;
     use geoblock_kernel::verify::KernelState;
     use geoblock_state::runtime::NftProof;
 
@@ -154,7 +155,7 @@ mod tests {
             elements: BTreeMap::new(),
             kernel_counts: BTreeMap::new(),
             deep_at: None,
-            layout: 2,
+            layout: LAYOUT_VERSION,
             logging: LogSettings::default().identity(),
             protected: None,
         }
@@ -164,7 +165,7 @@ mod tests {
         Expected {
             policy_hash: sha('a'),
             dataset_sha256: sha('d'),
-            layout: 2,
+            layout: LAYOUT_VERSION,
         }
     }
 
@@ -211,7 +212,7 @@ mod tests {
             plan(Some(&proof), &want, logging, &kr(), &unread, false),
             Plan::Shallow
         );
-        // Another policy: the maps differ, whatever the generation.
+        // Another policy: the sets differ, whatever the generation.
         let other = Expected {
             policy_hash: sha('b'),
             ..want.clone()
@@ -223,7 +224,7 @@ mod tests {
             );
         }
         let layout = Expected {
-            layout: 3,
+            layout: LAYOUT_VERSION + 1,
             ..want.clone()
         };
         assert_eq!(
@@ -289,6 +290,10 @@ mod tests {
                 drop_rate: LogRate::parse("30/min").ok(),
                 ..LogSettings::default()
             },
+            LogSettings {
+                drop_rate: None,
+                ..LogSettings::default()
+            },
         ] {
             assert_eq!(
                 plan(Some(&proof), &want, changed, &kr(), &seen(7), false),
@@ -304,6 +309,68 @@ mod tests {
                 Plan::TrustQuick
             );
         }
+    }
+
+    /// 4.2.0 and older rendered a limited drop log with a burst of 10 and recorded no burst:
+    /// the first reconcile after the upgrade replaces such a table although its rate is the
+    /// same, and leaves one without a drop limit alone.
+    #[test]
+    fn a_drop_limit_recorded_without_its_burst_is_replaced() {
+        let planned = |recorded: &str, drop_rate: Option<LogRate>| {
+            let proof = NftProof {
+                logging: recorded.to_owned(),
+                ..proof()
+            };
+            let logging = LogSettings {
+                drop_rate,
+                ..LogSettings::default()
+            };
+            plan(Some(&proof), &want(), logging, &kr(), &seen(7), false)
+        };
+        assert_eq!(
+            planned(
+                "group=4237 accept=unlimited drop=30/min",
+                LogRate::parse("30/min").ok()
+            ),
+            Plan::Full(FullReason::Logging)
+        );
+        assert_eq!(
+            planned("group=4237 accept=unlimited drop=unlimited", None),
+            Plan::TrustQuick
+        );
+    }
+
+    /// 4.0 to 4.2.0 stored a proof of layout 2, which still parses: the first reconcile after
+    /// the upgrade replaces the table although nothing else changed and the generation is the
+    /// recorded one. A release that goes back sees the same of a layout it does not know.
+    #[test]
+    fn a_proof_of_layout_2_is_replaced() {
+        let mut value = serde_json::to_value(proof()).unwrap();
+        value["layout"] = 2.into();
+        let digest = serde_json::json!({"count": 1, "sha256": "e".repeat(64)});
+        value["elements"] = serde_json::json!({
+            "always4": digest, "always6": digest, "src4": digest, "src6": digest
+        });
+        value["kernel_counts"] =
+            serde_json::json!({"always4": 1, "always6": 1, "src4": 1, "src6": 1});
+        let old: NftProof = serde_json::from_value(value).unwrap();
+        assert_eq!(old.elements.len(), 4);
+        let logging = LogSettings::default();
+        let decided = plan(Some(&old), &want(), logging, &kr(), &seen(7), false);
+        assert_eq!(decided, Plan::Full(FullReason::Layout));
+        assert_eq!(FullReason::Layout.text(), "table layout changed");
+        let newer = NftProof {
+            layout: LAYOUT_VERSION,
+            ..old
+        };
+        let current = Expected {
+            layout: 2,
+            ..want()
+        };
+        assert_eq!(
+            plan(Some(&newer), &current, logging, &kr(), &seen(7), false),
+            Plan::Full(FullReason::Layout)
+        );
     }
 
     /// The proof 3.0 stored (layout 1) has other keys: it does not parse, so the first

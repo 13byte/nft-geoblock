@@ -7,6 +7,7 @@
 #![cfg(test)]
 
 mod boot;
+mod early;
 mod logd;
 mod reconcile;
 mod support;

@@ -13,11 +13,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use geoblock_core::canon::Sha256Hex;
-use geoblock_core::compile::plan::MapName;
+use geoblock_core::compile::plan::SetName;
 use geoblock_core::compile::render::{ManagementPorts, render_delete, render_rescue};
-use geoblock_core::mapdigest;
 use geoblock_core::net::{Range4, Range6};
-use geoblock_kernel::verify::{self, Expected, ExpectedMap, KernelState};
+use geoblock_core::script::LAYOUT_VERSION;
+use geoblock_core::setdigest;
+use geoblock_kernel::verify::{self, Expected, ExpectedSet, KernelState};
 use geoblock_kernel::{KernelError, Programs, foreign, netlink, netns, nft};
 
 const TABLE: &str = "geoblock";
@@ -73,68 +74,59 @@ fn sha(fill: char) -> Sha256Hex {
     Sha256Hex::parse(&fill.to_string().repeat(64)).unwrap()
 }
 
-fn r4(first: u32, last: u32, target: &str) -> (Range4, String) {
-    (Range4::new(first, last).unwrap(), target.to_owned())
+fn r4(first: u32, last: u32) -> Range4 {
+    Range4::new(first, last).unwrap()
 }
 
-fn r6(first: u128, last: u128, target: &str) -> (Range6, String) {
-    (Range6::new(first, last).unwrap(), target.to_owned())
+fn r6(first: u128, last: u128) -> Range6 {
+    Range6::new(first, last).unwrap()
 }
 
-fn expected_src4() -> Vec<(Range4, String)> {
+fn expected_src4() -> Vec<Range4> {
     vec![
-        r4(0x0000_0000, 0x00ff_ffff, "c4_ZZ"),
-        r4(0x0a00_0000, 0x0aff_ffff, "c4_STATIC"),
-        r4(0xc612_0000, 0xc612_ffff, "c4_US"),
-        r4(0xc613_0000, 0xc613_ffff, "c4_JP"),
-        r4(0xc633_6400, 0xc633_647f, "c4_US"),
-        r4(0xc633_6480, 0xc633_64ff, "c4_US"),
-        r4(0xcb00_7100, 0xcb00_71ff, "c4_KR"),
-        r4(0xf000_0000, 0xffff_ffff, "c4_ZZ"),
+        r4(0x0000_0000, 0x00ff_ffff),
+        r4(0x0a00_0000, 0x0aff_ffff),
+        r4(0xc612_0000, 0xc612_ffff),
+        r4(0xc613_0000, 0xc613_ffff),
+        r4(0xc633_6400, 0xc633_647f),
+        r4(0xc633_6480, 0xc633_64ff),
+        r4(0xcb00_7100, 0xcb00_71ff),
+        r4(0xf000_0000, 0xffff_ffff),
     ]
 }
 
-fn expected_src6() -> Vec<(Range6, String)> {
+fn expected_src6() -> Vec<Range6> {
     let net = |hi: u128| hi << 80;
     vec![
-        r6(0, (1 << 112) - 1, "c6_ZZ"),
-        r6(net(0x2001_0db8_0001), net(0x2001_0db8_0002) - 1, "c6_KR"),
-        r6(net(0x2001_0db8_0002), net(0x2001_0db8_0003) - 1, "c6_US"),
-        r6(net(0x2001_0db8_0003), net(0x2001_0db8_0004) - 1, "c6_JP"),
-        r6(net(0x2001_0db8_0004), net(0x2001_0db8_0005) - 1, "c6_US"),
-        r6(net(0x2001_0db8_0005), net(0x2001_0db8_0006) - 1, "c6_US"),
-        r6(0xfc00 << 112, (0xfe00 << 112) - 1, "c6_STATIC"),
-        r6(0xffff << 112, u128::MAX, "c6_ZZ"),
+        r6(0, (1 << 112) - 1),
+        r6(net(0x2001_0db8_0001), net(0x2001_0db8_0002) - 1),
+        r6(net(0x2001_0db8_0002), net(0x2001_0db8_0003) - 1),
+        r6(net(0x2001_0db8_0003), net(0x2001_0db8_0004) - 1),
+        r6(net(0x2001_0db8_0004), net(0x2001_0db8_0005) - 1),
+        r6(net(0x2001_0db8_0005), net(0x2001_0db8_0006) - 1),
+        r6(0xfc00 << 112, (0xfe00 << 112) - 1),
+        r6(0xffff << 112, u128::MAX),
     ]
 }
 
-fn expected_maps() -> Vec<ExpectedMap> {
-    let d4 =
-        |items: Vec<(Range4, String)>| mapdigest::digest4(&mapdigest::normalize4(items).unwrap());
-    let d6 =
-        |items: Vec<(Range6, String)>| mapdigest::digest6(&mapdigest::normalize6(items).unwrap());
+fn expected_sets() -> Vec<ExpectedSet> {
+    let d4 = |ranges: Vec<Range4>| setdigest::digest4(&setdigest::normalize4(ranges).unwrap());
+    let d6 = |ranges: Vec<Range6>| setdigest::digest6(&setdigest::normalize6(ranges).unwrap());
     let net = |hi: u128| hi << 80;
-    let map = |name, digest| ExpectedMap { name, digest };
+    let set = |name, digest| ExpectedSet { name, digest };
     vec![
-        map(
-            MapName::Always4,
-            d4(vec![r4(0xcb00_7100, 0xcb00_71ff, "c4_KR")]),
+        set(SetName::Always4, d4(vec![r4(0xcb00_7100, 0xcb00_71ff)])),
+        set(
+            SetName::Always6,
+            d6(vec![r6(net(0x2001_0db8_0001), net(0x2001_0db8_0002) - 1)]),
         ),
-        map(
-            MapName::Always6,
-            d6(vec![r6(
-                net(0x2001_0db8_0001),
-                net(0x2001_0db8_0002) - 1,
-                "c6_KR",
-            )]),
-        ),
-        map(MapName::Src4, d4(expected_src4())),
-        map(MapName::Src6, d6(expected_src6())),
+        set(SetName::Src4, d4(expected_src4())),
+        set(SetName::Src6, d6(expected_src6())),
     ]
 }
 
-fn recorded_counts() -> BTreeMap<MapName, u32> {
-    netlink::owned_set_counts(&MapName::ALL)
+fn recorded_counts() -> BTreeMap<SetName, u32> {
+    netlink::owned_set_counts(&SetName::ALL)
         .unwrap()
         .into_iter()
         .map(|(name, count)| (name, count.unwrap()))
@@ -163,7 +155,7 @@ fn owned_table_netlink_listing_and_verification() {
     let expected = Expected {
         dataset_sha256: sha('a'),
         policy_hash: sha('b'),
-        layout: 1,
+        layout: LAYOUT_VERSION,
     };
     assert_eq!(
         verify::shallow(&programs, &expected, None, None).state,
@@ -172,36 +164,34 @@ fn owned_table_netlink_listing_and_verification() {
 
     load_fixture();
     // Element dumps equal what was loaded, including the address-space edges.
-    let src4 = netlink::dump_verdict_map4(TABLE, "src4").unwrap();
-    assert_eq!(src4.intervals, expected_src4());
+    let src4 = netlink::dump_set4(TABLE, "src4").unwrap();
+    assert_eq!(src4.ranges, expected_src4());
     assert!(!src4.interrupted);
     assert_eq!(
-        netlink::dump_verdict_map6(TABLE, "src6").unwrap().intervals,
+        netlink::dump_set6(TABLE, "src6").unwrap().ranges,
         expected_src6()
     );
     assert_eq!(
-        netlink::dump_verdict_map4(TABLE, "always4")
-            .unwrap()
-            .intervals,
-        vec![r4(0xcb00_7100, 0xcb00_71ff, "c4_KR")]
+        netlink::dump_set4(TABLE, "always4").unwrap().ranges,
+        vec![r4(0xcb00_7100, 0xcb00_71ff)]
     );
     assert!(matches!(
-        netlink::dump_verdict_map4(TABLE, "nosuch").unwrap_err(),
+        netlink::dump_set4(TABLE, "nosuch").unwrap_err(),
         KernelError::SetMissing { .. }
     ));
-    let deep = verify::deep(&expected_maps()).unwrap();
+    let deep = verify::deep(&expected_sets()).unwrap();
     assert!(deep.matches, "{deep:?}");
     assert_eq!(deep.interrupted_retries, 0);
 
-    // NFTA_SET_COUNT: (start + end elements) / 2 for interval maps without a declared size.
+    // NFTA_SET_COUNT: (start + end elements) / 2 for interval sets without a declared size.
     let counts = recorded_counts();
     assert_eq!(
         counts,
         BTreeMap::from([
-            (MapName::Always4, 1),
-            (MapName::Always6, 1),
-            (MapName::Src4, 7),
-            (MapName::Src6, 7),
+            (SetName::Always4, 1),
+            (SetName::Always6, 1),
+            (SetName::Src4, 7),
+            (SetName::Src6, 7),
         ])
     );
     assert_eq!(netlink::set_count(TABLE, "acc4").unwrap(), Some(0));
@@ -225,7 +215,7 @@ fn owned_table_netlink_listing_and_verification() {
     let counters = nft::owned_counters(&programs).unwrap();
     let kr = counters
         .iter()
-        .find(|chain| chain.chain == "c4_KR")
+        .find(|chain| chain.chain == "allow4")
         .unwrap();
     assert!(kr.rules.iter().all(|rule| rule.packets > 0), "{kr:?}");
 
@@ -249,7 +239,7 @@ fn owned_table_netlink_listing_and_verification() {
 
     // A transaction changes the generation id; adding a rule changes the fingerprint, and
     // deleting it again restores it.
-    sh("nft add rule inet geoblock c4_JP counter drop comment \\\"drift\\\"");
+    sh("nft add rule inet geoblock deny4 counter drop comment \\\"drift\\\"");
     assert_ne!(netlink::genid().unwrap(), generation);
     let added = nft::list_owned(&programs).unwrap().unwrap();
     assert_ne!(added.fingerprint, before.fingerprint);
@@ -257,7 +247,7 @@ fn owned_table_netlink_listing_and_verification() {
     assert_eq!(drift.state, KernelState::Drift);
     assert!(drift.detail.contains("fingerprint"), "{}", drift.detail);
     sh(
-        "h=$(nft -a list chain inet geoblock c4_JP | sed -n 's/.*comment \"drift\" # handle \\([0-9]*\\)/\\1/p'); nft delete rule inet geoblock c4_JP handle \"$h\"",
+        "h=$(nft -a list chain inet geoblock deny4 | sed -n 's/.*comment \"drift\" # handle \\([0-9]*\\)/\\1/p'); nft delete rule inet geoblock deny4 handle \"$h\"",
     );
     assert_eq!(
         nft::list_owned(&programs).unwrap().unwrap().fingerprint,
@@ -267,65 +257,79 @@ fn owned_table_netlink_listing_and_verification() {
     // Same-count element swap is caught by the deep tier only.
     let generation = netlink::genid().unwrap();
     sh(
-        "nft delete element inet geoblock src4 '{ 198.19.0.0/16 }'\nnft add element inet geoblock src4 '{ 198.19.0.0/16 : goto c4_US }'",
+        "nft delete element inet geoblock src4 '{ 10.0.0.0/8 }'\nnft add element inet geoblock src4 '{ 192.0.2.0/24 }'",
     );
     assert_ne!(netlink::genid().unwrap(), generation);
     assert_eq!(
         nft::list_owned(&programs).unwrap().unwrap().fingerprint,
         before.fingerprint
     );
-    let deep = verify::deep(&expected_maps()).unwrap();
+    let deep = verify::deep(&expected_sets()).unwrap();
     assert!(!deep.matches);
-    assert_eq!(deep.mismatched, [MapName::Src4]);
+    assert_eq!(deep.mismatched, [SetName::Src4]);
     // ... and the count tier does not see it (same count), as designed.
     let same = verify::shallow(&programs, &expected, None, Some(&counts));
     assert_eq!(same.state, KernelState::Healthy, "{}", same.detail);
 
-    // goto -> jump swap with the same chain changes the digest.
+    // The same addresses split into two elements are the same set; half of them are not.
     sh(
-        "nft delete element inet geoblock always4 '{ 203.0.113.0/24 }'\nnft add element inet geoblock always4 '{ 203.0.113.0/24 : jump c4_KR }'",
+        "nft delete element inet geoblock always4 '{ 203.0.113.0/24 }'\nnft add element inet geoblock always4 '{ 203.0.113.0/25, 203.0.113.128/25 }'",
     );
+    let deep = verify::deep(&expected_sets()).unwrap();
+    assert_eq!(deep.mismatched, [SetName::Src4]);
+    sh("nft delete element inet geoblock always4 '{ 203.0.113.128/25 }'");
     assert_eq!(
-        netlink::dump_verdict_map4(TABLE, "always4")
-            .unwrap()
-            .intervals,
-        vec![r4(0xcb00_7100, 0xcb00_71ff, "jump c4_KR")]
+        netlink::dump_set4(TABLE, "always4").unwrap().ranges,
+        vec![r4(0xcb00_7100, 0xcb00_717f)]
     );
-    let deep = verify::deep(&expected_maps()).unwrap();
-    assert_eq!(deep.mismatched, [MapName::Always4, MapName::Src4]);
+    let deep = verify::deep(&expected_sets()).unwrap();
+    assert_eq!(deep.mismatched, [SetName::Always4, SetName::Src4]);
 
-    // A removed element changes the count: shallow drift naming the map.
+    // A map is not one of this tool's sets, whatever addresses its elements have.
+    sh(
+        "nft add table inet ngbk_map\nnft add map inet ngbk_map verdicts '{ type ipv4_addr : verdict; flags interval; elements = { 203.0.113.0/24 : accept }; }'",
+    );
+    assert!(matches!(
+        netlink::dump_set4("ngbk_map", "verdicts").unwrap_err(),
+        KernelError::SetInvalid {
+            interrupted: false,
+            ..
+        }
+    ));
+    sh("nft delete table inet ngbk_map");
+
+    // A removed element changes the count: shallow drift naming the set.
     sh("nft delete element inet geoblock src6 '{ fc00::/7 }'");
     let fewer = verify::shallow(&programs, &expected, None, Some(&counts));
     assert_eq!(fewer.state, KernelState::Drift);
-    assert!(fewer.detail.contains("map src6 holds"), "{}", fewer.detail);
+    assert!(fewer.detail.contains("set src6 holds"), "{}", fewer.detail);
 
-    // A catch-all element cannot be decoded as an interval: that map is a mismatch, not an error.
-    sh("nft add element inet geoblock src6 '{ * : accept }'");
-    let deep = verify::deep(&expected_maps()).unwrap();
+    // A catch-all element cannot be decoded as an interval: that set is a mismatch, not an error.
+    sh("nft add element inet geoblock src6 '{ * }'");
+    let deep = verify::deep(&expected_sets()).unwrap();
     assert_eq!(
         deep.mismatched,
-        [MapName::Always4, MapName::Src4, MapName::Src6]
+        [SetName::Always4, SetName::Src4, SetName::Src6]
     );
-    assert!(!deep.observed.contains_key(&MapName::Src6));
+    assert!(!deep.observed.contains_key(&SetName::Src6));
     assert!(matches!(
-        netlink::dump_verdict_map6(TABLE, "src6").unwrap_err(),
-        KernelError::MapInvalid {
+        netlink::dump_set6(TABLE, "src6").unwrap_err(),
+        KernelError::SetInvalid {
             interrupted: false,
             ..
         }
     ));
 
     sh(
-        "nft delete map inet geoblock always6 2>/dev/null || { nft flush chain inet geoblock input; nft delete map inet geoblock always6; }",
+        "nft delete set inet geoblock always6 2>/dev/null || { nft flush chain inet geoblock input; nft delete set inet geoblock always6; }",
     );
-    let deep = verify::deep(&expected_maps()).unwrap();
-    assert!(deep.mismatched.contains(&MapName::Always6));
-    assert!(!deep.observed.contains_key(&MapName::Always6));
+    let deep = verify::deep(&expected_sets()).unwrap();
+    assert!(deep.mismatched.contains(&SetName::Always6));
+    assert!(!deep.observed.contains_key(&SetName::Always6));
     let missing = verify::shallow(&programs, &expected, None, Some(&counts));
     assert_eq!(missing.state, KernelState::Drift);
     assert!(
-        missing.detail.contains("map always6 is missing"),
+        missing.detail.contains("set always6 is missing"),
         "{}",
         missing.detail
     );
@@ -336,7 +340,7 @@ fn owned_table_netlink_listing_and_verification() {
         KernelState::Unattached
     );
     assert!(matches!(
-        netlink::dump_verdict_map4(TABLE, "src4").unwrap_err(),
+        netlink::dump_set4(TABLE, "src4").unwrap_err(),
         KernelError::SetMissing { .. }
     ));
 }
@@ -364,7 +368,7 @@ fn apply_and_check_rendered_scripts() {
     let expected = Expected {
         dataset_sha256: sha('a'),
         policy_hash: sha('b'),
-        layout: 1,
+        layout: LAYOUT_VERSION,
     };
     assert_eq!(
         verify::shallow(&programs, &expected, None, None).state,
@@ -433,7 +437,7 @@ fn foreign_view_is_stable_while_the_owned_table_changes() {
 
     load_fixture();
     kr_traffic();
-    sh("nft add rule inet geoblock c4_JP counter drop\nnft flush chain inet geoblock c4_US");
+    sh("nft add rule inet geoblock deny4 counter drop\nnft flush chain inet geoblock allow4");
     assert_eq!(foreign::view(&programs, false).unwrap(), first);
     sh(&format!(
         "nft -f {}",

@@ -3,24 +3,24 @@
 //! rule and the country of its source (protected, allowed, static, blocked, outside the
 //! dataset; both families); a new dataset's index is taken into use without a restart; the
 //! files rotate; a second listener on the same group is refused; a drop-log rate bounds the
-//! records of a burst.
+//! records of a burst to exactly 100 per address family, while the counters count every packet.
 //! Inputs: the fake host + peer topology; a private state directory.
 //! Must not: run outside a private namespace (`support::enabled`).
 
 use std::path::Path;
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
 
 use geoblock_core::action::Verdict;
 use geoblock_core::logline::LogRecord;
 use geoblock_core::rate::LogRate;
-use geoblock_ops::{ApplyMode, Ctx, OpsError, ReconcileOptions, logd, reconcile};
+use geoblock_ops::{ApplyMode, Ctx, OpsError, ReconcileOptions, counters, logd, reconcile};
 use geoblock_state::oplog::OpEvent;
 use geoblock_state::settings::LogRotation;
 use geoblock_state::{Store, clock};
 
 use crate::reconcile::DATASET_A;
-use crate::support::{Env, PORT, at, enabled, listen, reachable};
+use crate::support::{Env, HOST4, PORT, at, enabled, eventually, listen, reachable};
 
 /// Reconcile under `ctx` and return the mode of the apply.
 fn apply(env: &Env, ctx: &Ctx) -> ApplyMode {
@@ -83,13 +83,71 @@ impl Drop for StopOnDrop<'_> {
     }
 }
 
-/// Poll `condition` for up to five seconds.
-fn eventually(what: &str, mut condition: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !condition() {
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+/// Send `count` UDP datagrams from `src` (bound in the peer namespace) to a closed port of the
+/// fake host.
+fn send_datagrams(src: &str, count: u32) {
+    let script = format!(
+        "import socket\ns=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)\ns.bind(('{src}',0))\nfor _ in range({count}):\n s.sendto(b'x',('{HOST4}',{PORT}))\n"
+    );
+    let status = Command::new("ip")
+        .args(["netns", "exec", "peer", "python3", "-c", &script])
+        .status()
+        .unwrap();
+    assert!(status.success(), "{src}");
+}
+
+/// The packets the IPv4 default chain (a drop) has (logged, dropped).
+fn dropped4(ctx: &Ctx) -> (u64, u64) {
+    let chains = counters(ctx).unwrap();
+    let chain = chains.iter().find(|chain| chain.chain == "dflt4").unwrap();
+    let [log, verdict] = chain.rules.as_slice() else {
+        panic!("a log rule and a verdict rule: {chain:?}");
+    };
+    (log.packets, verdict.packets)
+}
+
+/// A drop-log rate: the table is replaced, and of a burst exactly the first 100 packets leave a
+/// record while the counter of the drop rule counts them all. A daemon of its own with the
+/// default rotation, so that every record stays in the live file.
+fn a_drop_rate_bounds_a_burst(env: &Env, ctx: &Ctx) {
+    const SENT: u32 = 250;
+    let mut limited = ctx.clone();
+    limited.settings.logging.drop_rate = LogRate::parse("1/day").ok();
+    limited.settings.log_rotation = LogRotation::default();
+    let limited = &limited;
+    let drop = &limited.settings.drop_log_file;
+    assert_eq!(apply(env, limited), ApplyMode::Full);
+    let listening = || events(env, "listen").iter().filter(|e| e.ok).count();
+    let before = listening();
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let daemon = scope.spawn(|| logd(limited, &|| stop.load(Ordering::Relaxed)));
+        let _stop = StopOnDrop(&stop);
+        eventually("the listener", || listening() > before);
+
+        send_datagrams("198.18.80.40", SENT);
+        eventually("the burst at the drop rule", || {
+            dropped4(limited).1 >= u64::from(SENT)
+        });
+        assert_eq!(dropped4(limited), (100, u64::from(SENT)));
+        // The kernel hands the records over in order, so once a later one is written (IPv6
+        // has a limit of its own) every record of the burst is.
+        assert!(!reachable("2001:db8:40::10"));
+        eventually("the IPv6 record", || {
+            !from(drop, "2001:0db8:0040:0000:0000:0000:0000:0010").is_empty()
+        });
+        let burst = from(drop, "198.18.80.40");
+        assert_eq!(burst.len(), 100);
+        for record in burst {
+            assert_eq!(record.verdict, Verdict::Drop, "{record:?}");
+            assert_eq!(record.cc, "DE", "{record:?}");
+            assert_eq!(record.proto.as_deref(), Some("UDP"), "{record:?}");
+        }
+
+        stop.store(true, Ordering::Relaxed);
+        let report = daemon.join().unwrap().unwrap();
+        assert_eq!(report.tally.lost, 0, "{report:?}");
+    });
 }
 
 #[test]
@@ -217,28 +275,12 @@ fn records_packets_with_their_country() {
         });
         assert!(!access.with_added_extension("3.gz").exists());
 
-        // A drop-log rate: the table is replaced, and a burst leaves at most the burst of
-        // ten records.
-        let mut limited = ctx.clone();
-        limited.settings.logging.drop_rate = LogRate::parse("1/day").ok();
-        limited.settings.log_rotation = LogRotation::default();
-        assert_eq!(apply(&env, &limited), ApplyMode::Full);
-        for host in 40..55 {
-            assert!(!reachable(&format!("198.18.80.{host}")));
-        }
-        std::thread::sleep(Duration::from_millis(1500));
-        let burst: Vec<Seen> = records(drop)
-            .into_iter()
-            .filter(|r| r.src.starts_with("198.18.80."))
-            .collect();
-        assert!((1..=10).contains(&burst.len()), "{} records", burst.len());
-        assert!(burst.iter().all(|r| r.cc == "DE"));
-
         stop.store(true, Ordering::Relaxed);
         let report = daemon.join().unwrap().unwrap();
         assert_eq!(report.group, 4237);
         assert_eq!(report.tally.access, 84, "{report:?}");
-        assert!(report.tally.drop >= 5, "{report:?}");
+        // Three probes and the source of the new country.
+        assert!(report.tally.drop >= 4, "{report:?}");
         assert_eq!(
             (
                 report.tally.lost,
@@ -252,6 +294,7 @@ fn records_packets_with_their_country() {
         );
         assert!(report.receive_buffer >= 8 << 20, "{report:?}");
     });
+    a_drop_rate_bounds_a_burst(&env, ctx);
     assert!(events(&env, "lost").is_empty());
     let end = events(&env, "end");
     assert!(end.iter().any(|event| event.ok));

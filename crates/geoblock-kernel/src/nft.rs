@@ -25,7 +25,7 @@ use crate::programs::Programs;
 
 /// Upper bound for a full or policy apply or a check (a full-size apply takes about 6 s).
 pub const APPLY_TIMEOUT: Duration = Duration::from_secs(120);
-/// Upper bound for applying the rescue table (a few rules, no maps), short so the boot path
+/// Upper bound for applying the rescue table (a few rules, no sets), short so the boot path
 /// still installs it in time after a full apply that ran into `APPLY_TIMEOUT`
 /// (see the timing in the contract of `geoblock_ops::boot`).
 pub const RESCUE_APPLY_TIMEOUT: Duration = Duration::from_secs(30);
@@ -624,16 +624,18 @@ mod tests {
         assert_eq!(names, sorted);
         let input = chains.iter().find(|chain| chain.chain == "input").unwrap();
         assert!(input.rules.is_empty(), "input rules carry no counter");
-        let kr = chains.iter().find(|chain| chain.chain == "c4_KR").unwrap();
-        assert_eq!(kr.rules.len(), 2);
+        let early = chains.iter().find(|chain| chain.chain == "early").unwrap();
+        assert!(early.rules.is_empty(), "early rules carry no counter");
+        let allow = chains.iter().find(|chain| chain.chain == "allow4").unwrap();
+        assert_eq!(allow.rules.len(), 2);
         assert_eq!(
-            kr.rules[0].log_prefix.as_deref(),
-            Some("GEOBLOCK-ACCEPT-KR: ")
+            allow.rules[0].log_prefix.as_deref(),
+            Some("GEOBLOCK-ACCEPT")
         );
-        assert_eq!(kr.rules[0].verdict, None);
-        assert_eq!(kr.rules[1].verdict.as_deref(), Some("accept"));
+        assert_eq!(allow.rules[0].verdict, None);
+        assert_eq!(allow.rules[1].verdict.as_deref(), Some("accept"));
         assert!(
-            kr.rules[1].packets > 0,
+            allow.rules[1].packets > 0,
             "fixture was captured after KR traffic"
         );
         let dflt4 = chains.iter().find(|chain| chain.chain == "dflt4").unwrap();
@@ -641,8 +643,8 @@ mod tests {
             dflt4.rules[1].comment.as_deref(),
             Some(format!("nft-geoblock:policy={B} family=4").as_str())
         );
-        let us = chains.iter().find(|chain| chain.chain == "c4_US").unwrap();
-        assert_eq!(us.rules[1].verdict.as_deref(), Some("drop"));
+        let deny = chains.iter().find(|chain| chain.chain == "deny4").unwrap();
+        assert_eq!(deny.rules[1].verdict.as_deref(), Some("drop"));
     }
 
     #[test]

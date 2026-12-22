@@ -1,31 +1,31 @@
 //! Contract: shallow and deep verification of the owned table against an expected state.
 //! Inputs: `Programs`, the expected dataset/policy/layout, an optional recorded fingerprint and
-//! optional recorded per-map element counts; for deep, the expected maps (name, family,
+//! optional recorded per-set element counts; for deep, the expected sets (name, family,
 //! digest) chosen by the caller.
 //! Outputs: `ShallowStatus` (never an error: an unreadable kernel is `Unknown`), `DeepStatus`.
 //! Invariants: `Healthy` requires the table, a dataset marker and layout equal to expected,
 //! both family policy markers equal to expected, no rescue marker, fingerprint equality when a
 //! fingerprint is recorded, and, for every recorded count the kernel reports, an equal count
-//! (a recorded map that is missing is drift). A rescue table is `Rescue` whatever else it
-//! carries. Deep compares normalised (merged) maps, so equivalent kernel encodings compare
-//! equal; an equal digest verifies a map even from an interrupted dump (a torn dump cannot
+//! (a recorded set that is missing is drift). A rescue table is `Rescue` whatever else it
+//! carries. Deep compares normalised (merged) sets, so equivalent kernel encodings compare
+//! equal; an equal digest verifies a set even from an interrupted dump (a torn dump cannot
 //! reproduce a SHA-256); an unequal digest from an interrupted dump is retried, at most
-//! `DEEP_ATTEMPTS` dumps per map. A map whose elements are not a valid interval map
-//! (`MapInvalid`: a catch-all element, a non-verdict value, inconsistent intervals) has no
-//! digest and is a mismatch, like a missing map, retried like any mismatch when its dump was
+//! `DEEP_ATTEMPTS` dumps per set. A set whose elements are not a valid interval set
+//! (`SetInvalid`: a catch-all element, an element that carries data, inconsistent intervals) has no
+//! digest and is a mismatch, like a missing set, retried like any mismatch when its dump was
 //! interrupted; a reply that cannot be decoded at all (`OutputParse`: overrun, unexpected
 //! message, truncated attributes) is an error, like any other failure to read the kernel.
-//! Must not: write the kernel; take locks (the caller decides); treat a missing or invalid map
-//! as healthy, or fail the whole deep check because one map holds invalid elements.
+//! Must not: write the kernel; take locks (the caller decides); treat a missing or invalid set
+//! as healthy, or fail the whole deep check because one set holds invalid elements.
 
 use std::collections::BTreeMap;
 use std::time::Instant;
 
 use geoblock_core::canon::Sha256Hex;
-use geoblock_core::compile::plan::MapName;
-use geoblock_core::mapdigest::{self, MapDigest};
+use geoblock_core::compile::plan::SetName;
 use geoblock_core::net::Family;
 use geoblock_core::script::OWNED_TABLE_NAME;
+use geoblock_core::setdigest::{self, SetDigest};
 use serde::Serialize;
 
 use crate::error::KernelError;
@@ -33,7 +33,7 @@ use crate::netlink;
 use crate::nft::{self, Markers};
 use crate::programs::Programs;
 
-/// Dumps per map at most, when dumps are interrupted and the digest differs.
+/// Dumps per set at most, when dumps are interrupted and the digest differs.
 pub const DEEP_ATTEMPTS: u32 = 3;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -73,27 +73,27 @@ pub struct ShallowStatus {
     pub detail: String,
     pub fingerprint: Option<Sha256Hex>,
     pub markers: Markers,
-    /// Kernel-reported element counts of the recorded maps (only maps the kernel reports).
-    pub counts: BTreeMap<MapName, u32>,
+    /// Kernel-reported element counts of the recorded sets (only sets the kernel reports).
+    pub counts: BTreeMap<SetName, u32>,
 }
 
-/// One map a deep check dumps and compares.
+/// One set a deep check dumps and compares.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ExpectedMap {
-    pub name: MapName,
-    pub digest: MapDigest,
+pub struct ExpectedSet {
+    pub name: SetName,
+    pub digest: SetDigest,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DeepStatus {
     pub matches: bool,
-    pub observed: BTreeMap<MapName, MapDigest>,
-    pub mismatched: Vec<MapName>,
+    pub observed: BTreeMap<SetName, SetDigest>,
+    pub mismatched: Vec<SetName>,
     pub interrupted_retries: u32,
     pub duration_ms: u64,
 }
 
-/// What the kernel says about one recorded map's element count.
+/// What the kernel says about one recorded set's element count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CountObservation {
     Count(u32),
@@ -150,18 +150,18 @@ pub(crate) fn differences(
     found
 }
 
-/// Count drift details, by map name order (pure).
+/// Count drift details, by set name order (pure).
 pub(crate) fn count_differences(
-    recorded: &BTreeMap<MapName, u32>,
-    observed: &BTreeMap<MapName, CountObservation>,
+    recorded: &BTreeMap<SetName, u32>,
+    observed: &BTreeMap<SetName, CountObservation>,
 ) -> Vec<String> {
     let mut found = Vec::new();
     for (name, want) in recorded {
         match observed.get(name) {
-            Some(CountObservation::Missing) => found.push(format!("map {name} is missing")),
+            Some(CountObservation::Missing) => found.push(format!("set {name} is missing")),
             Some(CountObservation::Count(count)) if count != want => {
                 found.push(format!(
-                    "map {name} holds {count} elements, recorded {want}"
+                    "set {name} holds {count} elements, recorded {want}"
                 ));
             }
             _ => {}
@@ -219,8 +219,8 @@ pub(crate) fn classify(
 /// Folds observed counts into a classified status (pure part of `shallow`).
 pub(crate) fn apply_counts(
     status: &mut ShallowStatus,
-    recorded: &BTreeMap<MapName, u32>,
-    observed: &BTreeMap<MapName, CountObservation>,
+    recorded: &BTreeMap<SetName, u32>,
+    observed: &BTreeMap<SetName, CountObservation>,
 ) {
     status.counts = observed
         .iter()
@@ -243,8 +243,8 @@ pub(crate) fn apply_counts(
 }
 
 fn observe_counts(
-    names: impl Iterator<Item = MapName>,
-) -> Result<BTreeMap<MapName, CountObservation>, KernelError> {
+    names: impl Iterator<Item = SetName>,
+) -> Result<BTreeMap<SetName, CountObservation>, KernelError> {
     let mut observed = BTreeMap::new();
     for name in names {
         let observation = match netlink::set_count(OWNED_TABLE_NAME, name.as_str()) {
@@ -258,14 +258,14 @@ fn observe_counts(
     Ok(observed)
 }
 
-/// Shallow verification: stateless listing, markers, optional fingerprint, optional per-map
-/// element counts (`NFTA_SET_COUNT`, one netlink request per recorded map). Never fails.
+/// Shallow verification: stateless listing, markers, optional fingerprint, optional per-set
+/// element counts (`NFTA_SET_COUNT`, one netlink request per recorded set). Never fails.
 #[must_use]
 pub fn shallow(
     programs: &Programs,
     expected: &Expected,
     recorded_fingerprint: Option<&Sha256Hex>,
-    recorded_counts: Option<&BTreeMap<MapName, u32>>,
+    recorded_counts: Option<&BTreeMap<SetName, u32>>,
 ) -> ShallowStatus {
     let mut status = classify(nft::list_owned(programs), expected, recorded_fingerprint);
     let Some(recorded) = recorded_counts else {
@@ -284,36 +284,36 @@ pub fn shallow(
     status
 }
 
-/// One dump of a map: its normalised digest (`None` when the map is missing or its intervals
+/// One dump of a set: its normalised digest (`None` when the set is missing or its intervals
 /// overlap) and whether the kernel flagged the dump as interrupted.
-fn observe(map: &ExpectedMap) -> Result<(Option<MapDigest>, bool), KernelError> {
-    let dumped = match map.name.family() {
-        Family::V4 => netlink::dump_verdict_map4(OWNED_TABLE_NAME, map.name.as_str()).map(|dump| {
-            let digest = mapdigest::normalize4(dump.intervals)
+fn observe(set: &ExpectedSet) -> Result<(Option<SetDigest>, bool), KernelError> {
+    let dumped = match set.name.family() {
+        Family::V4 => netlink::dump_set4(OWNED_TABLE_NAME, set.name.as_str()).map(|dump| {
+            let digest = setdigest::normalize4(dump.ranges)
                 .ok()
-                .map(|items| mapdigest::digest4(&items));
+                .map(|ranges| setdigest::digest4(&ranges));
             (digest, dump.interrupted)
         }),
-        Family::V6 => netlink::dump_verdict_map6(OWNED_TABLE_NAME, map.name.as_str()).map(|dump| {
-            let digest = mapdigest::normalize6(dump.intervals)
+        Family::V6 => netlink::dump_set6(OWNED_TABLE_NAME, set.name.as_str()).map(|dump| {
+            let digest = setdigest::normalize6(dump.ranges)
                 .ok()
-                .map(|items| mapdigest::digest6(&items));
+                .map(|ranges| setdigest::digest6(&ranges));
             (digest, dump.interrupted)
         }),
     };
     observation(dumped)
 }
 
-/// A missing map and a map whose elements are invalid (e.g. a catch-all element) both observe
-/// no digest, so the map is a mismatch (an invalid map keeps its dump's interrupted flag); any
+/// A missing set and a set whose elements are invalid (e.g. a catch-all element) both observe
+/// no digest, so the set is a mismatch (an invalid set keeps its dump's interrupted flag); any
 /// other failure, an undecodable reply included, means the kernel cannot be read (pure).
 pub(crate) fn observation(
-    dumped: Result<(Option<MapDigest>, bool), KernelError>,
-) -> Result<(Option<MapDigest>, bool), KernelError> {
+    dumped: Result<(Option<SetDigest>, bool), KernelError>,
+) -> Result<(Option<SetDigest>, bool), KernelError> {
     match dumped {
         Ok(observation) => Ok(observation),
         Err(KernelError::SetMissing { .. }) => Ok((None, false)),
-        Err(KernelError::MapInvalid { interrupted, .. }) => Ok((None, interrupted)),
+        Err(KernelError::SetInvalid { interrupted, .. }) => Ok((None, interrupted)),
         Err(error) => Err(error),
     }
 }
@@ -327,8 +327,8 @@ pub(crate) enum Step {
 }
 
 pub(crate) fn decide(
-    expected: &MapDigest,
-    observed: Option<&MapDigest>,
+    expected: &SetDigest,
+    observed: Option<&SetDigest>,
     interrupted: bool,
     attempt: u32,
 ) -> Step {
@@ -341,32 +341,32 @@ pub(crate) fn decide(
     }
 }
 
-/// Deep verification: dumps exactly the given maps over netlink and compares digests.
-/// A missing map, or one whose elements are not a valid interval map, is a mismatch, not an
+/// Deep verification: dumps exactly the given sets over netlink and compares digests.
+/// A missing set, or one whose elements are not a valid interval set, is a mismatch, not an
 /// error.
 ///
 /// # Errors
 /// `Netlink`, `OutputParse` (or `Io`) when the kernel cannot be read.
-pub fn deep(expected: &[ExpectedMap]) -> Result<DeepStatus, KernelError> {
+pub fn deep(expected: &[ExpectedSet]) -> Result<DeepStatus, KernelError> {
     let started = Instant::now();
     let mut observed = BTreeMap::new();
     let mut mismatched = Vec::new();
     let mut interrupted_retries = 0_u32;
-    for map in expected {
+    for set in expected {
         let mut attempt = 1;
         loop {
-            let (digest, interrupted) = observe(map)?;
-            match decide(&map.digest, digest.as_ref(), interrupted, attempt) {
+            let (digest, interrupted) = observe(set)?;
+            match decide(&set.digest, digest.as_ref(), interrupted, attempt) {
                 Step::Verified => {}
                 Step::Retry => {
                     attempt += 1;
                     interrupted_retries = interrupted_retries.saturating_add(1);
                     continue;
                 }
-                Step::Mismatch => mismatched.push(map.name),
+                Step::Mismatch => mismatched.push(set.name),
             }
             if let Some(digest) = digest {
-                observed.insert(map.name, digest);
+                observed.insert(set.name, digest);
             }
             break;
         }
@@ -484,36 +484,36 @@ mod tests {
     }
 
     #[test]
-    fn counts_turn_healthy_into_drift_naming_the_map() {
+    fn counts_turn_healthy_into_drift_naming_the_set() {
         let recorded = BTreeMap::from([
-            (MapName::Always4, 3),
-            (MapName::Src4, 100),
-            (MapName::Src6, 50),
-            (MapName::Always6, 2),
+            (SetName::Always4, 3),
+            (SetName::Src4, 100),
+            (SetName::Src6, 50),
+            (SetName::Always6, 2),
         ]);
         let observed = BTreeMap::from([
-            (MapName::Always4, CountObservation::Count(3)),
-            (MapName::Src4, CountObservation::Count(99)),
-            (MapName::Src6, CountObservation::Missing),
-            (MapName::Always6, CountObservation::NotReported),
+            (SetName::Always4, CountObservation::Count(3)),
+            (SetName::Src4, CountObservation::Count(99)),
+            (SetName::Src6, CountObservation::Missing),
+            (SetName::Always6, CountObservation::NotReported),
         ]);
         let mut status = classify(Ok(Some(listing('a', 'b', 'b', 1))), &expected(), None);
         apply_counts(&mut status, &recorded, &observed);
         assert_eq!(status.state, KernelState::Drift);
         assert_eq!(
             status.detail,
-            "map src4 holds 99 elements, recorded 100; map src6 is missing"
+            "set src4 holds 99 elements, recorded 100; set src6 is missing"
         );
         assert_eq!(
             status.counts,
-            BTreeMap::from([(MapName::Always4, 3), (MapName::Src4, 99)])
+            BTreeMap::from([(SetName::Always4, 3), (SetName::Src4, 99)])
         );
 
-        let equal = BTreeMap::from([(MapName::Src4, CountObservation::Count(100))]);
+        let equal = BTreeMap::from([(SetName::Src4, CountObservation::Count(100))]);
         let mut healthy = classify(Ok(Some(listing('a', 'b', 'b', 1))), &expected(), None);
         apply_counts(
             &mut healthy,
-            &BTreeMap::from([(MapName::Src4, 100)]),
+            &BTreeMap::from([(SetName::Src4, 100)]),
             &equal,
         );
         assert_eq!(healthy.state, KernelState::Healthy);
@@ -521,11 +521,11 @@ mod tests {
 
     #[test]
     fn deep_decisions() {
-        let want = MapDigest {
+        let want = SetDigest {
             count: 1,
             sha256: sha('a'),
         };
-        let other = MapDigest {
+        let other = SetDigest {
             count: 1,
             sha256: sha('b'),
         };
@@ -549,15 +549,15 @@ mod tests {
     }
 
     #[test]
-    fn invalid_or_missing_map_is_a_mismatch_and_an_undecodable_reply_an_error() {
-        let want = MapDigest {
+    fn invalid_or_missing_set_is_a_mismatch_and_an_undecodable_reply_an_error() {
+        let want = SetDigest {
             count: 1,
             sha256: sha('a'),
         };
         let invalid = |interrupted| {
-            observation(Err(KernelError::MapInvalid {
+            observation(Err(KernelError::SetInvalid {
                 set: "src4".into(),
-                detail: "catch-all element in an interval map".into(),
+                detail: "catch-all element in an interval set".into(),
                 interrupted,
             }))
             .unwrap()

@@ -6,15 +6,17 @@
 #   Inputs: $1 = nft-geoblock binary, $2 = results file (JSON lines appended by cli_helper.py expect).
 #   Topology: the fake host and its peer (lib.sh); a listener on the fake host's port 22.
 #   Steps (dataset: availability_probe.py bundle a; allowed: KR protected, JP):
-#     the table is applied; doctor reports the group, unlimited rates (log_rate_unlimited,
+#     the table is applied with the default rates (drops 50/sec with a burst of 100, accepts
+#       unlimited); doctor reports the group, the unlimited accept rate (log_rate_unlimited,
 #       info) and no legacy configuration; the daemon starts and a second one is refused;
 #     connections from a KR, a JP, a static, a US and an unlisted source: the first three
 #       connect and leave one access record each, the other two are dropped and leave drop
 #       records, each with the verdict and the country of its source; `logs` prints them as
 #       stored (--json), filtered (--country, --verdict, --src) and as human lines;
 #     a rate in the configuration file: reconcile replaces the table (log settings changed),
-#       the kernel rule carries the limit, doctor stops reporting the unlimited drop rate; an
-#       unreadable rate fails every command with invalid_config;
+#       the kernel rule carries the limit, doctor reports no unlimited rate once both are set;
+#       an unlimited drop rate leaves no limit in the kernel and is reported; an unreadable
+#       rate fails every command with invalid_config;
 #     the daemon is stopped: the table filters as before, no record is added;
 #     `admin remove-legacy-logging` finds nothing to remove for a private state directory.
 #     Foreign objects (rust_state.sh ngbr_foreign_setup) are created first; the foreign view is
@@ -121,13 +123,13 @@ x logd-index-file 0 test -s "${GEOBLOCK_VAR_DIR}/datasets/${sha}/country-index.b
 plain "$([[ ${got} -eq 0 ]] && echo true || echo false)"
 x logd-kernel-rules 0 nft -s list table inet geoblock
 plain "$([[ "$(grep -c 'log prefix "GEOBLOCK-ACCEPT" group 4237' "${out}")" -eq 2 &&
-    "$(grep -c 'log prefix "GEOBLOCK-DROP" group 4237' "${out}")" -eq 2 ]] &&
-    ! grep -q 'limit rate' "${out}" && echo true || echo false)"
-x logd-doctor-unlimited 0 ngbr doctor
+    "$(grep -c 'limit rate 50/second burst 100 packets counter log prefix "GEOBLOCK-DROP" group 4237' "${out}")" -eq 2 ]] &&
+    ! grep -q 'limit rate.*GEOBLOCK-ACCEPT' "${out}" && echo true || echo false)"
+x logd-doctor-defaults 0 ngbr doctor
 chk "${ok_env}" 'd["data"]["log_pipeline"]["nflog_group"] == 4237' \
-    'd["data"]["log_pipeline"]["drop_log_rate"] == "unlimited"' \
+    'd["data"]["log_pipeline"]["drop_log_rate"] == "50/sec"' \
     'd["data"]["log_pipeline"]["legacy_configs"] == []' \
-    '[p["severity"] for p in d["data"]["problems"] if p["code"] == "log_rate_unlimited"] == ["info"]' \
+    '[(p["severity"], "(logging.accept_log_rate unlimited)" in p["message"]) for p in d["data"]["problems"] if p["code"] == "log_rate_unlimited"] == [("info", True)]' \
     'not any(p["code"] == "legacy_log_config" for p in d["data"]["problems"])'
 
 # --- The daemon ---------------------------------------------------------------------------
@@ -187,7 +189,7 @@ chk "${ok_env}" 'd["data"]["apply"]["mode"] == "full"' \
     '"log settings changed" in d["data"]["apply"]["detail"]' \
     'd["data"]["apply"]["kernel_state"] == "healthy"'
 x logd-rate-kernel 0 nft -s list table inet geoblock
-plain "$([[ "$(grep -c 'limit rate 30/minute burst 10 packets counter log prefix "GEOBLOCK-DROP" group 4237' "${out}")" -eq 2 ]] &&
+plain "$([[ "$(grep -c 'limit rate 30/minute burst 100 packets counter log prefix "GEOBLOCK-DROP" group 4237' "${out}")" -eq 2 ]] &&
     ! grep -q 'limit rate.*GEOBLOCK-ACCEPT' "${out}" && echo true || echo false)"
 x logd-rate-doctor 0 ngbr doctor
 chk "${ok_env}" 'd["data"]["log_pipeline"]["drop_log_rate"] == "30/min"' \
@@ -209,6 +211,15 @@ for _ in $(seq 50); do
     sleep 0.1
 done
 plain "$([[ "$(records drop)" -gt "${before}" ]] && echo true || echo false)"
+printf '%s\n' '[logging]' 'drop_log_rate = "unlimited"' > "${config}"
+x logd-unlimited 0 ngbr reconcile
+chk "${ok_env}" 'd["data"]["apply"]["mode"] == "full"'
+x logd-unlimited-kernel 0 nft -s list table inet geoblock
+plain "$([[ "$(grep -c 'log prefix "GEOBLOCK-DROP" group 4237' "${out}")" -eq 2 ]] &&
+    ! grep -q 'limit rate' "${out}" && echo true || echo false)"
+x logd-unlimited-doctor 0 ngbr doctor
+chk "${ok_env}" 'd["data"]["log_pipeline"]["drop_log_rate"] == "unlimited"' \
+    '["(logging.accept_log_rate, logging.drop_log_rate unlimited)" in p["message"] for p in d["data"]["problems"] if p["code"] == "log_rate_unlimited"] == [True]'
 printf '%s\n' '[logging]' 'drop_log_rate = "fast"' > "${config}"
 x logd-rate-invalid 1 ngbr reconcile
 chk 'd["ok"] is False and d["error"]["code"] == "invalid_config"' \

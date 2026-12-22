@@ -7,10 +7,10 @@
 #     full apply (`nft-geoblock reconcile`), policy changes (`allow AU`, `block AU`, a temporary
 #     override `allow AU --duration 1m`), `reconcile --force-full`, a dataset change (second
 #     bundle published + `reconcile`), table delete + re-apply (`nft delete table inet
-#     geoblock` here, then `reconcile`), rescue (table deleted, dataset damaged,
-#     `nft-geoblock admin boot-restore` installs the rescue table, dataset repaired, `reconcile`
-#     replaces the rescue table), `allow-all` and `block-all` (default-shape flips). Each
-#     command is a window, followed by a 1.5 s steady window. Foreign objects
+#     geoblock` here, then `reconcile`), rescue (table deleted, ranges and country index
+#     damaged, `nft-geoblock admin boot-restore` installs the rescue table, ranges repaired,
+#     `reconcile` replaces the rescue table), `allow-all` and `block-all` (default-shape
+#     flips). Each command is a window, followed by a 1.5 s steady window. Foreign objects
 #     (rust_state.sh ngbr_foreign_setup) exist throughout.
 #   Checks (availability_probe.py analyze): the protected prober never fails, from the empty
 #     kernel before the first apply to the end, including the windows in which the table is
@@ -156,10 +156,15 @@ PY
 steady() { window "$1:steady" must "$2" 0 sleep 1.5; }
 
 dataset_file="${GEOBLOCK_VAR_DIR}/datasets/${sha_b}/country-ranges.json"
+index_file="${GEOBLOCK_VAR_DIR}/datasets/${sha_b}/country-index.bin"
+# Both files a table can be compiled from: an apply reads the ranges only without a usable index.
 damage_dataset() {
+    [[ -s "${index_file}" ]] || return 1
+    printf 'damaged' > "${index_file}"
     chmod u+w "${dataset_file}"
     printf '{"countries":' > "${dataset_file}"
 }
+# The ranges only: the next apply writes the index again.
 repair_dataset() {
     cp -- "${state}/bundles/${sha_b}/country-ranges.json" "${dataset_file}"
     chmod 0600 "${dataset_file}"

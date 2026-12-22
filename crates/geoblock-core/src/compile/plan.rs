@@ -1,50 +1,60 @@
-//! Contract: the compiled table (`TablePlan`, layout 2): only the addresses whose verdict
-//! differs from the fall-through verdict are in the kernel.
-//! Inputs: dataset ranges, effective actions, the protected countries, the log settings.
-//! Outputs: verdict maps `always4/6` (the protected countries, every element `goto allow<f>`)
-//! and `src4/6` (the exceptions to the default verdict: `goto allow<f>` under a drop default,
-//! `goto deny<f>` under an accept default), the chains, policy hash, dataset sha256.
+//! Contract: the compiled table (`TablePlan`, layout 3): only the addresses whose verdict
+//! differs from the fall-through verdict, and the protected countries, are in the kernel.
+//! Inputs: dataset ranges (`compile`) or the country index of a dataset (`compile_index`),
+//! effective actions, the protected countries, the log settings.
+//! Outputs: interval sets `always4/6` (the protected countries: `goto allow<f>`) and `src4/6`
+//! (the exceptions to the default verdict, every element with the same one: `goto allow<f>`
+//! under a drop default, `goto deny<f>` under an accept default, `exception_kind`), the
+//! chains, policy hash, dataset sha256.
 //! Invariants:
 //! - building fails unless every protected country has ranges in both families, and when a
 //!   rule names a country outside the dataset (`policy_shape`);
-//! - the verdict of an address is decided as in 3.0, by first match over the static networks,
-//!   then the countries that have a set under the shape (`PolicyShape::participates`),
-//!   ascending; an address that matches nothing gets the default verdict. `src` then keeps
-//!   only the intervals whose verdict is NOT the default, merged where they touch: what is
-//!   left out falls through to `dflt<f>`, which gives the same verdict. An address outside
-//!   the dataset is therefore handled exactly as before, by the default chain;
-//! - protected countries are never in `src`; `always` is consulted first and only accepts;
+//! - the verdict of an address is decided as in 3.0, by first match over the protected
+//!   countries, the static networks, then the countries that have a set under the shape
+//!   (`PolicyShape::participates`), ascending; an address that matches nothing gets the default
+//!   verdict. `src` holds exactly the addresses whose verdict is NOT the default, merged where
+//!   they touch: what is left out falls through to `dflt<f>`, which gives the same verdict. An
+//!   address outside the dataset is therefore handled by the default chain;
+//! - so `src` alone decides a new connection, which is what the chain `early` relies on
+//!   (`render`): under a drop default it contains all of `always`, under an accept default it
+//!   holds no address of `always`. The chain `input` still consults `always` first, which only
+//!   accepts: the protected countries do not depend on `src` being right there;
+//! - `compile_index` gives the plan `compile` gives for the ranges the index was built from.
+//!   It takes a `TableIndex`, which exists only when every address has one source, so that no
+//!   precedence decides anything, and when the index covers the catalog's countries in the
+//!   catalog's families; any other dataset is compiled from its ranges;
 //! - chains, per family (4 then 6): `allow<f>` (accept), `deny<f>` (drop; only under an
 //!   accept default, the only shape with drop exceptions), `dflt<f>` (the default verdict);
 //! - which country an address belongs to is not in the kernel: records get it from the
 //!   country index (`ccindex`).
 //!
-//! Must not: read the dataset file; depend on map or rule order other than the above.
+//! Must not: read the dataset file; depend on set or rule order other than the above.
 
 use std::collections::BTreeMap;
 
 use crate::action::{Action, Verdict};
 use crate::canon::Sha256Hex;
-use crate::compile::intervals::{MapTarget, flatten4, flatten6};
+use crate::ccindex::TableIndex;
+use crate::compile::intervals::{RangeSource, flatten4, flatten6};
 use crate::country::{CountryCode, ProtectedCountries};
-use crate::dataset::DatasetRanges;
+use crate::dataset::{CountryRanges, DatasetRanges};
 use crate::error::CoreError;
-use crate::mapdigest::{MapDigest, digest4, digest6};
 use crate::net::{Family, Interval, Range4, Range6};
 use crate::policy::hash::shape_hash;
 use crate::policy::shape::{PolicyShape, policy_shape};
 use crate::rate::LogSettings;
+use crate::setdigest::{SetDigest, digest4, digest6};
 use crate::statics::{static_ranges4, static_ranges6};
 use serde::{Deserialize, Serialize};
 
 /// Which slot of the layout a chain fills.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum ChainKind {
-    /// Log, then accept: the target of every accepting map element.
+    /// Log, then accept: where `always<f>` goes, and `src<f>` under a drop default.
     Allow,
-    /// Log, then drop: the target of every dropping map element.
+    /// Log, then drop: where `src<f>` goes under an accept default.
     Deny,
-    /// Log, then the default verdict: where the input chain ends.
+    /// Log, then the default verdict: where the chain `input` ends.
     Default,
 }
 
@@ -57,30 +67,15 @@ pub struct ChainPlan {
     pub verdict: Verdict,
 }
 
-/// Append the chain name of `kind` in `family` (`allow4`, `deny6`, `dflt4`) to `out`.
-pub(crate) fn write_chain_name(out: &mut String, family: Family, kind: ChainKind) {
-    out.push_str(match kind {
-        ChainKind::Allow => "allow",
-        ChainKind::Deny => "deny",
-        ChainKind::Default => "dflt",
-    });
-    out.push(family.digit());
-}
-
 /// `allow4`, `deny6`, `dflt4`.
 #[must_use]
 pub fn chain_name(family: Family, kind: ChainKind) -> String {
-    let mut name = String::with_capacity(8);
-    write_chain_name(&mut name, family, kind);
-    name
-}
-
-/// The chain a map element with `verdict` jumps to.
-fn target_of(verdict: Verdict) -> ChainKind {
-    match verdict {
-        Verdict::Accept => ChainKind::Allow,
-        Verdict::Drop => ChainKind::Deny,
-    }
+    let kind = match kind {
+        ChainKind::Allow => "allow",
+        ChainKind::Deny => "deny",
+        ChainKind::Default => "dflt",
+    };
+    format!("{kind}{}", family.digit())
 }
 
 /// Chains of a shape (see the module contract).
@@ -104,28 +99,49 @@ fn build_chains(shape: &PolicyShape) -> Vec<ChainPlan> {
     chains
 }
 
-/// The intervals of `flat` whose verdict is `keep`, as elements of the chain for `keep`,
-/// merged where they touch (`flat` is sorted and disjoint).
-fn exceptions<R: Interval>(
-    flat: Vec<(R, MapTarget)>,
-    verdict_of: impl Fn(MapTarget) -> Verdict,
-    keep: Verdict,
-) -> Vec<(R, ChainKind)> {
-    let target = target_of(keep);
-    let mut out: Vec<(R, ChainKind)> = Vec::new();
-    for (range, source) in flat {
-        if verdict_of(source) != keep {
-            continue;
-        }
-        if let Some((previous, _)) = out.last_mut()
+/// `ranges` (sorted and disjoint), merged where they touch.
+fn merge<R: Interval>(ranges: impl Iterator<Item = R>) -> Vec<R> {
+    let mut out: Vec<R> = Vec::new();
+    for range in ranges {
+        if let Some(previous) = out.last_mut()
             && R::checked_next(previous.last()) == Some(range.first())
         {
             *previous = R::spanning(previous.first(), range.last());
             continue;
         }
-        out.push((range, target));
+        out.push(range);
     }
     out
+}
+
+/// The intervals of `flat` whose source `keep` selects, merged where they touch.
+fn select<R: Interval>(flat: Vec<(R, RangeSource)>, keep: impl Fn(RangeSource) -> bool) -> Vec<R> {
+    merge(
+        flat.into_iter()
+            .filter(|(_, source)| keep(*source))
+            .map(|(range, _)| range),
+    )
+}
+
+/// True when the verdict of `source` under `shape` is not the default one. (The shape accepts
+/// every protected country, whatever its default.)
+fn is_exception(shape: &PolicyShape, source: RangeSource) -> bool {
+    let verdict = match source {
+        RangeSource::Static => Verdict::Accept,
+        RangeSource::Country(code) => shape.verdict(code),
+    };
+    verdict != shape.default
+}
+
+/// The range lists of `countries` in one family (`pick`), in the order given.
+fn country_lists<'a, R>(
+    countries: &[(CountryCode, &'a CountryRanges)],
+    pick: impl Fn(&'a CountryRanges) -> &'a [R],
+) -> Vec<(RangeSource, &'a [R])> {
+    countries
+        .iter()
+        .map(|(code, ranges)| (RangeSource::Country(*code), pick(ranges)))
+        .collect()
 }
 
 /// The complete compiled table.
@@ -135,14 +151,42 @@ pub struct TablePlan {
     policy_hash: Sha256Hex,
     default: Verdict,
     logging: LogSettings,
-    always4: Vec<(Range4, ChainKind)>,
-    always6: Vec<(Range6, ChainKind)>,
-    src4: Vec<(Range4, ChainKind)>,
-    src6: Vec<(Range6, ChainKind)>,
+    always4: Vec<Range4>,
+    always6: Vec<Range6>,
+    src4: Vec<Range4>,
+    src6: Vec<Range6>,
     chains: Vec<ChainPlan>,
 }
 
-/// Compile the table (see the module contract).
+/// The elements of the four interval sets.
+struct Elements {
+    always4: Vec<Range4>,
+    always6: Vec<Range6>,
+    src4: Vec<Range4>,
+    src6: Vec<Range6>,
+}
+
+/// The plan of `shape` over the dataset `dataset_sha256` with `elements`.
+fn assemble(
+    dataset_sha256: &Sha256Hex,
+    shape: &PolicyShape,
+    logging: LogSettings,
+    elements: Elements,
+) -> TablePlan {
+    TablePlan {
+        dataset_sha256: dataset_sha256.clone(),
+        policy_hash: shape_hash(shape, dataset_sha256),
+        default: shape.default,
+        logging,
+        always4: elements.always4,
+        always6: elements.always6,
+        src4: elements.src4,
+        src6: elements.src6,
+        chains: build_chains(shape),
+    }
+}
+
+/// Compile the table from the ranges of a dataset (see the module contract).
 pub fn compile(
     dataset: &DatasetRanges,
     rules: &BTreeMap<CountryCode, Action>,
@@ -151,78 +195,60 @@ pub fn compile(
 ) -> Result<TablePlan, CoreError> {
     let catalog = dataset.catalog();
     let shape = policy_shape(rules, &catalog, protected)?;
-    let policy_hash = shape_hash(&shape, &dataset.sha256);
 
-    let always: Vec<(CountryCode, &crate::dataset::CountryRanges)> = protected
+    let always: Vec<(CountryCode, &CountryRanges)> = protected
         .iter()
         .filter_map(|code| Some((code, dataset.countries.get(&code)?)))
         .collect();
-    let mapped: Vec<(CountryCode, &crate::dataset::CountryRanges)> = dataset
+    let participating: Vec<(CountryCode, &CountryRanges)> = dataset
         .countries
         .iter()
         .filter(|(code, _)| shape.participates(**code))
         .map(|(code, ranges)| (*code, ranges))
         .collect();
 
+    let always4 = country_lists(&always, |ranges| &ranges.v4);
+    let always6 = country_lists(&always, |ranges| &ranges.v6);
     let statics4 = static_ranges4();
     let statics6 = static_ranges6();
-    let always4_sources: Vec<(MapTarget, &[Range4])> = always
-        .iter()
-        .map(|(c, r)| (MapTarget::Country(*c), r.v4.as_slice()))
-        .collect();
-    let always6_sources: Vec<(MapTarget, &[Range6])> = always
-        .iter()
-        .map(|(c, r)| (MapTarget::Country(*c), r.v6.as_slice()))
-        .collect();
-    let mut src4_sources: Vec<(MapTarget, &[Range4])> = vec![(MapTarget::Static, &statics4)];
-    src4_sources.extend(
-        mapped
-            .iter()
-            .map(|(c, r)| (MapTarget::Country(*c), r.v4.as_slice())),
-    );
-    let mut src6_sources: Vec<(MapTarget, &[Range6])> = vec![(MapTarget::Static, &statics6)];
-    src6_sources.extend(
-        mapped
-            .iter()
-            .map(|(c, r)| (MapTarget::Country(*c), r.v6.as_slice())),
-    );
+    // First match wins: the protected countries, the static networks, the countries.
+    let mut src4 = always4.clone();
+    src4.push((RangeSource::Static, &statics4));
+    src4.extend(country_lists(&participating, |ranges| &ranges.v4));
+    let mut src6 = always6.clone();
+    src6.push((RangeSource::Static, &statics6));
+    src6.extend(country_lists(&participating, |ranges| &ranges.v6));
 
-    let accept = |_: MapTarget| Verdict::Accept;
-    let by_shape = |source: MapTarget| match source {
-        MapTarget::Static => Verdict::Accept,
-        MapTarget::Country(code) => shape.verdict(code),
+    let exception = |source| is_exception(&shape, source);
+    let elements = Elements {
+        always4: select(flatten4(&always4), |_| true),
+        always6: select(flatten6(&always6), |_| true),
+        src4: select(flatten4(&src4), exception),
+        src6: select(flatten6(&src6), exception),
     };
-    let exception = match shape.default {
-        Verdict::Drop => Verdict::Accept,
-        Verdict::Accept => Verdict::Drop,
-    };
-    Ok(TablePlan {
-        dataset_sha256: dataset.sha256.clone(),
-        chains: build_chains(&shape),
-        policy_hash,
-        default: shape.default,
-        logging,
-        always4: exceptions(flatten4(&always4_sources), accept, Verdict::Accept),
-        always6: exceptions(flatten6(&always6_sources), accept, Verdict::Accept),
-        src4: exceptions(flatten4(&src4_sources), by_shape, exception),
-        src6: exceptions(flatten6(&src6_sources), by_shape, exception),
-    })
+    Ok(assemble(&dataset.sha256, &shape, logging, elements))
 }
 
-fn digest_named4(map: &[(Range4, ChainKind)], family: Family) -> MapDigest {
-    let named: Vec<(Range4, String)> = map
-        .iter()
-        .map(|(r, kind)| (*r, chain_name(family, *kind)))
-        .collect();
-    digest4(&named)
-}
-
-fn digest_named6(map: &[(Range6, ChainKind)], family: Family) -> MapDigest {
-    let named: Vec<(Range6, String)> = map
-        .iter()
-        .map(|(r, kind)| (*r, chain_name(family, *kind)))
-        .collect();
-    digest6(&named)
+/// Compile the table from the country index of a dataset: the same plan as `compile` of its
+/// ranges (see the module contract). Each source is decided once.
+pub fn compile_index(
+    index: &TableIndex,
+    rules: &BTreeMap<CountryCode, Action>,
+    protected: &ProtectedCountries,
+    logging: LogSettings,
+) -> Result<TablePlan, CoreError> {
+    let shape = policy_shape(rules, index.catalog(), protected)?;
+    let always = index.by_token(
+        |source| matches!(source, RangeSource::Country(code) if protected.contains(code)),
+    );
+    let exceptions = index.by_token(|source| is_exception(&shape, source));
+    let elements = Elements {
+        always4: merge(index.intervals4(&always)),
+        always6: merge(index.intervals6(&always)),
+        src4: merge(index.intervals4(&exceptions)),
+        src6: merge(index.intervals6(&exceptions)),
+    };
+    Ok(assemble(index.dataset_sha256(), &shape, logging, elements))
 }
 
 fn count(len: usize) -> u64 {
@@ -240,10 +266,19 @@ impl TablePlan {
         &self.dataset_sha256
     }
 
-    /// The verdict of an address in neither map: what `dflt<f>` does.
+    /// The verdict of an address in neither set: what `dflt<f>` does.
     #[must_use]
     pub fn default_verdict(&self) -> Verdict {
         self.default
+    }
+
+    /// The chain the sources in `src<f>` go to: the opposite of the default verdict.
+    #[must_use]
+    pub fn exception_kind(&self) -> ChainKind {
+        match self.default {
+            Verdict::Drop => ChainKind::Allow,
+            Verdict::Accept => ChainKind::Deny,
+        }
     }
 
     #[must_use]
@@ -257,41 +292,41 @@ impl TablePlan {
     }
 
     #[must_use]
-    pub fn always4(&self) -> &[(Range4, ChainKind)] {
+    pub fn always4(&self) -> &[Range4] {
         &self.always4
     }
 
     #[must_use]
-    pub fn always6(&self) -> &[(Range6, ChainKind)] {
+    pub fn always6(&self) -> &[Range6] {
         &self.always6
     }
 
     #[must_use]
-    pub fn src4(&self) -> &[(Range4, ChainKind)] {
+    pub fn src4(&self) -> &[Range4] {
         &self.src4
     }
 
     #[must_use]
-    pub fn src6(&self) -> &[(Range6, ChainKind)] {
+    pub fn src6(&self) -> &[Range6] {
         &self.src6
     }
 
-    /// Element count and digest per map, with chain names as targets, in
-    /// `geoblock_core::mapdigest` form (comparable with the kernel dump).
+    /// Element count and digest per set, in `geoblock_core::setdigest` form (comparable with
+    /// the kernel dump).
     #[must_use]
-    pub fn map_digests(&self) -> PerMap<MapDigest> {
-        PerMap {
-            always4: digest_named4(&self.always4, Family::V4),
-            always6: digest_named6(&self.always6, Family::V6),
-            src4: digest_named4(&self.src4, Family::V4),
-            src6: digest_named6(&self.src6, Family::V6),
+    pub fn set_digests(&self) -> PerSet<SetDigest> {
+        PerSet {
+            always4: digest4(&self.always4),
+            always6: digest6(&self.always6),
+            src4: digest4(&self.src4),
+            src6: digest6(&self.src6),
         }
     }
 
-    /// Element count per map.
+    /// Element count per set.
     #[must_use]
-    pub fn element_counts(&self) -> PerMap<u64> {
-        PerMap {
+    pub fn element_counts(&self) -> PerSet<u64> {
+        PerSet {
             always4: count(self.always4.len()),
             always6: count(self.always6.len()),
             src4: count(self.src4.len()),
@@ -300,22 +335,22 @@ impl TablePlan {
     }
 }
 
-/// One of the four verdict maps of the owned table. Serialized as its nft name (`as_str`), also
+/// One of the four interval sets of the owned table. Serialized as its nft name (`as_str`), also
 /// as a JSON object key.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum MapName {
+pub enum SetName {
     Always4,
     Always6,
     Src4,
     Src6,
 }
 
-impl MapName {
-    /// Every map, in layout order.
-    pub const ALL: [MapName; 4] = [Self::Always4, Self::Always6, Self::Src4, Self::Src6];
+impl SetName {
+    /// Every set, in layout order.
+    pub const ALL: [SetName; 4] = [Self::Always4, Self::Always6, Self::Src4, Self::Src6];
 
-    /// The nft map name (also the JSON key of `PerMap`).
+    /// The nft set name (also the JSON key of `PerSet`).
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -328,7 +363,7 @@ impl MapName {
 
     /// `names` as text, separated by `, `.
     #[must_use]
-    pub fn join(names: &[MapName]) -> String {
+    pub fn join(names: &[SetName]) -> String {
         let mut out = String::new();
         for (index, name) in names.iter().enumerate() {
             if index > 0 {
@@ -339,7 +374,7 @@ impl MapName {
         out
     }
 
-    /// The address family of the map's keys.
+    /// The address family of the set's elements.
     #[must_use]
     pub fn family(self) -> Family {
         match self {
@@ -349,37 +384,37 @@ impl MapName {
     }
 }
 
-impl core::fmt::Display for MapName {
+impl core::fmt::Display for SetName {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(self.as_str())
     }
 }
 
-/// One value per verdict map; serialized as an object keyed by the map names.
+/// One value per interval set; serialized as an object keyed by the set names.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct PerMap<T> {
+pub struct PerSet<T> {
     pub always4: T,
     pub always6: T,
     pub src4: T,
     pub src6: T,
 }
 
-impl<T> PerMap<T> {
+impl<T> PerSet<T> {
     /// The value of `name`.
     #[must_use]
-    pub fn get(&self, name: MapName) -> &T {
+    pub fn get(&self, name: SetName) -> &T {
         match name {
-            MapName::Always4 => &self.always4,
-            MapName::Always6 => &self.always6,
-            MapName::Src4 => &self.src4,
-            MapName::Src6 => &self.src6,
+            SetName::Always4 => &self.always4,
+            SetName::Always6 => &self.always6,
+            SetName::Src4 => &self.src4,
+            SetName::Src6 => &self.src6,
         }
     }
 
-    /// Every map with its value, in layout order.
-    pub fn iter(&self) -> impl Iterator<Item = (MapName, &T)> {
-        MapName::ALL.into_iter().map(|name| (name, self.get(name)))
+    /// Every set with its value, in layout order.
+    pub fn iter(&self) -> impl Iterator<Item = (SetName, &T)> {
+        SetName::ALL.into_iter().map(|name| (name, self.get(name)))
     }
 }
 
@@ -392,7 +427,7 @@ mod tests {
     use crate::canon::Sha256Hex;
     use crate::country::{CountryCode, KR, ProtectedCountries};
     use crate::dataset::{CountryRanges, DatasetRanges};
-    use crate::net::{Family, format_range4_nft, parse_cidr4, parse_cidr6};
+    use crate::net::{Family, Range4, format_range4_nft, parse_cidr4, parse_cidr6};
     use crate::rate::LogSettings;
 
     fn cc(text: &str) -> CountryCode {
@@ -426,11 +461,10 @@ mod tests {
         ])
     }
 
-    fn src4(plan: &super::TablePlan) -> Vec<(String, ChainKind)> {
-        plan.src4()
+    fn text4(ranges: &[Range4]) -> Vec<String> {
+        ranges
             .iter()
-            .map(|(range, kind)| (format_range4_nft(*range), *kind))
-            .filter(|(text, _)| text.starts_with("19") && !text.starts_with("192.168"))
+            .map(|range| format_range4_nft(*range))
             .collect()
     }
 
@@ -450,17 +484,21 @@ mod tests {
         )
         .unwrap();
         assert_eq!(plan.default_verdict(), Verdict::Drop);
-        // AA and BB touch: one element. CC (blocked) is not in the kernel at all.
+        assert_eq!(plan.exception_kind(), ChainKind::Allow);
+        // AA and BB touch: one element. CC (blocked) is not in the kernel at all; the
+        // protected country is in both sets.
         assert_eq!(
-            src4(&plan),
-            [("198.51.100.0/24".to_owned(), ChainKind::Allow)]
+            text4(plan.src4()),
+            [
+                "10.0.0.0/8",
+                "169.254.0.0/16",
+                "172.16.0.0/12",
+                "192.168.0.0/16",
+                "198.51.100.0/24",
+                "203.0.113.0/24"
+            ]
         );
-        assert!(
-            plan.src4()
-                .iter()
-                .all(|(_, kind)| *kind == ChainKind::Allow)
-        );
-        assert_eq!(plan.always4().len(), 1);
+        assert_eq!(text4(plan.always4()), ["203.0.113.0/24"]);
         let names: Vec<&str> = plan.chains().iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, ["allow4", "dflt4", "allow6", "dflt6"]);
         assert!(
@@ -486,14 +524,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(plan.default_verdict(), Verdict::Accept);
-        // Not even the static networks are elements: they are accepted by the default.
-        assert_eq!(
-            plan.src4()
-                .iter()
-                .map(|(range, kind)| (format_range4_nft(*range), *kind))
-                .collect::<Vec<_>>(),
-            [("192.0.2.0/24".to_owned(), ChainKind::Deny)]
-        );
+        assert_eq!(plan.exception_kind(), ChainKind::Deny);
+        // Neither the static networks nor the protected country are elements of `src`: they
+        // are accepted by the default.
+        assert_eq!(text4(plan.src4()), ["192.0.2.0/24"]);
+        assert_eq!(text4(plan.always4()), ["203.0.113.0/24"]);
         let names: Vec<&str> = plan.chains().iter().map(|c| c.name.as_str()).collect();
         assert_eq!(
             names,
@@ -523,12 +558,30 @@ mod tests {
             LogSettings::default(),
         )
         .unwrap();
-        assert_eq!(
-            plan.src4()
-                .iter()
-                .map(|(range, kind)| (format_range4_nft(*range), *kind))
-                .collect::<Vec<_>>(),
-            [("9.0.0.0/8".to_owned(), ChainKind::Deny)]
-        );
+        assert_eq!(text4(plan.src4()), ["9.0.0.0/8"]);
+    }
+
+    #[test]
+    fn a_blocked_country_loses_the_addresses_a_protected_one_lists_too() {
+        // CC also lists the upper half of KR's network.
+        let mut data = rows();
+        if let Some(blocked) = data.countries.get_mut(&cc("CC")) {
+            blocked.v4.push(parse_cidr4("203.0.113.128/25").unwrap());
+            blocked.v4.push(parse_cidr4("198.18.0.0/24").unwrap());
+        }
+        let rules = BTreeMap::from([
+            (cc("AA"), Action::Allow),
+            (cc("BB"), Action::Allow),
+            (cc("CC"), Action::Block),
+        ]);
+        let plan = compile(
+            &data,
+            &rules,
+            &ProtectedCountries::default(),
+            LogSettings::default(),
+        )
+        .unwrap();
+        assert_eq!(plan.default_verdict(), Verdict::Accept);
+        assert_eq!(text4(plan.src4()), ["192.0.2.0/24", "198.18.0.0/24"]);
     }
 }

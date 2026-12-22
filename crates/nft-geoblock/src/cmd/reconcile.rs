@@ -3,7 +3,7 @@
 //! `key: value` lines); exit 3 when the deep check stopped on an error (`deep.error_code` is
 //! set; the document is still `ok:true`, and the operation log's `end` event carries that code),
 //! else 0. A repaired table that still differs when dumped again is the error
-//! `deep_repair_unverified` (`ok:false`, exit 3, `error.detail.mismatched` names the maps).
+//! `deep_repair_unverified` (`ok:false`, exit 3, `error.detail.mismatched` names the sets).
 //! Invariants: `geoblock-ops` returns a report only when the phase-1 table verified; a deep
 //! mismatch is repaired by a full apply that is dumped again, or reported in `deep.error_code`
 //! with the failure; a repair that does not verify is never a report (`schema::HEALTH_RULE`).

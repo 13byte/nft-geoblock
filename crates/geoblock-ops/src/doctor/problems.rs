@@ -4,19 +4,22 @@
 //! policy, kernel not healthy, deep mismatch, a pending policy whose last apply failed and
 //! recorded `last_error`), `warning` (degraded or needs attention, e.g. a pending policy with
 //! no recorded failure) or `info`;
+//! a dataset without usable metadata and, with `--deep`, a damaged bundle are
+//! `dataset_unavailable`; sets that `--deep` could not compare are `kernel_deep_unavailable`;
 //! a dataset is stale after 45 days; the owned input hook must sit at `filter - 5`; any
 //! `ip filter`/`ip6 filter` INPUT rule runs after this tool accepted a packet and can still
 //! drop it (`foreign_input_rule`); a live SSH session whose source the desired policy drops as
 //! a new connection is `ssh_session_blocked` (the session stays, the next login fails); every
 //! missing log file is `log_file_missing` except the update log, which appears with the first
 //! `update`; a file of the 3.0 log pipeline that is still installed is `legacy_log_config`;
-//! a log rate without a limit is `log_rate_unlimited` (`info`: it is the default, and the
-//! owner of an exposed host should know what a flood costs); a `lost` event of the log daemon
-//! among the recent operations is `log_records_lost`.
+//! a log rate without a limit is `log_rate_unlimited`, naming only the unlimited keys (`info`:
+//! only the accept rate is unlimited by default, and the owner of an exposed host should know
+//! what a flood costs); a `lost` event of the log daemon among the recent operations is
+//! `log_records_lost`.
 //! Must not: probe anything.
 
 use geoblock_core::action::Verdict;
-use geoblock_core::compile::plan::MapName;
+use geoblock_core::compile::plan::SetName;
 use geoblock_core::rate::UNLIMITED;
 use geoblock_kernel::verify::KernelState;
 
@@ -138,7 +141,7 @@ pub(crate) fn derive(report: &DoctorReport) -> Vec<Problem> {
             out.push(Problem::new(
                 "kernel_deep_mismatch",
                 Severity::Error,
-                format!("map elements differ: {}", MapName::join(&deep.mismatched)),
+                format!("set elements differ: {}", SetName::join(&deep.mismatched)),
             ));
         }
         if let Some(error) = &deep.error {
@@ -261,8 +264,9 @@ pub(crate) fn derive(report: &DoctorReport) -> Vec<Problem> {
             "log_rate_unlimited",
             Severity::Info,
             format!(
-                "packet logging is not rate limited ({} unset): under a flood every packet \
-                 costs CPU and a record, and the packet logs keep only the most recent records",
+                "packet logging is not rate limited ({} unlimited): under a flood every packet \
+                 logged without a limit costs CPU and a record, and its log keeps only the most \
+                 recent records",
                 unlimited.join(", ")
             ),
         ));

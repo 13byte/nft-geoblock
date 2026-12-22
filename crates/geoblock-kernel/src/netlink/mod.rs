@@ -1,12 +1,11 @@
-//! Contract: read-only nfnetlink client: generation id, set element counts, verdict-map dumps.
-//! Inputs: table and set/map names (family inet); the kernel over a `NETLINK_NETFILTER` socket.
-//! Outputs: the ruleset generation id; a set's `NFTA_SET_COUNT`; a map's closed intervals with
-//! their target (bare chain name for `goto`, `jump <chain>`, `accept`, `drop`, ...), sorted by
-//! first address, plus whether the kernel flagged the dump `NLM_F_DUMP_INTR`.
+//! Contract: read-only nfnetlink client: generation id, set element counts, interval set dumps.
+//! Inputs: table and set names (family inet); the kernel over a `NETLINK_NETFILTER` socket.
+//! Outputs: the ruleset generation id; a set's `NFTA_SET_COUNT`; a set's closed intervals,
+//! sorted by first address, plus whether the kernel flagged the dump `NLM_F_DUMP_INTR`.
 //! A dump whose reply cannot be decoded (overrun, unexpected message, truncated attributes) is
-//! `OutputParse`; one whose elements decode but are not a valid interval map (a catch-all
-//! element, a non-verdict value, a key of the wrong width, inconsistent intervals) is
-//! `MapInvalid`, carrying the interrupted flag of the complete dump.
+//! `OutputParse`; one whose elements decode but are not those of a plain interval set (a catch-all
+//! element, an element that carries data as in a map, a key of the wrong width, inconsistent
+//! intervals) is `SetInvalid`, carrying the interrupted flag of the complete dump.
 //! Invariants: only GET requests are sent. An interrupted dump is NOT restarted here: the kernel
 //! keeps dumping and the caller decides (a digest equal to the expected one cannot come from a
 //! torn dump). `ENOBUFS` restarts the dump with a larger receive buffer (bounded); a truncated
@@ -22,7 +21,7 @@ pub(crate) mod wire;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use geoblock_core::compile::plan::MapName;
+use geoblock_core::compile::plan::SetName;
 use geoblock_core::net::{Range4, Range6};
 use geoblock_core::script::OWNED_TABLE_NAME;
 use netlink_sys::{Socket, SocketAddr, protocols::NETLINK_NETFILTER};
@@ -45,18 +44,18 @@ const EINTR: i32 = 4;
 const EAGAIN: i32 = 11;
 const SEQ: u32 = 1;
 
-/// One IPv4 verdict-map dump.
+/// One dump of an IPv4 interval set.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MapDump4 {
-    pub intervals: Vec<(Range4, String)>,
+pub struct SetDump4 {
+    pub ranges: Vec<Range4>,
     /// The kernel set `NLM_F_DUMP_INTR`: the ruleset changed while dumping.
     pub interrupted: bool,
 }
 
-/// One IPv6 verdict-map dump.
+/// One dump of an IPv6 interval set.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MapDump6 {
-    pub intervals: Vec<(Range6, String)>,
+pub struct SetDump6 {
+    pub ranges: Vec<Range6>,
     pub interrupted: bool,
 }
 
@@ -193,7 +192,7 @@ fn set_count_on(
 }
 
 /// Element count the kernel reports for set `inet <table> <set>` (`NFTA_SET_COUNT`); `None`
-/// when the kernel does not report one. For interval maps (rbtree) kernel 7.3 reports the
+/// when the kernel does not report one. For interval sets (rbtree) kernel 7.3 reports the
 /// number of kernel elements (starts plus interval ends) divided by two, rounded down.
 ///
 /// # Errors
@@ -207,7 +206,7 @@ pub fn set_count(table: &str, set: &str) -> Result<Option<u32>, KernelError> {
 ///
 /// # Errors
 /// As `set_count`, for the first failing set (a missing set is `SetMissing`).
-pub fn owned_set_counts(names: &[MapName]) -> Result<BTreeMap<MapName, Option<u32>>, KernelError> {
+pub fn owned_set_counts(names: &[SetName]) -> Result<BTreeMap<SetName, Option<u32>>, KernelError> {
     let socket = open(SOCKET_BUFFER, RECV_TIMEOUT)?;
     let mut counts = BTreeMap::new();
     for (index, set) in names.iter().enumerate() {
@@ -278,8 +277,8 @@ fn dump_once(
     })
 }
 
-fn invalid_map(set: &str, detail: String, interrupted: bool) -> KernelError {
-    KernelError::MapInvalid {
+fn invalid_set(set: &str, detail: String, interrupted: bool) -> KernelError {
+    KernelError::SetInvalid {
         set: set.to_owned(),
         detail,
         interrupted,
@@ -306,7 +305,7 @@ fn dump_intervals(
                 };
                 return intervals
                     .map(|intervals| (intervals, interrupted))
-                    .map_err(|detail| invalid_map(set, detail, interrupted));
+                    .map_err(|detail| invalid_set(set, detail, interrupted));
             }
             Attempt::Overrun => buffer_size = buffer_size.saturating_mul(2),
         }
@@ -319,50 +318,48 @@ fn dump_intervals(
     })
 }
 
-/// Intervals of an `ipv4_addr : verdict` interval map in table `inet <table>`.
+/// Ranges of an `ipv4_addr` interval set in table `inet <table>`.
 ///
 /// # Errors
-/// `SetMissing`, `Netlink`, `OutputParse` (a reply that cannot be decoded), `MapInvalid` (the
-/// elements decode but are not a valid interval map, e.g. a catch-all element).
-pub fn dump_verdict_map4(table: &str, map: &str) -> Result<MapDump4, KernelError> {
-    let (intervals, interrupted) = dump_intervals(table, map, 4, u128::from(u32::MAX))?;
-    let intervals = intervals
+/// `SetMissing`, `Netlink`, `OutputParse` (a reply that cannot be decoded), `SetInvalid` (the
+/// elements decode but are not those of a plain interval set, e.g. a catch-all element).
+pub fn dump_set4(table: &str, set: &str) -> Result<SetDump4, KernelError> {
+    let (intervals, interrupted) = dump_intervals(table, set, 4, u128::from(u32::MAX))?;
+    let ranges = intervals
         .into_iter()
         .map(
             |interval| match (u32::try_from(interval.first), u32::try_from(interval.last)) {
                 (Ok(first), Ok(last)) => Range4::new(first, last)
-                    .map(|range| (range, interval.target))
-                    .ok_or_else(|| invalid_map(map, "empty range".to_owned(), interrupted)),
-                _ => Err(invalid_map(
-                    map,
+                    .ok_or_else(|| invalid_set(set, "empty range".to_owned(), interrupted)),
+                _ => Err(invalid_set(
+                    set,
                     "IPv4 key out of range".to_owned(),
                     interrupted,
                 )),
             },
         )
         .collect::<Result<_, _>>()?;
-    Ok(MapDump4 {
-        intervals,
+    Ok(SetDump4 {
+        ranges,
         interrupted,
     })
 }
 
-/// Intervals of an `ipv6_addr : verdict` interval map in table `inet <table>`.
+/// Ranges of an `ipv6_addr` interval set in table `inet <table>`.
 ///
 /// # Errors
-/// As `dump_verdict_map4`.
-pub fn dump_verdict_map6(table: &str, map: &str) -> Result<MapDump6, KernelError> {
-    let (intervals, interrupted) = dump_intervals(table, map, 16, u128::MAX)?;
-    let intervals = intervals
+/// As `dump_set4`.
+pub fn dump_set6(table: &str, set: &str) -> Result<SetDump6, KernelError> {
+    let (intervals, interrupted) = dump_intervals(table, set, 16, u128::MAX)?;
+    let ranges = intervals
         .into_iter()
         .map(|interval| {
             Range6::new(interval.first, interval.last)
-                .map(|range| (range, interval.target))
-                .ok_or_else(|| invalid_map(map, "empty range".to_owned(), interrupted))
+                .ok_or_else(|| invalid_set(set, "empty range".to_owned(), interrupted))
         })
         .collect::<Result<_, _>>()?;
-    Ok(MapDump6 {
-        intervals,
+    Ok(SetDump6 {
+        ranges,
         interrupted,
     })
 }

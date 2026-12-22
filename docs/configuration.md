@@ -23,7 +23,11 @@ A setting is resolved in this order, the later one winning:
 `env`); it needs no root. `nft-geoblock doctor` reports the file that was read and the
 protected countries (`config`).
 
-A host without a configuration file behaves exactly as before the file existed.
+A host without a configuration file filters as before the file existed, with three exceptions:
+Cloudflare's published ranges follow the policy of their country, new TCP connections to ports
+published with DNAT are judged by country, and a TCP connection a blocked source opens is
+dropped even when connection tracking would call it established or related. What else a new
+release changes is in [Upgrading](install.md#upgrading).
 
 The units set `GEOBLOCK_VAR_DIR` and `GEOBLOCK_LOG_DIR` explicitly, so those two cannot be
 moved by the file alone (the units' sandbox writes nowhere else).
@@ -72,14 +76,16 @@ has them built in.
 - Default: `unlimited`
 
 Accepted connections: at most this many records per source address and source port
-(`N/sec`, `N/min`, `N/hour`, `N/day`).
+(`N/sec`, `N/min`, `N/hour`, `N/day`), or `unlimited` for a record of every new connection.
 
 **`logging.drop_log_rate`**
 
 - Variable: `GEOBLOCK_DROP_LOG_RATE`
-- Default: `unlimited`
+- Default: `50/sec`
 
-Dropped packets: at most this many records per address family, with a burst of 10.
+Dropped packets: at most this many records per address family, with a burst of 100, or
+`unlimited` for a record of every dropped packet
+(see [Log volume](logs.md#log-volume)).
 
 **`logging.nflog_group`**
 
