@@ -37,7 +37,7 @@ pub enum CoreError {
     InvalidRate(String),
     /// An nft script command that does not address only the owned table.
     ForeignTableInScript(String),
-    /// Two map intervals overlap; the text names both.
+    /// Two set intervals overlap; the text names both.
     OverlappingIntervals(String),
     /// A protected country lacks IPv4 or IPv6 ranges in the dataset (oracle
     /// `_always_allowed_countries`); no table may be built without them.

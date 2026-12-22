@@ -70,6 +70,9 @@ values (client address and port, server address and port) are an established TCP
 
 `nft-geoblock doctor` lists the sources of the live sessions with the verdict of the current
 policy (`ssh.sessions`) and reports `ssh_session_blocked` for one that could not log in again.
+When a source cannot be looked up because the active dataset is damaged, `ssh.sessions_error`
+holds the cause and the problem is `ssh_sessions_unknown` (severity `error`): until the dataset
+is repaired every policy command without `--allow-lockout` fails for the same reason.
 
 ## SSH ports and the rescue table
 
@@ -90,11 +93,31 @@ installs a rescue table instead:
   has no chain `early`, so such a TCP port is open to every country until the policy is
   restored.
 
-With an invalid configuration file boot installs neither the policy nor the rescue table (see
-[The file is strict](configuration.md#the-file-is-strict)).
+With an invalid configuration file (see
+[The file is strict](configuration.md#the-file-is-strict)), or an invalid `GEOBLOCK_*` variable
+or program path, boot cannot know the policy and installs the rescue table too. Until the
+configuration is fixed that table stays, and it accepts only the sshd ports, established
+connections, loopback and the private networks.
 
-`nft-geoblock doctor` reports this state, and `nft-geoblock reconcile` replaces the rescue
-table with the policy once the cause is fixed.
+Of such a file boot still uses every `paths` and `programs` entry that is valid on its own,
+below the environment as always, and writes the operation log where `paths.log_dir` says. Which
+sshd it asks for the ports:
+
+- The one `GEOBLOCK_SSHD` names, when that variable is set and not empty; else the one
+  `programs.sshd` names.
+- None, when the configured one is not a usable program path, or when the file leaves unclear
+  which one is meant: `programs` is not a table or holds an unknown key, a key `sshd` stands
+  anywhere but directly in `[programs]`, or the file is not TOML and a line begins with the
+  key `sshd` (or `programs.sshd`). Boot then installs nothing and fails. A `GEOBLOCK_SSHD`
+  settles every doubt about the file.
+- The built-in `/usr/sbin/sshd`, when neither names one. That is also the case when no file is
+  found, when others can write the file, when it is refused for another reason (its owner, its
+  size) or cannot be read, and when it is not TOML and has no such line.
+
+`nft-geoblock doctor` reports the rescue table, except while the configuration file is invalid:
+then `doctor` fails with `invalid_config` like every other command. `nft-geoblock reconcile`
+(the timer runs it about every minute) replaces the rescue table with the policy once the cause
+is fixed.
 
 When the sshd ports cannot be determined, boot installs nothing and fails, leaving the host
 unfiltered rather than unreachable.

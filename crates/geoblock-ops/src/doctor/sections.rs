@@ -1,5 +1,6 @@
 //! Contract: the section types of the `doctor` document.
-//! Inputs: none (data shapes). Outputs: serde structs, each with `ok` and `error` first.
+//! Inputs: none (data shapes). Outputs: serde structs, each with `ok` and `error` first
+//! (`SshSection` holds two independent probes and has `sessions_error` for the second).
 //! Invariants: every section can be built empty (`Default`) so a failed probe still yields a
 //! complete document; maps are `BTreeMap` for deterministic output.
 //! Must not: hold behaviour beyond trivial constructors.
@@ -172,8 +173,12 @@ pub struct SshSection {
     pub error: Option<String>,
     pub ports: Vec<u16>,
     /// The sources of the live SSH sessions of this host, each with the verdict the desired
-    /// policy gives a new connection from it (empty when the policy cannot be computed).
+    /// policy gives a new connection from it (empty when the policy cannot be computed, and
+    /// when `sessions_error` is set).
     pub sessions: Vec<SessionVerdict>,
+    /// Why the live sessions could not be judged although the policy could be computed: a
+    /// source needs a country lookup and the active dataset cannot be read.
+    pub sessions_error: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]

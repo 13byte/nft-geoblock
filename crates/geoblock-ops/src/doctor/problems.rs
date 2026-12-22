@@ -2,14 +2,16 @@
 //! Inputs: a `DoctorReport` with its sections filled. Outputs: problems in section order.
 //! Invariants: severities are `error` (the firewall or its state is broken: database, dataset,
 //! policy, kernel not healthy, deep mismatch, a pending policy whose last apply failed and
-//! recorded `last_error`), `warning` (degraded or needs attention, e.g. a pending policy with
-//! no recorded failure) or `info`;
+//! recorded `last_error`, live SSH sessions that cannot be judged), `warning` (degraded or needs
+//! attention, e.g. a pending policy with no recorded failure) or `info`;
 //! a dataset without usable metadata and, with `--deep`, a damaged bundle are
 //! `dataset_unavailable`; sets that `--deep` could not compare are `kernel_deep_unavailable`;
 //! a dataset is stale after 45 days; the owned input hook must sit at `filter - 5`; any
 //! `ip filter`/`ip6 filter` INPUT rule runs after this tool accepted a packet and can still
 //! drop it (`foreign_input_rule`); a live SSH session whose source the desired policy drops as
-//! a new connection is `ssh_session_blocked` (the session stays, the next login fails); every
+//! a new connection is `ssh_session_blocked` (the session stays, the next login fails); live
+//! sessions whose sources cannot be looked up in the active dataset are `ssh_sessions_unknown`
+//! (the SSH pre-check of a policy command fails for the same reason); every
 //! missing log file is `log_file_missing` except the update log, which appears with the first
 //! `update`; a file of the 3.0 log pipeline that is still installed is `legacy_log_config`;
 //! a log rate without a limit is `log_rate_unlimited`, naming only the unlimited keys (`info`:
@@ -206,6 +208,16 @@ pub(crate) fn derive(report: &DoctorReport) -> Vec<Problem> {
             "ssh_ports_unknown",
             Severity::Warning,
             error.clone(),
+        ));
+    }
+    if let Some(error) = &report.ssh.sessions_error {
+        out.push(Problem::new(
+            "ssh_sessions_unknown",
+            Severity::Error,
+            format!(
+                "the live SSH sessions cannot be looked up in the active dataset, so every policy \
+                 command without --allow-lockout fails: {error}"
+            ),
         ));
     }
     for session in report

@@ -3,7 +3,7 @@
 //! runtime-state keys and the operation log.
 //! Inputs/outputs: see each module. Invariants: on-disk formats are the oracle's,
 //! so either implementation can read what the other wrote; the clock is only read in `clock`.
-//! Must not: spawn processes (tests excepted, to run the oracle), touch the kernel.
+//! Must not: spawn processes, touch the kernel.
 
 #![forbid(unsafe_code)]
 

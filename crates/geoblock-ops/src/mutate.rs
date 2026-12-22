@@ -317,12 +317,11 @@ pub fn apply_request(
     let phase1 = match reconcile_locked(ctx, &mut store, &lock, oplog, options, now) {
         Ok(phase1) => phase1,
         Err(error) => {
-            return Err(OpsError::SavedNotApplied {
-                revision: outcome.revision_new,
-                dataset_sha256: None,
-                cause_code: error.code(),
-                cause: error.to_string(),
-            });
+            return Err(OpsError::saved_not_applied(
+                outcome.revision_new,
+                None,
+                &error,
+            ));
         }
     };
     let apply = phase1.report.apply;

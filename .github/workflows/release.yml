@@ -3,7 +3,8 @@ name: release
 # A version tag builds the static binaries, packages them and publishes a GitHub release:
 #   nft-geoblock-x86_64-unknown-linux-musl.tar.gz, nft-geoblock-aarch64-unknown-linux-musl.tar.gz,
 #   install.sh, SHA256SUMS.
-# A pull request that touches what a release is made of runs the same build and the install
+# A pull request that touches what a release is made of (the paths below; the documents in the
+# archive are not among them) runs the same build and the install
 # tests (tests/release: the archive and install.sh; tests/install: the README on a fresh
 # Debian with systemd, so each static binary has run under the units' sandbox), and
 # publishes nothing.

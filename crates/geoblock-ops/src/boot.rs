@@ -1,8 +1,12 @@
 //! Contract: `boot_restore`: install the policy at boot, or the rescue table when it cannot be
-//! built and no table exists (the `rescue` transaction of `geoblock_core::compile::render`).
-//! Inputs: `Ctx`, `OpLog`, `now`. Outputs: `BootReport` (`Full`/`None`/`Policy` with the apply
+//! built and no table exists (the `rescue` transaction of `geoblock_core::compile::render`);
+//! `boot_rescue`: the same rescue when the configuration could not be loaded, so that the
+//! policy settings are unknown.
+//! Inputs: `Ctx`, `OpLog`, `now`; for `boot_rescue` the context `Ctx::for_boot_rescue` and the
+//! configuration error (that context fails, and nothing is installed, when the configured sshd
+//! cannot be told or run: the ports are unknown then). Outputs: `BootReport` (`Full`/`None` with the apply
 //! report, or `Rescue` with `degraded: true`).
-//! Invariants: the caller ensures root (`admin boot-restore` needs root); the owned table's presence is read first (an unreadable kernel
+//! Invariants of `boot_restore`: the caller ensures root (`admin boot-restore` needs root); the owned table's presence is read first (an unreadable kernel
 //! counts as present); then the writer lock (30 s), the store and `reconcile_locked`
 //! (`force_full` when absent). After a failure on that path the presence is read again (an
 //! apply may have committed before a later step failed). ANY failure on that path (lock other
@@ -18,10 +22,19 @@
 //! nothing was enforced before and a live session would be locked out, so the host stays as
 //! it is until the operator allows the source or runs `reconcile --allow-lockout`); with a table PRESENT the table is left untouched and the error returned; a
 //! failed rescue install is `RescueFailed`.
+//! Invariants of `boot_rescue`: with a table PRESENT (an unreadable kernel counts as present)
+//! nothing is touched and the configuration error is returned. With the table absent the
+//! writer lock is taken as above and the presence read again; `lock_busy`, or a table another
+//! writer installed meanwhile, returns the configuration error and installs nothing. Otherwise
+//! it is the rescue described above (one implementation, `rescue`), with one difference: the
+//! outcome is in the operation log and the report only. The policy database is never opened:
+//! what the configuration says about it cannot be relied on. The rescue table stays until
+//! the file is fixed; the next `reconcile` then replaces it with the policy.
 //! Timing: every path ends within the sum of its step timeouts, below the unit's
 //! `TimeoutStartSec` (`unit_limits`).
 //! Must not: replace a present table after a failed reconcile; install a rescue table without
-//! a management port (`ManagementPorts` cannot be empty).
+//! a management port (`ManagementPorts` cannot be empty); open the policy database in
+//! `boot_rescue`.
 
 use std::time::{Duration, Instant};
 
@@ -134,6 +147,36 @@ pub fn boot_restore(ctx: &Ctx, oplog: &mut OpLog, now: UtcSecond) -> Result<Boot
     {
         return Err(error);
     }
+    rescue(ctx, oplog, &error, |oplog, status, detail, cause| {
+        record_boot_failure(ctx, oplog, &lock, status, detail, cause, now);
+    })
+}
+
+/// Install the rescue table at boot after the configuration could not be loaded (`error`),
+/// when no table exists (see the module contract). `ctx` is `Ctx::for_boot_rescue`.
+pub fn boot_rescue(ctx: &Ctx, oplog: &mut OpLog, error: OpsError) -> Result<BootReport, OpsError> {
+    if table_present(ctx) {
+        return Err(error);
+    }
+    // Held until the rescue table is in place. A lock that cannot be taken for another reason
+    // than a busy writer does not keep the host unfiltered.
+    let lock = WriterLock::acquire(&ctx.settings, Some(MUTATION_LOCK_TIMEOUT));
+    if matches!(&lock, Err(StateError::LockBusy { .. })) || table_present(ctx) {
+        return Err(error);
+    }
+    // Nothing is recorded: the configuration that names the database is not usable as a whole.
+    rescue(ctx, oplog, &error, |_, _, _, _| {})
+}
+
+/// Install the rescue table because of `error`; the caller found the table absent and no other
+/// writer at work. `record` gets the outcome (firewall status, its detail, the cause), except
+/// when the install itself fails.
+fn rescue(
+    ctx: &Ctx,
+    oplog: &mut OpLog,
+    error: &OpsError,
+    record: impl FnOnce(&mut OpLog, &str, &str, &str),
+) -> Result<BootReport, OpsError> {
     let cause = format!("{}: {error}", error.code().as_str());
     let started = Instant::now();
     let ports = match sshd::effective_ports(&ctx.programs) {
@@ -151,7 +194,7 @@ pub fn boot_restore(ctx: &Ctx, oplog: &mut OpLog, now: UtcSecond) -> Result<Boot
                     ports: &[],
                 },
             );
-            record_boot_failure(ctx, oplog, &lock, "unattached", &detail, &cause, now);
+            record(oplog, "unattached", &detail, &cause);
             return Err(OpsError::RescueFailed(detail));
         }
     };
@@ -169,7 +212,7 @@ pub fn boot_restore(ctx: &Ctx, oplog: &mut OpLog, now: UtcSecond) -> Result<Boot
     );
     rescued?;
     let detail = format!("rescue: {cause}");
-    record_boot_failure(ctx, oplog, &lock, "drift", &detail, &cause, now);
+    record(oplog, "drift", &detail, &cause);
     Ok(BootReport {
         mode: ApplyMode::Rescue,
         degraded: true,

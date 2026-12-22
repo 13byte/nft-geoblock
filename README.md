@@ -242,7 +242,8 @@ drop_log_rate = "30/min"
 
 - `nft-geoblock config` prints every effective value with its source; it needs no root.
 - The file is strict: an unknown key or an invalid value is an error, and no command that
-  reads the file runs until it is fixed.
+  reads the file runs until it is fixed; a boot then installs the
+  [rescue table](#ssh-ports-and-the-rescue-table).
 - Every key, its `GEOBLOCK_*` variable, its default and its meaning:
   [docs/configuration.md](docs/configuration.md).
 
@@ -306,8 +307,9 @@ check. What counts as a session and when it is checked:
 ## SSH ports and the rescue table
 
 The tool never configures a management port; it reads the ports from `sshd -T`. When boot
-cannot apply the stored policy, it installs a rescue table that keeps the sshd ports open,
-except with an invalid configuration file, when it installs no table at all:
+cannot apply the stored policy, or cannot read the configuration file, it installs a rescue
+table that accepts only the sshd ports, established connections, loopback and the private
+networks. After an invalid configuration file that table stays until the file is fixed:
 [docs/ssh.md](docs/ssh.md#ssh-ports-and-the-rescue-table).
 
 ## Documentation

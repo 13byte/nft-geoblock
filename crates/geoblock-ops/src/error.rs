@@ -4,10 +4,13 @@
 //! `Code` (wrapped errors return the inner crate's code), a `class()` and structured `detail()`.
 //! Invariants: `class()` is `Code::class`, one exhaustive match over every code of every crate;
 //! `Code::all()` is built from the inner crates' `Code::ALL` and this crate's own codes; a `DatasetError::Core`/`State` is unwrapped into `OpsError::Core`/`State`
-//! on conversion, so the inner code reaches the caller.
+//! on conversion, so the inner code reaches the caller; a `SavedNotApplied` is made from its
+//! cause by `OpsError::saved_not_applied`, whose text claims nothing the failed apply does not
+//! prove (not that nothing was changed, nor which table the kernel holds).
 //! Must not: box foreign errors, panic, or hide the inner error's text.
 
 use core::fmt;
+use std::collections::BTreeSet;
 
 use geoblock_core::canon::Sha256Hex;
 use geoblock_core::compile::plan::SetName;
@@ -299,6 +302,26 @@ impl OpsError {
         self.code().class()
     }
 
+    /// `SavedNotApplied` for the reconcile failure `error` after the policy was stored (at
+    /// `revision`) or the dataset `dataset_sha256` was published.
+    pub(crate) fn saved_not_applied(
+        revision: u64,
+        dataset_sha256: Option<Sha256Hex>,
+        error: &OpsError,
+    ) -> OpsError {
+        let cause = match error {
+            // The refusal alone would say that nothing was changed.
+            Self::SshLockout { sessions } => lockout_text(sessions, ""),
+            other => other.to_string(),
+        };
+        Self::SavedNotApplied {
+            revision,
+            dataset_sha256,
+            cause_code: error.code(),
+            cause,
+        }
+    }
+
     /// Structured extras; `{}` when there are none.
     #[must_use]
     pub fn detail(&self) -> Value {
@@ -326,6 +349,34 @@ impl OpsError {
             _ => json!({}),
         }
     }
+}
+
+/// The text of an SSH pre-check refusal: the sessions and the ways out. `outcome` follows the
+/// sentence that names the sessions (`"; nothing was changed"`, or nothing).
+fn lockout_text(sessions: &[LockedOutSession], outcome: &str) -> String {
+    let sources: Vec<String> = sessions
+        .iter()
+        .map(|session| match session.country {
+            Some(code) => format!("{} ({code})", session.address),
+            None => format!("{} (no country)", session.address),
+        })
+        .collect();
+    let countries: BTreeSet<CountryCode> = sessions.iter().filter_map(|s| s.country).collect();
+    let allow = if countries.is_empty() {
+        String::new()
+    } else {
+        let commands: Vec<String> = countries
+            .iter()
+            .map(|code| format!("nft-geoblock allow {code}"))
+            .collect();
+        format!("Allow the source first ({}), or ", commands.join(", "))
+    };
+    format!(
+        "refused: new SSH connections from {} would be dropped, and a live SSH session of this \
+         host comes from there{outcome}. {allow}repeat with --allow-lockout to apply anyway (the \
+         established session stays open, new connections from there are dropped)",
+        sources.join(", ")
+    )
 }
 
 impl fmt::Display for OpsError {
@@ -359,8 +410,8 @@ impl fmt::Display for OpsError {
                 }
                 write!(
                     f,
-                    " but not applied: {cause}; the previous kernel table stays active, fix the \
-                     cause and run nft-geoblock reconcile"
+                    " but not applied: {cause}; fix the cause and run nft-geoblock reconcile \
+                     (nft-geoblock status shows what the kernel enforces)"
                 )
             }
             Self::RescueFailed(text) => {
@@ -374,38 +425,7 @@ impl fmt::Display for OpsError {
                 SetName::join(sets)
             ),
             Self::SshLockout { sessions } => {
-                let mut countries: Vec<CountryCode> =
-                    sessions.iter().filter_map(|s| s.country).collect();
-                countries.sort_unstable();
-                countries.dedup();
-                f.write_str("refused: new SSH connections from ")?;
-                for (index, session) in sessions.iter().enumerate() {
-                    if index > 0 {
-                        f.write_str(", ")?;
-                    }
-                    match session.country {
-                        Some(code) => write!(f, "{} ({code})", session.address)?,
-                        None => write!(f, "{} (no country)", session.address)?,
-                    }
-                }
-                f.write_str(
-                    " would be dropped, and a live SSH session of this host comes from there; \
-                     nothing was changed. ",
-                )?;
-                if !countries.is_empty() {
-                    f.write_str("Allow the source first (")?;
-                    for (index, code) in countries.iter().enumerate() {
-                        if index > 0 {
-                            f.write_str(", ")?;
-                        }
-                        write!(f, "nft-geoblock allow {code}")?;
-                    }
-                    f.write_str("), or ")?;
-                }
-                f.write_str(
-                    "repeat with --allow-lockout to apply anyway (the established session \
-                     stays open, new connections from there are dropped)",
-                )
+                f.write_str(&lockout_text(sessions, "; nothing was changed"))
             }
         }
     }

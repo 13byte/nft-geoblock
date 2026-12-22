@@ -3,9 +3,10 @@
 //! Inputs: `geoblock-ops`/`geoblock-kernel` report structs constructed here; goldens under
 //! `tests/golden/<case>.json` (one envelope line) and `<case>.txt` (text mode).
 //! Invariants: each case checks both modes and the exit code; `GEOBLOCK_BLESS=1` rewrites the
-//! files instead of comparing; every documented command except `help`, `schema` and `logs`
+//! files instead of comparing; every documented command except `help`, `schema`, `logs`
 //! (whose output is the help text, the generated schema document checked by
-//! `scripts/check-docs.sh`, and JSON lines tested in the crate) has a case.
+//! `scripts/check-docs.sh`, and JSON lines tested in the crate) and `logd` (which runs until it
+//! is stopped and prints no document) has a case.
 //! Must not: depend on the host, the time or the environment (besides `GEOBLOCK_BLESS`).
 
 #![allow(clippy::unwrap_used, clippy::panic)]
@@ -787,6 +788,7 @@ fn doctor_report() -> geoblock_ops::DoctorReport {
                     verdict: Verdict::Drop,
                 },
             ],
+            sessions_error: None,
         },
         log_pipeline: LogPipelineSection {
             ok: true,

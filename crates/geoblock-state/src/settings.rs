@@ -3,10 +3,10 @@
 //! is not read here: `config` lowers it into the same variables, below the environment's.
 //! Inputs: a map of variable names to values (`from_map`, pure).
 //! Outputs: `Settings` with public fields; defaults and derivations follow the oracle's
-//! `settings.py`, `locking.py`, `policy.py` and `main.py` exactly (a derived default follows the
-//! *resolved* value of the path it is derived from, as in Python), except the log layout, which
-//! is this tool's own: every log lives in one directory, `GEOBLOCK_LOG_DIR`; no `GEOIP_*`
-//! variable of the oracle is read.
+//! `settings.py`, `locking.py`, `policy.py` and `main.py` (a derived default follows the
+//! *resolved* value of the path it is derived from, as in Python), except the deep interval, the
+//! log rates, the IPv4 address ceiling and the log layout, which are this tool's own: every log
+//! lives in one directory, `GEOBLOCK_LOG_DIR`; no `GEOIP_*` variable of the oracle is read.
 //! Invariants: numbers are Rust `f64`/`i64`/`u64` text after trimming whitespace (`inf` and
 //! `nan` included); an unusable lock timeout, threshold, ceiling or protected-country list is
 //! `InvalidSetting`, an unusable deep interval falls back to its default. The log settings:
@@ -27,6 +27,7 @@
 //! Must not: mutate the environment, touch the file system, read the clock.
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -94,8 +95,9 @@ pub struct SanityLimits {
 }
 
 impl SanityLimits {
-    /// The built-in limits of `code`: the oracle's for `KR`, none for any other country (the
-    /// numbers describe one country's address space and say nothing about another's).
+    /// The built-in limits of `code`: for `KR` the oracle's minimum of ranges and this tool's
+    /// own address ceiling, none for any other country (the numbers describe one country's
+    /// address space and say nothing about another's).
     #[must_use]
     pub fn builtin(code: CountryCode) -> Self {
         if code == KR {
@@ -151,7 +153,7 @@ pub struct Settings {
     /// `<lock_dir>/maintenance.lock`.
     pub lock_file: PathBuf,
     /// `GEOBLOCK_OPS_LOG_FILE` (default `<log_dir>/ops.jsonl`), written by this tool: the events
-    /// of every command except `update`.
+    /// of every command that changes something, except `update`, and of the log daemon.
     pub ops_log_file: PathBuf,
     /// `GEOBLOCK_UPDATE_LOG_FILE` (default `<log_dir>/update.jsonl`), written by this tool: the
     /// events of `update`.
@@ -185,6 +187,14 @@ fn path_or(
     default: impl FnOnce() -> PathBuf,
 ) -> PathBuf {
     env.get(name).map_or_else(default, PathBuf::from)
+}
+
+/// The text of the process variable `name`; one that is not UTF-8 is `InvalidSetting`.
+pub fn variable_text(name: &str, value: &OsStr) -> Result<String, StateError> {
+    value
+        .to_str()
+        .map(str::to_owned)
+        .ok_or_else(|| invalid(name, &value.to_string_lossy()))
 }
 
 fn invalid(name: &str, value: &str) -> StateError {

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Contract: the single entry point for everything kernel-changing in tests/netns.
+# Contract: the entry point for everything kernel-changing in tests/netns, except the `kernel`
+#   suite, which calls `unshare` itself (tests/netns/kernel/run.sh).
 #   Purpose: re-execute `<script> [args...]` in a fresh network AND mount namespace
 #     (`unshare --net --mount --propagation private --fork`), so iptables/ipset/nft state,
 #     sysctls, interfaces and mounts made by the script die with it and never reach the host.

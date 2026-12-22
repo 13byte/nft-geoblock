@@ -2,7 +2,8 @@
 //! Inputs: the process variables (to locate the file), the file's text.
 //! Outputs: `Loaded` (where the file is, whether it exists, its settings lowered into variable
 //! names and values) and `Loaded::variables`, the map `Settings::from_map` and
-//! `geoblock_kernel::Programs::from_map` resolve from: built-in default < file < environment.
+//! `geoblock_kernel::Programs::from_map` resolve from: built-in default < file < environment;
+//! `rescue_variables`, for the boot rescue only, after `load` or what is resolved from it failed.
 //! Location: `GEOBLOCK_CONFIG` when set (the file must then exist); else
 //! `/etc/nft-geoblock/config.toml` when the state directory is the default one (`GEOBLOCK_VAR_DIR`
 //! unset or `/var/lib/nft-geoblock`), else `<GEOBLOCK_VAR_DIR>/config.toml`, so pointing only the
@@ -16,7 +17,14 @@
 //! the effective user and not writable by group or others (it decides which sources are
 //! always accepted and which programs a privileged run executes). `KEYS` lists every fixed
 //! key with its variable, in documentation order; the per-country sanity keys are
-//! `sanity_keys`.
+//! `sanity_keys`. `rescue_variables` reads the file under the same trust check and size limit,
+//! and is lenient in one way: of a file that parses as TOML it takes every `paths` and
+//! `programs` entry that is valid on its own, whatever else is wrong; any other file yields
+//! nothing. What leaves unclear which sshd a trusted file means is an error, because no other
+//! sshd may be asked for the ports to keep open: an invalid `programs.sshd`, `programs` that is
+//! no table or holds an unknown key, a key `sshd` anywhere but there, and in a file that is not TOML
+//! a line that sets `sshd` or `programs.sshd`. A `GEOBLOCK_SSHD` that is not empty settles it,
+//! and then none of these is an error.
 //! Must not: read the environment itself, resolve settings (that is `Settings::from_map`),
 //! write anything.
 
@@ -42,6 +50,8 @@ pub const DEFAULT_CONFIG_PATH: &str = "/etc/nft-geoblock/config.toml";
 pub const CONFIG_FILE_NAME: &str = "config.toml";
 /// The key of the protected-country list.
 pub const PROTECTED_COUNTRIES_KEY: &str = "protected_countries";
+/// The variable naming sshd, whose ports the boot rescue keeps open.
+pub const SSHD_VAR: &str = "GEOBLOCK_SSHD";
 /// Largest configuration file that is read.
 const MAX_CONFIG_BYTES: u64 = 1 << 20;
 
@@ -188,9 +198,15 @@ pub const KEYS: [Key; 25] = [
     ),
     key("paths", "proc_dir", "GEOBLOCK_PROC_DIR", Kind::Path),
     key("programs", "nft", "GEOBLOCK_NFT", Kind::Path),
-    key("programs", "sshd", "GEOBLOCK_SSHD", Kind::Path),
+    key("programs", "sshd", SSHD_VAR, Kind::Path),
     key("programs", "systemctl", "GEOBLOCK_SYSTEMCTL", Kind::Path),
 ];
+
+/// The keys the boot rescue uses: where the state and the logs are, and which programs to run.
+pub fn rescue_keys() -> impl Iterator<Item = &'static Key> {
+    KEYS.iter()
+        .filter(|key| matches!(key.table, "paths" | "programs"))
+}
 
 /// The two sanity keys of `code` with their variables: `dataset.sanity.<CC>.min_ipv4_ranges`
 /// and `dataset.sanity.<CC>.max_ipv4_addresses`.
@@ -247,6 +263,28 @@ fn country(key: &str, text: &str) -> Result<CountryCode, String> {
     CountryCode::from_canonical(text).map_err(|_| {
         format!("{key}: {text:?} is not a country code (two upper-case letters, such as \"KR\")")
     })
+}
+
+/// The document `text` holds, or the TOML parser's message with its line.
+fn document(text: &str) -> Result<Table, String> {
+    text.parse().map_err(|error: toml::de::Error| {
+        // The parser's message carries the line and a source excerpt; keep it on one line.
+        let message = error.message().to_owned();
+        match error.span() {
+            Some(span) => {
+                let line = text[..span.start.min(text.len())].matches('\n').count() + 1;
+                format!("line {line}: {message}")
+            }
+            None => message,
+        }
+    })
+}
+
+/// The fixed key `name` of the table `section`.
+fn fixed_key(section: &str, name: &str) -> Result<&'static Key, String> {
+    KEYS.iter()
+        .find(|spec| spec.table == section && spec.name == name)
+        .ok_or_else(|| format!("unknown key {section}.{name}"))
 }
 
 /// The `protected_countries` array: at least one code, none twice.
@@ -384,17 +422,7 @@ impl ConfigFile {
     /// Parse and validate the text of a configuration file (see the module contract). The
     /// error is one line naming the key, or the TOML parser's message with its position.
     pub fn parse(text: &str) -> Result<Self, String> {
-        let document: Table = text.parse().map_err(|error: toml::de::Error| {
-            // The parser's message carries the line and a source excerpt; keep it on one line.
-            let message = error.message().to_owned();
-            match error.span() {
-                Some(span) => {
-                    let line = text[..span.start.min(text.len())].matches('\n').count() + 1;
-                    format!("line {line}: {message}")
-                }
-                None => message,
-            }
-        })?;
+        let document = document(text)?;
         let mut variables = BTreeMap::new();
         let codes = document
             .get(PROTECTED_COUNTRIES_KEY)
@@ -414,10 +442,7 @@ impl ConfigFile {
                 "dataset" => dataset(value, &protected_set, &mut variables)?,
                 section if KEYS.iter().any(|spec| spec.table == section) => {
                     for (name, value) in table(section, value)? {
-                        let spec = KEYS
-                            .iter()
-                            .find(|spec| spec.table == section && spec.name == name)
-                            .ok_or_else(|| format!("unknown key {section}.{name}"))?;
+                        let spec = fixed_key(section, name)?;
                         variables.insert(spec.var.to_owned(), fixed(spec, value)?);
                     }
                 }
@@ -503,26 +528,21 @@ fn refusal(is_file: bool, owner: u32, mode: u32, euid: u32) -> Option<String> {
     None
 }
 
-/// Locate, check and parse the configuration file (see the module contract).
-///
-/// # Errors
-/// `InvalidConfig` with the file's path: a file named by `GEOBLOCK_CONFIG` that does not
-/// exist, a file that cannot be read or trusted, and every parse or validation error.
-pub fn load(env: &BTreeMap<String, String>) -> Result<Loaded, StateError> {
-    let (path, explicit) = locate(env);
-    let invalid = |message: String| StateError::InvalidConfig {
-        path: path.clone(),
+fn invalid_config(path: &Path, message: String) -> StateError {
+    StateError::InvalidConfig {
+        path: path.to_owned(),
         message,
-    };
-    let meta = match std::fs::metadata(&path) {
+    }
+}
+
+/// The content of the file at `path`, once it may be trusted; `None` when there is none and
+/// `GEOBLOCK_CONFIG` did not name it (`explicit`).
+fn read(path: &Path, explicit: bool) -> Result<Option<Vec<u8>>, StateError> {
+    let invalid = |message: String| invalid_config(path, message);
+    let meta = match std::fs::metadata(path) {
         Ok(meta) => meta,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound && !explicit => {
-            return Ok(Loaded {
-                path,
-                explicit,
-                present: false,
-                file: ConfigFile::default(),
-            });
+            return Ok(None);
         }
         Err(error) => return Err(invalid(error.to_string())),
     };
@@ -535,14 +555,149 @@ pub fn load(env: &BTreeMap<String, String>) -> Result<Loaded, StateError> {
             "it is larger than {MAX_CONFIG_BYTES} bytes"
         )));
     }
-    let text = std::fs::read_to_string(&path).map_err(|error| invalid(error.to_string()))?;
-    let file = ConfigFile::parse(&text).map_err(invalid)?;
+    std::fs::read(path)
+        .map(Some)
+        .map_err(|error| invalid(error.to_string()))
+}
+
+fn utf8(bytes: &[u8]) -> Result<&str, String> {
+    std::str::from_utf8(bytes).map_err(|error| error.to_string())
+}
+
+/// Locate, check and parse the configuration file (see the module contract).
+///
+/// # Errors
+/// `InvalidConfig` with the file's path: a file named by `GEOBLOCK_CONFIG` that does not
+/// exist, a file that cannot be read or trusted, and every parse or validation error.
+pub fn load(env: &BTreeMap<String, String>) -> Result<Loaded, StateError> {
+    let (path, explicit) = locate(env);
+    let content = read(&path, explicit)?;
+    let file = match &content {
+        Some(bytes) => utf8(bytes)
+            .and_then(ConfigFile::parse)
+            .map_err(|message| invalid_config(&path, message))?,
+        None => ConfigFile::default(),
+    };
     Ok(Loaded {
         path,
         explicit,
-        present: true,
+        present: content.is_some(),
         file,
     })
+}
+
+/// Where `value` (at `key`) holds a key `sshd`.
+fn sshd_within(key: &str, value: &Value) -> Option<String> {
+    match value {
+        Value::Table(table) => table.iter().find_map(|(name, value)| {
+            let key = format!("{key}.{name}");
+            if name == "sshd" {
+                Some(key)
+            } else {
+                sshd_within(&key, value)
+            }
+        }),
+        Value::Array(items) => items.iter().find_map(|item| sshd_within(key, item)),
+        _ => None,
+    }
+}
+
+/// Fails when it is unclear which sshd `document` means (see the module contract).
+fn check_sshd(document: &Table) -> Result<(), String> {
+    for (section, value) in document {
+        let misplaced = if section == "programs" {
+            let mut misplaced = None;
+            for (name, value) in table(section, value)? {
+                let spec = fixed_key(section, name)?;
+                if spec.var == SSHD_VAR {
+                    fixed(spec, value)?;
+                } else {
+                    misplaced = misplaced.or_else(|| sshd_within(&spec.dotted(), value));
+                }
+            }
+            misplaced
+        } else if section == "sshd" {
+            Some(section.clone())
+        } else {
+            sshd_within(section, value)
+        };
+        if let Some(key) = misplaced {
+            return Err(format!(
+                "unknown key {key} (sshd is a key of the table [programs])"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Whether `line`, of a file that is not TOML, begins with the key `sshd` or `programs.sshd`,
+/// each part bare or quoted, and a blank or `=` after it.
+fn sets_sshd(line: &str) -> bool {
+    const BLANKS: [char; 2] = [' ', '\t'];
+    let part = |text: &str, name: &str| -> Option<String> {
+        ["", "\"", "'"].iter().find_map(|quote| {
+            text.strip_prefix(&format!("{quote}{name}{quote}"))
+                .map(str::to_owned)
+        })
+    };
+    let line = line.trim_start_matches(BLANKS);
+    let key = part(line, "programs")
+        .and_then(|rest| {
+            let name = rest.trim_start_matches(BLANKS).strip_prefix('.')?;
+            Some(name.trim_start_matches(BLANKS).to_owned())
+        })
+        .unwrap_or_else(|| line.to_owned());
+    part(&key, "sshd").is_some_and(|rest| rest.starts_with([' ', '\t', '=']))
+}
+
+/// What the boot rescue can use of the file `env` locates (see the module contract): the
+/// variables of its valid `rescue_keys`; none when the file is absent, cannot be read or
+/// trusted, or is not TOML (`load` reports why).
+///
+/// # Errors
+/// `InvalidConfig` when `env` holds no `GEOBLOCK_SSHD` (or an empty one) and it is unclear
+/// which sshd the file means.
+pub fn rescue_variables(
+    env: &BTreeMap<String, String>,
+) -> Result<BTreeMap<String, String>, StateError> {
+    let (path, explicit) = locate(env);
+    let mut variables = BTreeMap::new();
+    let Ok(Some(content)) = read(&path, explicit) else {
+        return Ok(variables);
+    };
+    let sshd_is_set = env.get(SSHD_VAR).is_some_and(|value| !value.is_empty());
+    let document = match utf8(&content).and_then(document) {
+        Ok(document) => document,
+        Err(message) => {
+            let text = String::from_utf8_lossy(&content);
+            return match text.lines().position(sets_sshd) {
+                Some(index) if !sshd_is_set => Err(invalid_config(
+                    &path,
+                    format!(
+                        "{message}; the file is not TOML, so the sshd of line {} is unclear",
+                        index + 1
+                    ),
+                )),
+                _ => Ok(variables),
+            };
+        }
+    };
+    if !sshd_is_set {
+        check_sshd(&document).map_err(|message| invalid_config(&path, message))?;
+    }
+    for spec in rescue_keys() {
+        let Some(value) = document
+            .get(spec.table)
+            .and_then(|section| section.get(spec.name))
+        else {
+            continue;
+        };
+        // An invalid entry is as good as absent; an invalid sshd was refused above.
+        if let Ok(text) = fixed(spec, value) {
+            variables.insert(spec.var.to_owned(), text);
+        }
+    }
+    Ok(variables)
 }
 
 #[cfg(test)]
@@ -551,7 +706,10 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
 
-    use super::{ConfigFile, KEYS, Kind, Source, load, locate, refusal};
+    use super::{
+        ConfigFile, KEYS, Kind, MAX_CONFIG_BYTES, Source, load, locate, refusal, rescue_keys,
+        rescue_variables,
+    };
     use crate::error::Code;
     use crate::settings::Settings;
     use crate::testutil::TempDir;
@@ -914,6 +1072,172 @@ systemctl = "/opt/bin/systemctl"
             loaded.source(&env, "GEOBLOCK_PROTECTED_COUNTRIES"),
             Source::Env
         );
+    }
+
+    #[test]
+    fn the_boot_rescue_takes_every_path_and_program_that_is_valid_on_its_own() {
+        let dir = TempDir::new("config-rescue");
+        let file = dir.path().join("config.toml");
+        let env = map(&[("GEOBLOCK_CONFIG", &file.display().to_string())]);
+
+        // Every key of the two tables, and nothing else of a file `load` refuses.
+        write_config(&file, &format!("{FULL}\n[surprise]\nx = 1\n"));
+        assert_eq!(load(&env).unwrap_err().code(), Code::InvalidConfig);
+        let full = ConfigFile::parse(FULL).unwrap();
+        let expected: BTreeMap<String, String> = rescue_keys()
+            .map(|key| (key.var.to_owned(), full.variables()[key.var].clone()))
+            .collect();
+        assert_eq!(expected.len(), 17);
+        assert_eq!(rescue_variables(&env).unwrap(), expected);
+
+        // An invalid neighbour does not take the valid entries with it.
+        write_config(
+            &file,
+            "protected_countries = 1\nlogging = 2\n[paths]\nvar_dir = \"relative\"\n\
+             db_path = 7\nlock_dir = \"/srv/locks\"\nunknown = \"/x\"\n\
+             # sshd = \"/commented/out\"\n[programs]\nnft = []\nsshd = \"/opt/sshd\"\n",
+        );
+        assert_eq!(
+            rescue_variables(&env).unwrap(),
+            map(&[
+                ("GEOBLOCK_LOCK_DIR", "/srv/locks"),
+                ("GEOBLOCK_SSHD", "/opt/sshd")
+            ])
+        );
+        write_config(&file, "paths = \"/x\"\n");
+        assert!(rescue_variables(&env).unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_unclear_sshd_stops_the_boot_rescue_unless_the_environment_names_one() {
+        let dir = TempDir::new("config-rescue-sshd");
+        let file = dir.path().join("config.toml");
+        let env = map(&[("GEOBLOCK_CONFIG", &file.display().to_string())]);
+        let with_sshd = |value: &str| {
+            let mut env = env.clone();
+            env.insert("GEOBLOCK_SSHD".to_owned(), value.to_owned());
+            env
+        };
+        let locks = map(&[("GEOBLOCK_LOCK_DIR", "/l")]);
+        let paths = "[paths]\nlock_dir = \"/l\"\n";
+        let not_toml = "the file is not TOML, so the sshd of line 4 is unclear";
+        for (text, needle, usable) in [
+            // An invalid value.
+            (
+                format!("{paths}[programs]\nsshd = \"sshd\"\n"),
+                "programs.sshd: \"sshd\" is not an absolute path",
+                &locks,
+            ),
+            (
+                format!("{paths}[programs]\nsshd = 22\n"),
+                "programs.sshd: expected a path, found an integer",
+                &locks,
+            ),
+            // `programs` is not a table, or holds what may be a misspelt sshd.
+            (
+                format!("programs = 3\n{paths}"),
+                "programs: expected a table, found an integer",
+                &locks,
+            ),
+            (
+                format!("{paths}[[programs]]\nsshd = \"/opt/sshd\"\n"),
+                "programs: expected a table, found an array",
+                &locks,
+            ),
+            (
+                format!("{paths}[programs]\nshsd = \"/opt/sshd\"\n"),
+                "unknown key programs.shsd",
+                &locks,
+            ),
+            // sshd in the wrong place: the line of the template without its table line.
+            (
+                format!("{paths}sshd = \"/opt/sshd\"\n"),
+                "unknown key paths.sshd (sshd is a key of the table [programs])",
+                &locks,
+            ),
+            (
+                format!("sshd = \"/opt/sshd\"\n{paths}"),
+                "unknown key sshd (",
+                &locks,
+            ),
+            (
+                format!("{paths}[program]\nsshd = \"/opt/sshd\"\n"),
+                "unknown key program.sshd (",
+                &locks,
+            ),
+            (
+                format!("{paths}[[a.b]]\nc = [{{ sshd = 1 }}]\n"),
+                "unknown key a.b.c.sshd (",
+                &locks,
+            ),
+            (
+                format!("{paths}[programs.nft]\nsshd = \"/opt/sshd\"\n"),
+                "unknown key programs.nft.sshd (",
+                &locks,
+            ),
+            // Not TOML: only a line can tell.
+            (
+                format!("{paths}[programs\nsshd = \"/opt/sshd\"\n"),
+                not_toml,
+                &BTreeMap::new(),
+            ),
+            (
+                format!("{paths}[programs]\n \t\"sshd\"\t/opt/sshd\n"),
+                not_toml,
+                &BTreeMap::new(),
+            ),
+            (
+                format!("{paths}=\n'programs' . sshd= \"/opt/sshd\"\n"),
+                not_toml,
+                &BTreeMap::new(),
+            ),
+        ] {
+            write_config(&file, &text);
+            for env in [&env, &with_sshd("")] {
+                let error = rescue_variables(env).unwrap_err();
+                assert_eq!(error.code(), Code::InvalidConfig);
+                let message = error.to_string();
+                assert!(message.contains(needle), "{text:?}: {message}");
+                assert!(message.contains(&file.display().to_string()), "{message}");
+            }
+            // The other valid entries are kept.
+            let variables = rescue_variables(&with_sshd("/env/sshd")).unwrap();
+            assert_eq!(&variables, usable, "{text:?}");
+        }
+
+        // A byte that is not UTF-8, in a comment, makes the file no TOML either.
+        std::fs::write(&file, b"# caf\xe9\n[programs]\nsshd = \"/opt/sshd\"\n").unwrap();
+        assert_eq!(load(&env).unwrap_err().code(), Code::InvalidConfig);
+        let message = rescue_variables(&env).unwrap_err().to_string();
+        assert!(message.contains("the sshd of line 3"), "{message}");
+    }
+
+    #[test]
+    fn the_boot_rescue_takes_nothing_from_a_file_it_cannot_trust_or_parse() {
+        let dir = TempDir::new("config-rescue-none");
+        let file = dir.path().join("config.toml");
+        let env = map(&[("GEOBLOCK_CONFIG", &file.display().to_string())]);
+        let good = "[programs]\nsshd = \"/opt/sshd\"\n";
+        let nothing = |case: &str| {
+            assert!(load(&env).is_err(), "{case}");
+            assert!(rescue_variables(&env).unwrap().is_empty(), "{case}");
+        };
+        nothing("absent");
+        write_config(&file, good);
+        assert_eq!(rescue_variables(&env).unwrap().len(), 1);
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o666)).unwrap();
+        nothing("writable by others");
+        write_config(
+            &file,
+            "[programs\n# sshd = \"/opt/sshd\"\nsshd_config = \"/x\"\nnft = \"/opt/sshd\"\n",
+        );
+        nothing("not TOML, and no line sets sshd");
+        let padding = "#".repeat(usize::try_from(MAX_CONFIG_BYTES).unwrap());
+        write_config(&file, &format!("{good}{padding}"));
+        nothing("too large");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        nothing("not a regular file");
     }
 
     #[test]

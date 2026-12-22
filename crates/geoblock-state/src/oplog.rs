@@ -1,5 +1,6 @@
 //! Contract: the operation log, JSON lines appended to `Settings::update_log_file` for the
-//! `update` command and to `Settings::ops_log_file` for every other command.
+//! `update` command and to `Settings::ops_log_file` for every other command that changes
+//! something and for the log daemon.
 //! Inputs: a command name, steps (name, ok, duration, a `Detail`), the clock.
 //! Outputs: lines `{"schema":"geoblock.op.v1","ts","op_id","seq","command","step","ok",
 //! "duration_ms","detail"}` (keys in this order, compact; `ts` is local time with its numeric

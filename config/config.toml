@@ -1,12 +1,15 @@
 # nft-geoblock configuration.
 #
 # Installed as /etc/nft-geoblock/config.toml (root:root 0644). Every key is optional: a line
-# left commented out keeps the built-in default it shows. A GEOBLOCK_* variable of the same
-# setting overrides this file (`nft-geoblock config` prints every key with its variable, its
-# effective value and whether that comes from the default, this file or the environment).
+# left commented out keeps the built-in default it shows; to set a key, uncomment the line of
+# its [table] too. A GEOBLOCK_* variable of the same setting overrides this file
+# (`nft-geoblock config` prints every key with its variable, its effective value and whether
+# that comes from the default, this file or the environment).
 # An unknown key or an invalid value is an error: until the file is fixed no command that
-# reads it runs, the units included, and a boot installs no table at all, not even the
-# rescue table. Run `nft-geoblock config` after every edit.
+# reads it runs, the units included, and a boot installs the rescue table instead of the
+# policy, or nothing when the file leaves unclear which sshd to ask for its ports. The rescue
+# table accepts only the sshd ports, established connections, loopback and the private
+# networks. Run `nft-geoblock config` after every edit.
 
 # The countries that are always accepted and can never be blocked (ISO 3166 alpha-2, upper
 # case). At least one; each needs IPv4 and IPv6 ranges in the dataset. A change is applied by

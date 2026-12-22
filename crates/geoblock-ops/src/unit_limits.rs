@@ -38,7 +38,9 @@ const PHASE1: u64 = GENID + SHALLOW + APPLY + 2 * READ_BACK + OBSERVATION;
 const BOOT_PRESENT: u64 = LISTING + secs(MUTATION_LOCK_TIMEOUT) + PHASE1;
 /// Boot ending in the rescue after a committed apply whose table something else deleted:
 /// presence, lock, generation id, apply, generation id and listing of the read-back,
-/// observation, presence, `sshd -T`, rescue apply, rescue listing.
+/// observation, presence, `sshd -T`, rescue apply, rescue listing. The rescue without a usable
+/// configuration (`boot_rescue`) is a part of this path: presence, lock, presence, `sshd -T`,
+/// rescue apply, rescue listing.
 const BOOT_RESCUE: u64 = LISTING
     + secs(MUTATION_LOCK_TIMEOUT)
     + GENID

@@ -1,7 +1,8 @@
 //! Contract: the SSH pre-check of every writer, without a kernel: a policy change, a first
 //! apply and the first apply of other protected countries are refused (`ssh_lockout`) while a
 //! live SSH session comes from a source the new table would drop, nothing is stored or applied
-//! then, and `--allow-lockout` (`allow_lockout`) waives it.
+//! then, and `--allow-lockout` (`allow_lockout`) waives it. `doctor` shows the sessions with
+//! their verdicts, and says so when the dataset they are looked up in is damaged.
 //! Inputs: a temporary state directory with a published dataset, a private proc directory
 //! holding the "live sessions" (`geoblock_kernel::sessions::fixture`), `nft` and `sshd`
 //! replaced by `/bin/false`: an apply that is not refused fails at `nft`, so a request that
@@ -22,14 +23,15 @@ use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::path::Path;
 
-use common::{TempDir, now, publish_dataset, state_ctx};
+use common::{TempDir, now, publish_dataset, state_ctx, write_program};
 use geoblock_core::action::{Action, Verdict};
 use geoblock_core::canon::Sha256Hex;
 use geoblock_core::country::CountryCode;
 use geoblock_kernel::sessions::SshSession;
 use geoblock_kernel::sessions::fixture::write_live;
 use geoblock_ops::{
-    Ctx, OpsError, PolicyRequest, ReconcileOptions, apply_request, doctor, reconcile, update,
+    Ctx, OpsError, PolicyRequest, ReconcileOptions, Severity, apply_request, doctor, reconcile,
+    update,
 };
 use geoblock_state::runtime::{ACTIVE_POLICY_HASH, NFT_PROOF, NftProof};
 use geoblock_state::{OpLog, Store};
@@ -456,4 +458,62 @@ fn doctor_shows_every_session_with_its_verdict() {
             .iter()
             .all(|problem| problem.code != "ssh_session_blocked")
     );
+}
+
+#[test]
+fn doctor_reports_sessions_it_cannot_look_up_in_a_damaged_dataset() {
+    let dir = TempDir::new("ssh-guard-doctor-sshd");
+    let sshd = dir.0.join("sshd");
+    write_program(&sshd, "#!/bin/sh\necho 'port 22'\n");
+    let sshd = sshd.display().to_string();
+    let state = State::new("doctor-damaged", &[("GEOBLOCK_SSHD", &sshd)]);
+    let unknown = || {
+        let report = doctor(&state.ctx, false, now());
+        assert!(report.policy.ok, "{:?}", report.policy.error);
+        assert_eq!(report.ssh.ports, [22]);
+        let problems: Vec<(Severity, String)> = report
+            .problems
+            .into_iter()
+            .filter(|problem| problem.code == "ssh_sessions_unknown")
+            .map(|problem| (problem.severity, problem.message))
+            .collect();
+        (report.ssh, problems)
+    };
+
+    state.sessions(&[US_SOURCE]);
+    let (ssh, problems) = unknown();
+    assert!(ssh.ok && ssh.sessions_error.is_none(), "{ssh:?}");
+    assert_eq!(ssh.sessions.len(), 1);
+    assert!(problems.is_empty(), "{problems:?}");
+
+    // The country index is intact, so there is a policy; only the lookup needs the ranges.
+    let ranges = state
+        .ctx
+        .settings
+        .dataset_current
+        .join("country-ranges.json");
+    std::fs::write(&ranges, b"damaged").unwrap();
+    let (ssh, problems) = unknown();
+    assert!(!ssh.ok && ssh.error.is_none(), "{ssh:?}");
+    assert!(ssh.sessions.is_empty(), "{ssh:?}");
+    let cause = ssh.sessions_error.unwrap();
+    // The very error a policy command fails with.
+    let refused = state.request(&allow("US"), false);
+    assert_eq!(code(&refused), "dataset_bundle_invalid");
+    assert_eq!(
+        cause,
+        format!("dataset_bundle_invalid: {}", refused.unwrap_err())
+    );
+    assert_eq!(problems.len(), 1);
+    assert_eq!(problems[0].0, Severity::Error);
+    assert!(
+        problems[0].1.contains("policy command") && problems[0].1.ends_with(&cause),
+        "{problems:?}"
+    );
+
+    // A session that needs no lookup is judged without the ranges.
+    state.sessions(&["10.1.2.3"]);
+    let (ssh, problems) = unknown();
+    assert!(ssh.ok && ssh.sessions.len() == 1, "{ssh:?}");
+    assert!(problems.is_empty(), "{problems:?}");
 }

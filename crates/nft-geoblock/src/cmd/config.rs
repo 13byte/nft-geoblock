@@ -1,6 +1,6 @@
 //! Contract: `nft-geoblock config`: the effective configuration and the source of every value.
 //! Inputs: the `Ctx` of the invocation (an invalid file or variable failed before it was built,
-//! as for every command).
+//! as for every command but `admin boot-restore`).
 //! Outputs: the `ConfigReport` as data; text: the file line (`config file: PATH`, with
 //! `(absent: built-in defaults)` when there is none), then an aligned table
 //! `KEY VALUE SOURCE VARIABLE`, values as JSON.

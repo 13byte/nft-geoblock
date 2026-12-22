@@ -23,7 +23,7 @@ use crate::error::KernelError;
 use crate::exec::{self, Output};
 use crate::programs::Programs;
 
-/// Upper bound for a full or policy apply or a check (a full-size apply takes about 6 s).
+/// Upper bound for a full apply or a check (a full-size apply takes about 6 s).
 pub const APPLY_TIMEOUT: Duration = Duration::from_secs(120);
 /// Upper bound for applying the rescue table (a few rules, no sets), short so the boot path
 /// still installs it in time after a full apply that ran into `APPLY_TIMEOUT`

@@ -72,7 +72,8 @@ the oracle.
   notice damaged ranges, so `doctor --deep` validates the whole active bundle and reports
   damage as `dataset_unavailable`. `explain` and the SSH pre-check do read the ranges: with
   damaged ones a policy command fails with `dataset_bundle_invalid` and stores nothing while a
-  live SSH session comes from an address outside the private networks.
+  live SSH session comes from an address outside the private networks, and `doctor` reports
+  that as `ssh_sessions_unknown` (`error`).
 - The installation, written only by `admin install` (`docs/install.md`):
   `/usr/local/nft-geoblock/releases/<sha256>/bin/nft-geoblock`, the link
   `/usr/local/nft-geoblock/current`, the link `/usr/local/bin/nft-geoblock`, the six unit
