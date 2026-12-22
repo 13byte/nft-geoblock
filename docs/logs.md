@@ -18,19 +18,21 @@ created by the units (`LogsDirectory=nft-geoblock`, `LogsDirectoryMode=0750`) or
 when it is missing; the tool never changes the mode of an existing directory.
 
 - `access.jsonl`, `drop.jsonl` (root:root 0640): one record per logged packet.
-  - The table sends accepted new connections and dropped packets to an nflog group
-    (`log group N`).
+  - The table sends accepted new connections (which ones: [Log volume](#log-volume)) and
+    dropped packets to an nflog group (`log group N`).
   - `nft-geoblock-logd.service` (`nft-geoblock logd`) receives them, looks up the country of
     the source address in an index of the active dataset and appends the record.
   - `cc` is a country code, `STATIC` for the private networks, or `UNKNOWN` for
     an address no country lists.
   - Each file is rotated by size: `<file>.1`, then `<file>.2.gz` and older, compressed
     (`logging.max_file_bytes`, `logging.keep_files`).
-  - They exist only while the log daemon runs; `doctor` reports the unit when it is not
+  - Records are written only while the log daemon runs: what the table logs while it is
+    stopped is neither recorded nor counted as lost. `doctor` reports the unit when it is not
     active.
-- `ops.jsonl` (0600; `GEOBLOCK_OPS_LOG_FILE`): the operation log of every command except
-  `update`. The log daemon's events (`listen`, `index`, `lost`) are here under the command
-  `logd`.
+- `ops.jsonl` (0600; `GEOBLOCK_OPS_LOG_FILE`): the operation log of every command that
+  changes something, except `update`. Read-only commands, `admin install` with `--dry-run` or
+  `--root`, and a refused `block` of a protected country leave no event. The log daemon's
+  events (`listen`, `index`, `lost`) are here under the command `logd`.
 - `update.jsonl` (0600; `GEOBLOCK_UPDATE_LOG_FILE`): the events of `update` (dataset check,
   download, convert, encode, publish and the reconcile it triggers); absent until the first
   update.
@@ -74,9 +76,10 @@ never renamed or retyped.
 `ops.jsonl` and `update.jsonl` hold `geoblock.op.v1` events, keys in this order:
 `schema`, `ts` (same convention as above; the offset comes from the system time zone, `TZ`
 else `/etc/localtime`; `+00:00` when it cannot be determined), `op_id`, `seq`, `command`,
-`step`, `ok`, `duration_ms`, `detail` (an object, its keys in alphabetical order; one shape
-per step, `StepDetail` in `crates/geoblock-ops/src/steplog.rs`). Logging never fails a
-command.
+`step`, `ok`, `duration_ms`, `detail` (an object, its keys in alphabetical order; its shape
+depends on the step: `StepDetail` in `crates/geoblock-ops/src/steplog.rs`, `LogdDetail` in
+`logd/mod.rs` beside it for the log daemon, `start` and `end` in
+`crates/geoblock-state/src/oplog.rs`). Logging never fails a command.
 
 ## Reading them
 
@@ -122,8 +125,17 @@ per second are written for each address family, after a burst of 100.
 - A packet the limit left without a record is not a `lost` record
   (see [Lost records](#lost-records)): the kernel never sent it to the daemon.
 
-**Accepted connections**: `logging.accept_log_rate` is `unlimited` by default, so every
-accepted new connection becomes a record. Set it on a host with many of them.
+**Accepted connections**: `logging.accept_log_rate` is `unlimited` by default, so every new
+connection accepted for the host itself becomes a record.
+
+- Not recorded: accepted connections to a port published with DNAT that are forwarded (a
+  container), loopback, and packets to a multicast address. A dropped connection to such a
+  port is in `drop.jsonl`, with the published port as `dport`.
+- A rate limits the records of one source address and source port. It does not bound the
+  total: a client's connections normally use different source ports, and each gets its record.
+- With a rate set, at most 65,536 pairs of address and port are tracked at a time for each
+  address family, each for one period of the rate (1 s, 1 min, 1 h or 1 day). Connections
+  beyond that are accepted without a record, and nothing reports it.
 
 `drop_log_rate = "unlimited"` records every dropped packet, as 4.0.0 to 4.2.0 did by default
 (3.0 recorded at most 30 per minute for each country). A scan or a flood is then written as

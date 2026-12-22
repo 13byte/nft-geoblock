@@ -69,7 +69,8 @@ impl ExitStatus {
                 "unhealthy: status, doctor or check reported drift, a bad dataset or a rejected \
                  script, or reconcile's deep check stopped on an error (the report is still \
                  printed with ok:true), or an apply left a table that does not verify (error \
-                 kernel_unhealthy)"
+                 kernel_unhealthy or deep_repair_unverified; exit 5 when a policy change or a \
+                 dataset had been saved)"
             }
             Self::Error(ErrorClass::Busy) => "busy: the writer lock is held by another process",
             Self::Error(ErrorClass::SavedNotApplied) => {

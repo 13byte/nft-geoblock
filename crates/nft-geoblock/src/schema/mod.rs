@@ -30,9 +30,10 @@ pub const HEALTH_RULE: &str = "status, doctor, check and reconcile print their f
      reconcile: deep.error_code is set, the dump, the lock, the recording or the repair of a \
      mismatch failed while phase 1 stayed applied), 0 otherwise. update and admin boot-restore \
      print their report with exit 0. An apply whose table does not verify \
-     fails with kernel_unhealthy (ok:false, exit 3); a reconcile whose deep repair still \
-     differs when the repaired table is dumped again fails with deep_repair_unverified \
-     (ok:false, exit 3, error.detail.mismatched names the sets)";
+     fails with kernel_unhealthy (ok:false, exit 3), or with saved_not_applied after a stored \
+     policy change or a published dataset (exit 5, error.detail.cause_code holds the cause); \
+     a reconcile whose deep repair still differs when the repaired table is dumped again \
+     fails with deep_repair_unverified (ok:false, exit 3, error.detail.mismatched names the sets)";
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
 pub struct SchemaVersions {

@@ -14,7 +14,9 @@ session's source address as a new connection under the table it is about to enfo
 When that table would drop it, the command fails with `ssh_lockout` (exit 6) and changes
 nothing: no rule is stored, the kernel is not touched. The message names the address, its
 country and the two ways on: allow that country first, or repeat the command with
-`--allow-lockout`.
+`--allow-lockout`. The exception is an `update` that has already published its dataset: the
+dataset stays published, the kernel is not touched, and the command fails with
+`saved_not_applied` (exit 5), whose message names the refusal.
 
 ```
 # nft-geoblock allow JP
@@ -82,7 +84,14 @@ installs a rescue table instead:
 
 - Accepted: established connections, loopback, the private networks and the sshd ports
   (from any source).
-- Dropped: everything else, including traffic from a protected country to other ports.
+- Dropped: everything else addressed to the host itself, including traffic from a protected
+  country to other ports.
+- Not filtered: ports published with DNAT to a container, and routed traffic. The rescue table
+  has no chain `early`, so such a TCP port is open to every country until the policy is
+  restored.
+
+With an invalid configuration file boot installs neither the policy nor the rescue table (see
+[The file is strict](configuration.md#the-file-is-strict)).
 
 `nft-geoblock doctor` reports this state, and `nft-geoblock reconcile` replaces the rescue
 table with the policy once the cause is fixed.

@@ -38,7 +38,8 @@ the oracle.
     `nft-geoblock-logd.service`), which also rotates them by size: `<file>.1`, then
     `<file>.2.gz` and older, compressed (`logging.max_file_bytes`, `logging.keep_files`).
   - `ops.jsonl` + `ops.jsonl.1` (0600; override `GEOBLOCK_OPS_LOG_FILE`): the operation log of
-    every command except `update`, written and rotated (8 MiB) by the tool itself.
+    every command that changes something, except `update`, and of the log daemon, written and
+    rotated (8 MiB) by the tool itself.
   - `update.jsonl` + `update.jsonl.1` (0600; override `GEOBLOCK_UPDATE_LOG_FILE`): the events of
     `update` (dataset check, download, convert, encode, publish and the reconcile it triggers),
     same format and rotation; absent until the first update. The log daemon's events
@@ -69,7 +70,9 @@ the oracle.
   read (`source`: `index` or `ranges`). The daemon rebuilds the index in memory from the
   ranges when the file is absent or damaged. An apply that finds the index intact does not
   notice damaged ranges, so `doctor --deep` validates the whole active bundle and reports
-  damage as `dataset_unavailable`.
+  damage as `dataset_unavailable`. `explain` and the SSH pre-check do read the ranges: with
+  damaged ones a policy command fails with `dataset_bundle_invalid` and stores nothing while a
+  live SSH session comes from an address outside the private networks.
 - The installation, written only by `admin install` (`docs/install.md`):
   `/usr/local/nft-geoblock/releases/<sha256>/bin/nft-geoblock`, the link
   `/usr/local/nft-geoblock/current`, the link `/usr/local/bin/nft-geoblock`, the six unit
@@ -87,8 +90,10 @@ other command touches them; `doctor` only reports them (`legacy_log_config`).
 
 It does not own: any other nftables table (`ip filter`, `ip6 filter`, `sshguard`, Docker,
 libvirt, anything else), the FORWARD path, sshd, the log analysis tool that reads its output.
-A TCP port another table publishes with DNAT is still filtered by country: its SYN is addressed
-to the host when `early` sees it. UDP to such a port and traffic routed without DNAT are not.
+A TCP port another table publishes with DNAT on an address of the host is still filtered by
+country: its SYN is addressed to the host when `early` sees it. UDP to such a port, DNAT of an
+address that is routed to the host but not assigned to it, and traffic routed without DNAT are
+not.
 
 ## Invariants and where they are enforced
 
@@ -100,15 +105,15 @@ to the host when `early` sees it. UDP to such a port and traffic routed without 
 | A protected country can never be blocked | `geoblock_core::country::BlockableCountry` (built only against the configured `ProtectedCountries`), `geoblock_state::store::Mutation` and `PolicyMap`, `geoblock_core::policy::effective` (stored rows are overridden) |
 | A change of the protected countries rebuilds the sets | `geoblock_ops::decide::plan` (`FullReason::Protected`: the proof records the set it was compiled for), the policy hash (`always_allow`) |
 | No change locks out a live SSH session unasked | `geoblock_ops::sshguard` (every policy command inside the store transaction, the first apply of a protected set in `reconcile_locked`); `--allow-lockout` is the only way past; `tests/netns/cli/config.sh` with real sessions |
-| An upgraded host without a configuration file filters as before, with the exceptions of the row "Same verdict as the Python implementation": Cloudflare's ranges follow the policy, TCP SYNs to ports published with DNAT are judged by country, and a SYN of a blocked source is dropped even when connection tracking would call it established or related | `ProtectedCountries::default()` and `SanityLimits::builtin` (`KR`, the oracle's limits), `NftProof::protected_field` (a default proof keeps its exact form), the committed vectors and goldens |
+| An upgraded host without a configuration file filters as before, with the exceptions of the row "Same verdict as the Python implementation": Cloudflare's ranges follow the policy, TCP SYNs to ports published with DNAT are judged by country, and a SYN of a blocked source is dropped even when connection tracking would call it established or related | `ProtectedCountries::default()` and `SanityLimits::builtin` (`KR`: the oracle's minimum of ranges, and the address ceiling added in 3.0), `NftProof::protected_field` (a default proof keeps its exact form), the committed vectors and goldens |
 | The kernel holds only the exceptions to the default verdict, and no address changes its verdict for it (addresses outside the dataset included) | `geoblock_core::compile::plan` (one interval set `src<f>` per family: allowed ranges, the protected ones included, under a drop default; blocked ranges without the protected ones under an accept default; merged; the set `always<f>` of the protected countries comes first in `input` as an independent guarantee), the property tests below (every address class, both defaults), `crates/geoblock-core/tests/model_table.rs` |
-| A table compiled from the country index equals the one compiled from the ranges | `geoblock_core::ccindex::TableIndex` (the only input of `compile_index`; made only from an index in which no address has two sources, for a catalog with the same countries and families), `geoblock_ops::source` (the one way `apply`, `render` and `check` get a plan: dataset SHA-256, metadata and policy hash must agree, else the ranges), the property test `the_index_gives_the_plan_of_the_ranges_or_none`, `crates/geoblock-ops/tests/views.rs`, `reconcile::a_full_apply_reads_the_index_or_the_ranges` in the `ops` suite |
+| A table compiled from the country index equals the one compiled from the ranges | `geoblock_core::ccindex::TableIndex` (the only input of `compile_index`; made only from an index in which no address has two sources, for a catalog with the same countries and families), `geoblock_ops::source` (the one way `apply`, `render` and `check` get a plan: dataset SHA-256 and metadata must agree, else the ranges; a plan without the desired policy hash is an error), the property test `the_index_gives_the_plan_of_the_ranges_or_none`, `crates/geoblock-ops/tests/views.rs`, `reconcile::a_full_apply_reads_the_index_or_the_ranges` in the `ops` suite |
 | The chain `early` drops nothing `input` would accept for a new connection, and drops every new TCP connection to the host that `input` would; both count, log and limit in the same chain, and a packet passes only one of them | `geoblock_core::compile::render` (one set lookup, in `src<f>`), the property test `compiled_plan_equals_reference_model` (`common::early` against `common::lookup`, `always<f>` against `src<f>`), `crates/geoblock-ops/tests/netns/early.rs` (real packets, both defaults, both families, every counter accounted for) |
 | A packet record carries the verdict of the rule that logged it and the country of its source | `geoblock_ops::logd::record` (verdict from the nflog prefix, `cc` from `geoblock_core::ccindex` of the active dataset), `crates/geoblock-core/tests/log_records.rs` (the 3.0 records as vectors), `logd::records_packets_with_their_country` and `tests/netns/cli/logd.sh` (real packets through the applied table) |
 | Lost log messages are counted, never silent | `geoblock_kernel::nflog` (sequence numbers per group, `ENOBUFS`), `geoblock_ops::logd` (`lost` events), `doctor` (`log_records_lost`) |
 | Same verdict as the Python implementation, except its Cloudflare ranges, which are no static networks here (one deployment's setting, not the tool's), and the exceptions the chain `early` makes: TCP SYNs to ports published with DNAT are judged by country, and a SYN of a blocked source is dropped even when connection tracking would call it established or related | `geoblock_core::verdict::decide` (literal model of its rule list), property tests against the kernel-order evaluation of the compiled `TablePlan` (`crates/geoblock-core/tests/common`), the committed verdict vectors; the exceptions of `early`: the property test and the suite of its own row |
 | State readable by the Python implementation | vector tests in `geoblock-state` and `geoblock-dataset` (formats recorded from it) |
-| Foreign tables never change | namespace suites compare the foreign view byte for byte around every step |
+| Foreign tables never change | the `cli` and `availability` suites compare the foreign view byte for byte after every step, the `kernel` suite and the `reconcile` and `boot` scenarios of `ops` at checkpoints |
 | An installation never enables or starts a unit, never touches the kernel or the state, keeps an existing configuration file, and replaces each path whole or not at all | `geoblock_ops::install` (every path examined before the first write, then renamed into place; the only programs it runs are two requests of systemd, the query for the log daemon's process and `daemon-reload`), `crates/geoblock-ops/tests/install.rs`, `tests/release/run.sh`, `tests/install/run.sh` (a real systemd: units disabled, no table) |
 | No `unsafe`, no panics in production paths | workspace lints (`unsafe_code = forbid`, clippy `unwrap_used`, `expect_used`, `panic`) |
 
@@ -127,9 +132,10 @@ Toolchain: Rust 1.100.1 exactly (`rust-toolchain.toml`), edition 2024.
 
 ## Namespace suites
 
-Everything that changes a kernel runs inside `unshare --net --mount` through
-`tests/netns/run-in-netns.sh` and first proves it is not in the host network namespace
-(exit 6 otherwise). `scripts/netns-test.sh` runs all of them:
+Everything that changes a kernel runs inside `unshare --net --mount` (through
+`tests/netns/run-in-netns.sh`; the `kernel` suite calls `unshare` itself) and first proves it
+is not in the host network namespace (exit 6 otherwise). `scripts/netns-test.sh` runs all of
+them:
 
 - `kernel`: netlink dumps, fingerprints, verification, the foreign view while the owned table
   changes.
@@ -146,8 +152,9 @@ Everything that changes a kernel runs inside `unshare --net --mount` through
   and log rates from the configuration file (`tests/netns/cli/logd.sh`).
 
 No suite is ever skipped: each one passes or fails, and none needs anything outside this
-repository. Dataset bundles for the suites come from `tests/netns/fixtures/dataset_format.py`,
-which checks itself against the committed encoder vectors on every use.
+repository. Dataset bundles for the `availability` and `cli` suites come from
+`tests/netns/fixtures/dataset_format.py`, which checks itself against the committed encoder
+vectors on every use; the `ops` suite publishes its own through `geoblock-dataset`.
 
 The oracle (the legacy Python implementation this tool replaced) is not part of this
 repository and cannot be run any more. What it specified is kept as committed compatibility
@@ -237,12 +244,17 @@ all four <- `geoblock-ops` <- `nft-geoblock`. `geoblock-core` does no I/O; `geob
 - A new setting: a variable in `Settings::from_map` (or `Programs`), its key in
   `geoblock_state::config::KEYS`, its value in `geoblock_ops::config::fixed_value`, a
   commented line in `config/config.toml`, an entry in `docs/configuration.md`. The tests of
-  `geoblock_state::config` and `geoblock_ops::config` fail when one of them is missing.
+  `geoblock_state::config` and `geoblock_ops::config` fail when a key of `KEYS` is not read or
+  has no `fixed_value`; no test notices a new key without its line in `config/config.toml` or
+  its entry in `docs/configuration.md`.
 - A new error: add a variant to that crate's error enum and to its `Code` enum (`as_str` text,
   `ALL`); the compiler then asks for its class in `geoblock_ops::Code::class`. The schema test
   and `docs/cli-schema.md` (`scripts/check-docs.sh --write`) pick it up.
-- A change to rule text or layout: bump `LAYOUT_VERSION` in `geoblock_core::script` when the set of
-  objects changes, re-bless the goldens (`GEOBLOCK_BLESS=1 cargo +1.100.1 test -p geoblock-core --test golden`),
+- A change to rule text or layout: bump `LAYOUT_VERSION` in `geoblock_core::script`, also when
+  only rule text changes: `geoblock_ops::decide::plan` trusts a proof of the same layout, so
+  without the bump a running host keeps its old table until a reboot or another change forces a
+  full apply. (What depends on a log setting can go into `LogSettings::identity` instead.)
+  Re-bless the goldens (`GEOBLOCK_BLESS=1 cargo +1.100.1 test -p geoblock-core --test golden`),
   run `scripts/check.sh --netns`. The table and the log daemon meet in two places that must
   change together: the nflog prefixes (`NFLOG_PREFIX_ACCEPT`, `NFLOG_PREFIX_DROP` in
   `geoblock_core::logline`, from which the daemon takes the verdict) and the group.

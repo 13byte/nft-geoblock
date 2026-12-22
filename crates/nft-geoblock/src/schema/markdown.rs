@@ -50,14 +50,16 @@ pub fn render(doc: &SchemaDoc) -> String {
     let _ = writeln!(
         out,
         "## Envelope\n\n\
-         With `--json` every command prints exactly one line on stdout:\n\n\
+         With `--json` every command except `logs`, `logd` and `schema --markdown` prints exactly \
+         one line on stdout:\n\n\
          ```json\n\
          {{\"schema\":\"{env}\",\"command\":\"<name>\",\"ok\":true,\"data\":{{...}}}}\n\
          {{\"schema\":\"{env}\",\"command\":\"<name>\",\"ok\":false,\"error\":{{\"code\":\"...\",\"message\":\"...\",\"exit_code\":2,\"detail\":{{}}}}}}\n\
          ```\n\n\
          Keys appear in this order. Usage errors use the command name when it was recognised, \
          `nft-geoblock` otherwise. Without `--json`, results are short `key: value` lines (tables for \
-         `list` and `counters`, the script itself for `render`) on stdout and errors are \
+         `list`, `counters`, `config` and `admin install`, the script itself for `render`, this \
+         document for `schema`, the help text for `help`) on stdout and errors are \
          `error[<code>]: <message>` on stderr. `nft-geoblock logs` prints no envelope: one line per \
          stored record, a human view by default and with `--json` the stored JSON object as \
          written (kernel records of `access.jsonl`/`drop.jsonl`, `{op}` events of \
