@@ -86,7 +86,8 @@ values (client address and port, server address and port) are an established TCP
 policy (`ssh.sessions`) and reports `ssh_session_blocked` for one that could not log in again.
 When a source cannot be looked up because neither the country index file nor the ranges of the
 active dataset can be used, `ssh.sessions_error` holds the cause and the problem is
-`ssh_sessions_unknown` (severity `error`): until the dataset is repaired every policy command
+`ssh_sessions_unknown` (severity `error`): until the dataset is
+repaired (`nft-geoblock update` replaces it) every policy command
 without `--allow-lockout` fails for the same reason. Damaged ranges next to an intact index
 file are found by `nft-geoblock doctor --deep` (`dataset_unavailable`).
 

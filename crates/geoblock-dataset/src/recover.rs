@@ -4,10 +4,11 @@
 //! Outputs: `RecoveryOutcome` (what the journal said and whether the catalog was rewritten).
 //! Invariants: a journal whose pointer equals the target is completed forward (catalog bound to
 //! the target, journal removed); a journal whose pointer equals the prior link is rolled back
-//! (prior catalog restored, journal removed, then a target this publication created is
-//! removed); any other pointer state, a malformed journal or an invalid target is an error and
+//! (prior catalog restored, from the prior bundle or, when that is damaged, from the journal;
+//! journal removed, then a target this publication created is removed); any other pointer state, a malformed journal or an invalid target is an error and
 //! leaves the journal in place. After the journal, the store catalog is bound to the active
-//! bundle (`countries` rows and `catalog_identity`).
+//! bundle (`countries` rows and `catalog_identity`); an active bundle that does not validate is
+//! an error, except before a publication, which replaces it (`recover_before_publication`).
 //! Must not: switch the pointer, or remove the journal before the catalog proof holds.
 
 use std::path::Path;
@@ -16,7 +17,7 @@ use geoblock_core::dataset::CatalogCounts;
 use geoblock_state::{Settings, Store, WriterLock};
 use serde::Serialize;
 
-use crate::bundle::validate_bundle;
+use crate::bundle::{load_active_bundle, validate_bundle};
 use crate::error::DatasetError;
 use crate::fsutil::{fsync_dir, is_symlink, lexists, parent_of, relpath, remove_tree};
 use crate::journal::{self, Journal};
@@ -66,6 +67,21 @@ pub(crate) fn repair_active_catalog(
     Ok(outcome)
 }
 
+/// `repair_active_catalog` before a publication: an active bundle that does not validate leaves
+/// the catalog as it is, because the publication replaces that bundle.
+pub(crate) fn recover_before_publication(
+    settings: &Settings,
+    store: &mut Store,
+) -> Result<(), DatasetError> {
+    if let Some(journal) = journal::read(&settings.publication_journal)? {
+        recover_journal(settings, store, &journal)?;
+    }
+    if let Ok(bundle) = load_active_bundle(settings) {
+        bind_catalog(store, &bundle.catalog)?;
+    }
+    Ok(())
+}
+
 /// The store's rows equal `expected` and its stored `catalog_identity` is `expected`'s.
 pub(crate) fn catalog_matches(
     store: &Store,
@@ -82,11 +98,33 @@ fn repair_catalog(settings: &Settings, store: &mut Store) -> Result<bool, Datase
         return Ok(false);
     }
     let bundle = validate_bundle(pointer, &settings.datasets_dir, Some(pointer))?;
-    if catalog_matches(store, &bundle.catalog)? {
+    bind_catalog(store, &bundle.catalog)
+}
+
+/// Make `catalog` the store's; true when it was rewritten.
+fn bind_catalog(store: &mut Store, catalog: &CatalogCounts) -> Result<bool, DatasetError> {
+    if catalog_matches(store, catalog)? {
         return Ok(false);
     }
-    store.replace_countries(&bundle.catalog)?;
+    store.replace_countries(catalog)?;
     Ok(true)
+}
+
+/// Make the rows of the journal's `prior_catalog` the store's; true when they were rewritten.
+fn restore_prior_catalog(
+    store: &mut Store,
+    baseline: &CatalogCounts,
+) -> Result<bool, DatasetError> {
+    let differs = store.list_countries()? != *baseline;
+    if differs {
+        store.replace_countries(baseline)?;
+    }
+    if store.list_countries()? != *baseline {
+        return Err(DatasetError::journal(
+            "publication journal baseline catalog proof failed",
+        ));
+    }
+    Ok(differs)
 }
 
 fn recover_journal(
@@ -133,21 +171,13 @@ fn recover_journal(
             if *prior_link != relpath(&prior, pointer_dir)? {
                 return Err(DatasetError::journal("publication journal is malformed"));
             }
-            repair_catalog(settings, store)?
-        }
-        _ => {
-            let baseline = &journal.prior_catalog;
-            let differs = store.list_countries()? != *baseline;
-            if differs {
-                store.replace_countries(baseline)?;
+            match load_active_bundle(settings) {
+                Ok(bundle) => bind_catalog(store, &bundle.catalog)?,
+                // The publication was to replace a damaged bundle.
+                Err(_) => restore_prior_catalog(store, &journal.prior_catalog)?,
             }
-            if store.list_countries()? != *baseline {
-                return Err(DatasetError::journal(
-                    "publication journal baseline catalog proof failed",
-                ));
-            }
-            differs
         }
+        _ => restore_prior_catalog(store, &journal.prior_catalog)?,
     };
     journal::clear(&settings.publication_journal, false)?;
     if journal.target_created {

@@ -76,7 +76,7 @@ the oracle.
   `load_dataset` of the operation log names what was read (`source`: `index` or `ranges`).
   The daemon rebuilds the index in memory from the ranges when the file is absent or damaged. A command that finds the index intact does not
   notice damaged ranges, so `doctor --deep` validates the whole active bundle and reports
-  damage as `dataset_unavailable`. When neither the index nor the ranges can be used, a policy
+  damage as `dataset_unavailable`; the next `update` replaces a damaged bundle. When neither the index nor the ranges can be used, a policy
   command fails with `dataset_bundle_invalid` and stores nothing while a live SSH session
   comes from an address outside the private networks, and `doctor` reports that as
   `ssh_sessions_unknown` (`error`).

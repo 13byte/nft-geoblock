@@ -724,3 +724,176 @@ fn a_half_removed_bundle_of_the_new_dataset_is_replaced() {
         }
     }
 }
+
+/// The ways the active bundle can be damaged.
+#[derive(Clone, Copy, Debug)]
+enum Damage {
+    Ranges,
+    Metadata,
+    BundleGone,
+    DatasetsGone,
+}
+
+/// Dataset A active, then damaged.
+fn damaged_active(damage: Damage) -> Fixture {
+    let mut fx = Fixture::new("damaged");
+    publish_ok(&mut fx, &dataset_a(), "a");
+    let bundle = fs::canonicalize(&fx.settings.dataset_current).expect("bundle");
+    match damage {
+        Damage::Ranges => fs::write(bundle.join(RANGES_FILE), "{").expect("damage"),
+        Damage::Metadata => fs::remove_file(bundle.join(META_FILE)).expect("damage"),
+        Damage::BundleGone => fs::remove_dir_all(&bundle).expect("damage"),
+        Damage::DatasetsGone => fs::remove_dir_all(&fx.settings.datasets_dir).expect("damage"),
+    }
+    fx
+}
+
+/// The journal's keys are what 5.0.1 reads: exactly these, with the prior pair set.
+fn assert_journal_of(fx: &Fixture, prior: &EncodedDataset, target: &EncodedDataset, label: &str) {
+    let bytes = fs::read(&fx.settings.publication_journal).expect(label);
+    let journal: Value = serde_json::from_slice(&bytes).expect("json");
+    let keys: Vec<&str> = journal
+        .as_object()
+        .expect("object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            "prior_bundle",
+            "prior_catalog",
+            "prior_link",
+            "schema",
+            "target_bundle",
+            "target_catalog_identity",
+            "target_created",
+            "target_link"
+        ],
+        "{label}"
+    );
+    assert_eq!(
+        journal["prior_link"],
+        Value::from(link_to(prior)),
+        "{label}"
+    );
+    assert_eq!(journal["prior_bundle"], prior.sha256.as_str(), "{label}");
+    assert_eq!(journal["prior_catalog"], serde_json::json!([["KR", 1, 1]]));
+    assert_eq!(
+        journal["target_link"],
+        Value::from(link_to(target)),
+        "{label}"
+    );
+    // The active bundle must survive a recovery by any version.
+    assert_eq!(
+        journal["target_created"],
+        Value::from(prior.sha256 != target.sha256),
+        "{label}"
+    );
+}
+
+/// A failure or a crash at any step of replacing a damaged active bundle, by the same dataset or
+/// a newer one, leaves the damaged bundle or the complete new one active, and the next
+/// publication completes the repair.
+#[test]
+fn replacing_a_damaged_active_bundle_survives_every_failure_and_crash() {
+    let (a, b) = (dataset_a(), dataset_b());
+    for damage in [
+        Damage::Ranges,
+        Damage::Metadata,
+        Damage::BundleGone,
+        Damage::DatasetsGone,
+    ] {
+        for target in [&a, &b] {
+            for step in [
+                Step::StageWritten,
+                Step::DamagedReplaced,
+                Step::Staged,
+                Step::JournalWritten,
+                Step::PointerSwitched,
+                Step::CatalogReplaced,
+                Step::JournalCleared,
+            ] {
+                for mode in [Mode::Fail, Mode::Crash] {
+                    let same = target.sha256 == a.sha256;
+                    let label = format!("{damage:?}, same={same}, {step:?} {mode:?}");
+                    let mut fx = damaged_active(damage);
+                    let before = snapshot(&fx);
+                    let result = run_injected(&mut fx, target, step, mode);
+                    fx.reopen();
+                    let mut left = snapshot(&fx);
+                    // The swap happens only where a damaged directory of the target is.
+                    let swapped = same && matches!(damage, Damage::Ranges | Damage::Metadata);
+                    if step == Step::DamagedReplaced && !swapped {
+                        result.expect(&label).expect(&label);
+                        continue;
+                    }
+                    match result {
+                        None => {
+                            assert_eq!(mode, Mode::Crash, "{label}");
+                            let journaled = matches!(
+                                step,
+                                Step::JournalWritten
+                                    | Step::PointerSwitched
+                                    | Step::CatalogReplaced
+                            );
+                            assert_eq!(left.journal, journaled, "{label}");
+                            if journaled {
+                                assert_journal_of(&fx, &a, target, &label);
+                            }
+                        }
+                        Some(result) => {
+                            assert!(
+                                matches!(
+                                    result,
+                                    Err(DatasetError::PublicationFailed {
+                                        rolled_back: true,
+                                        ..
+                                    })
+                                ),
+                                "{label}: {result:?}"
+                            );
+                            assert!(!left.journal, "{label}");
+                            assert_eq!(left.link, before.link, "{label}");
+                            assert_eq!(left.catalog, before.catalog, "{label}");
+                        }
+                    }
+                    // Old or new, nothing in between.
+                    if load_active_bundle(&fx.settings).is_ok() {
+                        let link = link_to(target);
+                        assert_eq!(left.link.as_deref(), Some(link.as_str()), "{label}");
+                    } else {
+                        left.datasets.clone_from(&before.datasets);
+                        left.journal = false;
+                        assert_eq!(left, before, "{label}");
+                    }
+
+                    publish_ok(&mut fx, target, "again");
+                    let after = snapshot(&fx);
+                    let active = load_active_bundle(&fx.settings).expect(&label);
+                    assert_eq!(active.ranges, target.ranges, "{label}");
+                    assert_eq!(after.catalog, target.ranges.catalog(), "{label}");
+                    assert!(!after.journal, "{label}");
+                    assert!(
+                        after.datasets.iter().all(|name| !is_staging_name(name)),
+                        "{label}: {:?}",
+                        after.datasets
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Recovery without a publication clears the journal of an interrupted repair and still reports
+/// that the active bundle is damaged.
+#[test]
+fn recovery_reports_a_damaged_active_bundle() {
+    let mut fx = damaged_active(Damage::Ranges);
+    let before = snapshot(&fx);
+    let crashed = run_injected(&mut fx, &dataset_b(), Step::JournalWritten, Mode::Crash);
+    assert!(crashed.is_none());
+    fx.reopen();
+    recover_publication(&fx.settings, &mut fx.store, &fx.lock).expect_err("damaged");
+    assert_eq!(snapshot(&fx), before);
+}

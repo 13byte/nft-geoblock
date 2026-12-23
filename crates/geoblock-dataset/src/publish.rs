@@ -7,12 +7,13 @@
 //! Protocol (same files and order as the oracle): preconditions (every protected country has
 //! ranges in both families; each one's sanity limits, `Settings::sanity`: at least so many IPv4
 //! ranges, the oracle's check for `KR`, and, new in 3.0, at most so many IPv4 addresses);
-//! reap abandoned `.bundle-*`
-//! staging directories; capture the baseline (pointer must be a symlink or absent, journal
-//! recovery + catalog repair, prior catalog); stage in `datasets/.bundle-XXXXXXXX` (files 0600,
-//! fsynced, directory fsynced) and rename to `datasets/<sha256>` (or reuse a valid existing
-//! bundle, or swap places in one step with a damaged one, such as a killed removal leaves,
-//! which is then removed under the staging name); validate; write the journal; switch `dataset-current` to the RELATIVE target by
+//! reap abandoned `.bundle-*` staging directories; capture the baseline (pointer must be absent
+//! or a symlink that names a bundle, which may be damaged or gone: a publication is how it is
+//! repaired; journal recovery, catalog repair when the active bundle is intact, prior catalog);
+//! stage in `datasets/.bundle-XXXXXXXX` (files 0600, fsynced, directory fsynced) and rename to
+//! `datasets/<sha256>` (or reuse a valid existing bundle, or swap places in one step with a
+//! damaged one, the active one or what a killed removal left, which is then removed under the
+//! staging name); validate; write the journal; switch `dataset-current` to the RELATIVE target by
 //! atomic rename; validate through the pointer; `replace_countries`; prove the catalog; clear the
 //! journal. Any failure in that window restores pointer and catalog (writing the catalog only
 //! when it changed, so that a full disk does not stop the rollback), proves both, clears the
@@ -41,14 +42,14 @@ use crate::bundle::{META_FILE, RANGES_FILE, read_contents, validate_bundle};
 use crate::encode::EncodedDataset;
 use crate::error::DatasetError;
 use crate::fsutil::{
-    create_dir_all, exchange, fsync_dir, hidden_sibling, is_symlink, lexists, make_temp_dir,
-    parent_of, read_link_text, relpath, remove_file_if_present, remove_tree, rename,
+    abspath, create_dir_all, exchange, fsync_dir, hidden_sibling, is_symlink, lexists,
+    make_temp_dir, parent_of, read_link_text, relpath, remove_file_if_present, remove_tree, rename,
     replace_symlink, write_synced,
 };
 use crate::index::ensure_index;
 use crate::journal::{self, Journal};
 use crate::meta::{BundleMeta, Validators};
-use crate::recover::{catalog_matches, repair_active_catalog};
+use crate::recover::{catalog_matches, recover_before_publication};
 use crate::step::{Step, checkpoint};
 
 /// `runtime_state.dataset_freshness`: the remote evidence the active dataset was checked
@@ -236,7 +237,8 @@ pub fn publish(
     })
 }
 
-/// A bundle directory in place, and whether this call created it.
+/// A bundle directory in place, and whether this call created it, so that undoing the
+/// publication removes it.
 struct Staged {
     path: PathBuf,
     created: bool,
@@ -253,8 +255,10 @@ fn commit(
     catalog: &CatalogCounts,
     baseline: &Baseline,
 ) -> Result<(Staged, bool), (DatasetError, Option<Staged>)> {
-    let staged =
+    let mut staged =
         stage_bundle(&settings.datasets_dir, encoded, meta_bytes).map_err(|error| (error, None))?;
+    // The repaired active bundle itself: no rollback may remove it.
+    staged.created &= baseline.prior.as_ref() != Some(&staged.path);
     // Before the pointer moves; a failure is retried and reported after the commit.
     let _ = ensure_index(&staged.path, &encoded.ranges);
     match switch(settings, store, encoded, catalog, baseline, &staged) {
@@ -400,18 +404,43 @@ fn rollback(
     }
 }
 
+/// The bundle the active pointer names, whether it is intact, damaged or gone.
+fn pointer_bundle(settings: &Settings) -> Result<Sha256Hex, DatasetError> {
+    let pointer = &settings.dataset_current;
+    let datasets_dir = &settings.datasets_dir;
+    let (named, below) = match fs::canonicalize(pointer) {
+        Ok(resolved) => {
+            let below = fs::canonicalize(datasets_dir)
+                .is_ok_and(|datasets| resolved.parent().is_some_and(|parent| parent == datasets));
+            (resolved, below)
+        }
+        // The bundle is gone: only the text of the link tells its name.
+        Err(_) => {
+            let target = fs::read_link(pointer)
+                .map_err(|error| DatasetError::io("cannot resolve", pointer, error))?;
+            let named = abspath(&parent_of(pointer).join(target))?;
+            let below = named.parent() == Some(abspath(datasets_dir)?.as_path());
+            (named, below)
+        }
+    };
+    named
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| Sha256Hex::parse(name).ok())
+        .filter(|_| below)
+        .ok_or_else(|| DatasetError::invalid("active dataset pointer does not name a bundle"))
+}
+
 /// Oracle `_capture_publication_baseline`.
 fn capture_baseline(settings: &Settings, store: &mut Store) -> Result<Baseline, DatasetError> {
     let pointer = &settings.dataset_current;
     let (prior_link, prior) = if is_symlink(pointer) {
-        let prior = fs::canonicalize(pointer)
-            .map_err(|error| DatasetError::io("cannot resolve", pointer, error))?;
+        let prior = settings
+            .datasets_dir
+            .join(pointer_bundle(settings)?.as_str());
         // Recorded relative even for a hand-built absolute link, and below `datasets_dir` as
         // configured even when that is a link: recovery compares this text with the pointer's.
-        let below = prior
-            .file_name()
-            .map_or_else(|| prior.clone(), |name| settings.datasets_dir.join(name));
-        (Some(relpath(&below, parent_of(pointer))?), Some(prior))
+        (Some(relpath(&prior, parent_of(pointer))?), Some(prior))
     } else if lexists(pointer) {
         return Err(DatasetError::invalid(
             "active dataset pointer is not a symlink",
@@ -419,7 +448,7 @@ fn capture_baseline(settings: &Settings, store: &mut Store) -> Result<Baseline, 
     } else {
         (None, None)
     };
-    repair_active_catalog(settings, store)?;
+    recover_before_publication(settings, store)?;
     Ok(Baseline {
         prior_link,
         prior,
@@ -547,13 +576,15 @@ fn pointer_matches(pointer: &Path, target: Option<&str>) -> bool {
     }
 }
 
-/// Oracle `_bundle_is_detached`: false when either side cannot be resolved.
+/// Oracle `_bundle_is_detached`: false when either side cannot be resolved, except for a pointer
+/// to a bundle that is gone, which is not `bundle`.
 fn bundle_is_detached(pointer: &Path, bundle: &Path) -> bool {
     if !is_symlink(pointer) {
         return true;
     }
     match (fs::canonicalize(pointer), fs::canonicalize(bundle)) {
         (Ok(active), Ok(bundle)) => active != bundle,
+        (Err(error), Ok(_)) => error.kind() == std::io::ErrorKind::NotFound,
         _ => false,
     }
 }

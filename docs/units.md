@@ -34,5 +34,8 @@ disk): until a dataset exists the country of every record is `UNKNOWN`.
 it and publishes it under `/var/lib/nft-geoblock/datasets/`. DB-IP's own licence terms apply
 to that data.
 
+An update also repairs the active dataset: when its files are damaged or missing, it downloads
+the dataset again even if the remote file has not changed, and replaces them.
+
 - `--url URL` fetches from another `https://` location.
 - `--no-apply` publishes without touching the kernel.

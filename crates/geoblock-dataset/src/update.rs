@@ -8,7 +8,8 @@
 //! afterwards); HEAD and compare the validators with the active ones (`dataset_freshness` bound
 //! to the active bundle, else the bundle metadata); `Unchanged` only if the comparison says so
 //! AND the active bundle fully validates; otherwise download, convert and encode without the lock,
-//! then acquire it and publish (preconditions included), like the oracle's `smart_update`.
+//! then acquire it and publish (preconditions included), like the oracle's `smart_update`;
+//! publication replaces a damaged active bundle, so an update repairs one.
 //! Must not: touch the kernel, hold the writer lock across network or conversion work, or
 //! publish after any earlier step failed.
 
@@ -32,7 +33,7 @@ use crate::fsutil::lexists;
 use crate::meta::Validators;
 use crate::mmdb::convert_mmdb;
 use crate::publish::{Freshness, PublishOutcome, SourceInfo, publish};
-use crate::recover::repair_active_catalog;
+use crate::recover::recover_before_publication;
 
 /// The steps of an update, in order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -185,7 +186,7 @@ fn prepare(
     if lexists(&settings.publication_journal) {
         timed(steps, StepName::Recover, || {
             let _lock = acquire()?;
-            repair_active_catalog(settings, store)
+            recover_before_publication(settings, store)
         })?;
     }
     let (remote, unchanged) = timed(steps, StepName::Check, || {
