@@ -1,5 +1,5 @@
-//! Contract: `NftScript`, the only value an nft write accepts, and the validator that proves a
-//! script addresses nothing but the owned table `inet geoblock`.
+//! Contract: `NftScript`, the only value a write through `nft` accepts, and the validator that
+//! proves a script addresses nothing but the owned table `inet geoblock`.
 //! Inputs: script text produced by the renderer. Outputs: `NftScript` or
 //! `CoreError::ForeignTableInScript` naming the offending command.
 //! Invariants: every top-level command of an `NftScript` is one of

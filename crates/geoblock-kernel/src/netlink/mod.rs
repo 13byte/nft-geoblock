@@ -1,4 +1,6 @@
-//! Contract: read-only nfnetlink client: generation id, set element counts, interval set dumps.
+//! Contract: the nfnetlink client: generation id, set element counts, interval set dumps, and
+//! the full replace of the owned table (`TableBatch`, sent by `commit`, see their contracts;
+//! the rest is about the reads).
 //! Inputs: table and set names (family inet); the kernel over a `NETLINK_NETFILTER` socket.
 //! Outputs: the ruleset generation id; a set's `NFTA_SET_COUNT`; a set's closed intervals,
 //! sorted by first address, plus whether the kernel flagged the dump `NLM_F_DUMP_INTR`.
@@ -6,15 +8,19 @@
 //! `OutputParse`; one whose elements decode but are not those of a plain interval set (a catch-all
 //! element, an element that carries data as in a map, a key of the wrong width, inconsistent
 //! intervals) is `SetInvalid`, carrying the interrupted flag of the complete dump.
-//! Invariants: only GET requests are sent. An interrupted dump is NOT restarted here: the kernel
-//! keeps dumping and the caller decides (a digest equal to the expected one cannot come from a
-//! torn dump). `ENOBUFS` restarts the dump with a larger receive buffer (bounded); a truncated
+//! Invariants: outside `commit` only GET requests are sent. An interrupted dump is NOT restarted
+//! here: the kernel keeps dumping and the caller decides (a digest equal to the expected one
+//! cannot come from a torn dump). `ENOBUFS` restarts the dump with a larger receive buffer (bounded); a truncated
 //! datagram is an error, never silently cut; ENOENT is `SetMissing`. Every receive waits at most
 //! `RECV_TIMEOUT` (`SO_RCVTIMEO`), so a kernel that stops answering is a `Netlink` error, not a
 //! hang while the caller holds the writer lock.
 //! Decoding and interval reconstruction live in the pure `wire` and `intervals` modules.
-//! Must not: send a request that changes kernel state; use `unsafe`.
+//! Must not: send anything that changes kernel state but a `TableBatch`; use `unsafe`.
 
+mod batch;
+mod commit;
+mod encode;
+mod expr;
 mod intervals;
 pub(crate) mod wire;
 
@@ -30,6 +36,9 @@ use crate::error::KernelError;
 use intervals::{Interval, reconstruct};
 use wire::DumpState;
 
+pub use batch::TableBatch;
+pub(crate) use commit::commit;
+
 /// Dump restarts after `ENOBUFS`, each with a doubled socket buffer.
 const BUFFER_ATTEMPTS: usize = 4;
 /// Receive buffer for one datagram; the kernel caps dump skbs at 32 KiB.
@@ -39,7 +48,7 @@ const SOCKET_BUFFER: usize = 1 << 20;
 /// Longest wait for one datagram; the kernel answers a GET or the next dump part at once.
 pub const RECV_TIMEOUT: Duration = Duration::from_secs(10);
 const MSG_TRUNC: i32 = 0x20;
-const ENOBUFS: i32 = 105;
+pub(crate) const ENOBUFS: i32 = 105;
 const EINTR: i32 = 4;
 const EAGAIN: i32 = 11;
 const SEQ: u32 = 1;
@@ -76,9 +85,13 @@ fn open(buffer: usize, timeout: Duration) -> Result<Socket, KernelError> {
 
 fn send(socket: &Socket, request: &[u8]) -> Result<(), KernelError> {
     let kernel = SocketAddr::new(0, 0);
-    let sent = socket
-        .send_to(request, &kernel, 0)
-        .map_err(|error| KernelError::netlink("send", &error))?;
+    let sent = loop {
+        match socket.send_to(request, &kernel, 0) {
+            // Nothing was delivered: the kernel takes a request whole.
+            Err(error) if error.raw_os_error() == Some(EINTR) => {}
+            result => break result.map_err(|error| KernelError::netlink("send", &error))?,
+        }
+    };
     if sent != request.len() {
         return Err(KernelError::Netlink {
             errno: 0,

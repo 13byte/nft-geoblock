@@ -1,5 +1,7 @@
 //! Contract: nft script text for the three transactions (full, rescue; delete for tests),
-//! each one `nft -f` file and therefore one atomic kernel transaction.
+//! each one `nft -f` file and therefore one atomic kernel transaction. The full script is what
+//! `render` and `check` show; an apply sends the same table over netlink
+//! (`geoblock_kernel::netlink`, which must change with every rule here).
 //! Inputs: `TablePlan`, `ManagementPorts` (never empty, so a rescue table always accepts a
 //! management port). Outputs: `NftScript` (validated by `script::validate_owned_only`).
 //! Invariants: rule lines use the form nft 1.1.7 lists back (`nft -s list`); every log rule
@@ -47,10 +49,10 @@ impl fmt::Display for OwnedTable {
 
 const TABLE: OwnedTable = OwnedTable;
 /// Size of the accept-log dedup sets (oracle `--hashlimit-htable-max`).
-const ACC_SET_SIZE: u32 = 65_536;
+pub const ACC_SET_SIZE: u32 = 65_536;
 /// Burst of a limited drop log, whatever its rate: an ordinary port scan is recorded whole
 /// (the oracle's `--limit-burst 10` cut it short).
-pub(crate) const DROP_LOG_BURST: u32 = 100;
+pub const DROP_LOG_BURST: u32 = 100;
 /// Comment marking a rescue table.
 pub const RESCUE_MARKER: &str = "nft-geoblock:rescue";
 

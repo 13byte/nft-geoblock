@@ -34,6 +34,8 @@ failed=0
 for name in \
     owned_table_netlink_listing_and_verification \
     apply_and_check_rendered_scripts \
+    a_native_replace_equals_the_rendered_script \
+    a_refused_replace_keeps_the_table_and_names_the_object \
     foreign_view_is_stable_while_the_owned_table_changes \
     the_foreign_view_lists_tables_nft_cannot_name \
     the_foreign_view_leaves_out_only_a_table_that_is_gone \

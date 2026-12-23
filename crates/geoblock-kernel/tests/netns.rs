@@ -14,16 +14,17 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use geoblock_core::action::Verdict;
+use geoblock_core::action::{Action, Verdict};
 use geoblock_core::canon::{Sha256Hex, sha256_hex};
-use geoblock_core::compile::plan::{SetName, compile};
+use geoblock_core::compile::plan::{SetName, TablePlan, compile};
 use geoblock_core::compile::render::{ManagementPorts, render_delete, render_full, render_rescue};
-use geoblock_core::country::{KR, ProtectedCountries};
+use geoblock_core::country::{CountryCode, KR, ProtectedCountries};
 use geoblock_core::dataset::{CountryRanges, DatasetRanges};
 use geoblock_core::net::{Family, Range4, Range6, parse_addr};
-use geoblock_core::rate::LogSettings;
+use geoblock_core::rate::{LogRate, LogSettings};
 use geoblock_core::script::LAYOUT_VERSION;
 use geoblock_core::setdigest;
+use geoblock_kernel::netlink::TableBatch;
 use geoblock_kernel::verify::{self, Expected, ExpectedSet, KernelState};
 use geoblock_kernel::{KernelError, Programs, foreign, netlink, netns, nft};
 
@@ -712,4 +713,298 @@ fn a_deep_check_does_not_take_a_replaced_table_for_a_mismatch() {
     let deep = verify::deep(&expected).unwrap();
     assert_eq!(deep.mismatched, [SetName::Always4]);
     assert_eq!(deep.interrupted_retries, 0);
+}
+
+/// One country of a test dataset: its code, its ranges, and whether the policy allows it.
+type Row<'a> = (&'a str, Vec<Range4>, Vec<Range6>, bool);
+
+fn compiled(rows: Vec<Row<'_>>, logging: LogSettings) -> TablePlan {
+    let code = |text: &str| CountryCode::from_canonical(text).unwrap();
+    let mut countries = BTreeMap::new();
+    let mut rules = BTreeMap::new();
+    for (name, v4, v6, allowed) in rows {
+        let action = if allowed {
+            Action::Allow
+        } else {
+            Action::Block
+        };
+        rules.insert(code(name), action);
+        countries.insert(code(name), CountryRanges { v4, v6 });
+    }
+    let dataset = DatasetRanges {
+        sha256: sha('d'),
+        countries,
+    };
+    compile(&dataset, &rules, &ProtectedCountries::default(), logging).unwrap()
+}
+
+/// `count` ranges per family of 1 to 3 addresses that never touch.
+fn many(count: u32, step: u32) -> (Vec<Range4>, Vec<Range6>) {
+    let v4 = |i: u32| r4(0x0b00_0000 + step * i, 0x0b00_0000 + step * i + i % 3);
+    let v6 = |i: u32| {
+        let first = (0x2001_0db8 << 96) + (u128::from(step * i) << 40);
+        r6(first, first + u128::from(i % 3))
+    };
+    ((0..count).map(v4).collect(), (0..count).map(v6).collect())
+}
+
+/// Datasets for the equality test, by name: every one is compiled for both default verdicts.
+fn datasets() -> Vec<(&'static str, Vec<Row<'static>>)> {
+    let kr = || {
+        (
+            vec![r4(0xcb00_7100, 0xcb00_71ff)],
+            vec![r6(0x2001_0db8_0001 << 80, (0x2001_0db8_0002 << 80) - 1)],
+        )
+    };
+    let row = |name, (v4, v6): (Vec<Range4>, Vec<Range6>), allowed| (name, v4, v6, allowed);
+    let empty = |name, allowed| row(name, (Vec::new(), Vec::new()), allowed);
+    // Both ends of both address spaces, single addresses, and a range that is no prefix.
+    let edges = (
+        vec![
+            r4(0, 0),
+            r4(0x0102_0300, 0x0102_0304),
+            r4(0xc612_0007, 0xc612_0007),
+            r4(0xffff_ffff, 0xffff_ffff),
+        ],
+        vec![
+            r6(0, 0),
+            r6(5 << 64, (5 << 64) + 9),
+            r6(u128::MAX, u128::MAX),
+        ],
+    );
+    let wide = (
+        vec![r4(0, 0x00ff_ffff), r4(0xf000_0000, 0xffff_ffff)],
+        vec![r6(0, (1 << 112) - 1), r6(0xffff << 112, u128::MAX)],
+    );
+    vec![
+        // No exceptions beyond the protected and the private networks; under an accept default
+        // `src4` and `src6` are empty.
+        ("empty", vec![row("KR", kr(), true), empty("US", false)]),
+        (
+            "edges",
+            vec![row("KR", kr(), true), row("US", edges, false)],
+        ),
+        (
+            "wide",
+            vec![row("KR", kr(), true), row("US", wide.clone(), false)],
+        ),
+        // The edges in the sets of the protected country.
+        (
+            "protected",
+            vec![row("KR", wide, true), row("US", kr(), false)],
+        ),
+        // Every address of both families in one element.
+        (
+            "everything",
+            vec![
+                row("KR", (vec![r4(0, u32::MAX)], vec![r6(0, u128::MAX)]), true),
+                empty("US", false),
+            ],
+        ),
+        // Several element messages per set.
+        (
+            "many",
+            vec![row("KR", kr(), true), row("US", many(4_000, 7), false)],
+        ),
+    ]
+}
+
+/// Everything `nft` can say about the owned table: the listing with elements, the JSON listing
+/// (handles included, except the table's own: the kernel counts every table ever made) and the
+/// expressions and elements as netlink delivers them.
+fn readings() -> [String; 3] {
+    [
+        sh("nft -s list table inet geoblock"),
+        sh(
+            r#"nft -j list table inet geoblock | sed -E 's/(\{"table": \{[^}]*"handle": )[0-9]+/\1N/'"#,
+        ),
+        sh("nft --debug=netlink list table inet geoblock"),
+    ]
+}
+
+/// Where two readings part, with what surrounds it: they are too long to print whole.
+fn difference(native: &str, rendered: &str) -> Option<String> {
+    if native == rendered {
+        return None;
+    }
+    let same = native
+        .bytes()
+        .zip(rendered.bytes())
+        .take_while(|(left, right)| left == right)
+        .count();
+    let part = |text: &str| -> String {
+        text.chars()
+            .skip(same.saturating_sub(150))
+            .take(300)
+            .collect()
+    };
+    Some(format!(
+        "\nnative:   {}\nrendered: {}",
+        part(native),
+        part(rendered)
+    ))
+}
+
+#[test]
+#[ignore = "kernel: run through tests/netns/kernel/run.sh"]
+fn a_native_replace_equals_the_rendered_script() {
+    if !enabled() {
+        return;
+    }
+    let programs = Programs::from_map(&BTreeMap::new()).unwrap();
+    let rate = |text: &str| LogRate::parse(text).ok();
+    let settings = |group, accept_rate, drop_rate| LogSettings {
+        group,
+        accept_rate,
+        drop_rate,
+    };
+    let loggings = [
+        LogSettings::default(),
+        settings(1, None, None),
+        settings(65_535, rate("1/min"), rate("30/min")),
+        settings(7, rate("5/sec"), None),
+        settings(7, rate("4294967295/day"), rate("2/hour")),
+    ];
+    let mut defaults = std::collections::BTreeSet::new();
+    let mut empty_sets = 0;
+    for logging in loggings {
+        for (name, rows) in datasets() {
+            // More blocked than allowed countries make a drop default, and the reverse.
+            for (allowed, fillers) in [(false, ["DE", "FR", "JP"]), (true, ["DE", "FR", "JP"])] {
+                let mut rows = rows.clone();
+                rows.extend(fillers.map(|code| (code, Vec::new(), Vec::new(), allowed)));
+                let mut plans = vec![compiled(rows.clone(), logging)];
+                // The exceptions of a drop default are what is allowed.
+                rows.iter_mut().for_each(|row| row.3 |= row.0 == "US");
+                plans.push(compiled(rows, logging));
+                for plan in plans {
+                    let default = plan.default_verdict();
+                    let label = format!("{name}, {default:?}, {}", logging.identity());
+                    defaults.insert(default);
+                    let counts = plan.element_counts();
+                    empty_sets += usize::from(counts.src4 == 0 && counts.src6 == 0);
+                    nft::apply(&programs, &render_full(&plan).unwrap()).unwrap();
+                    let rendered = readings();
+                    let kernel_counts = recorded_counts();
+                    sh("nft delete table inet geoblock");
+                    // Once into an empty kernel, once over the table before.
+                    for round in ["absent", "present"] {
+                        let batch = TableBatch::new(&plan).unwrap();
+                        nft::replace(&programs, batch).unwrap();
+                        let native = readings();
+                        for (native, rendered) in native.iter().zip(&rendered) {
+                            assert!(!native.is_empty());
+                            if let Some(difference) = difference(native, rendered) {
+                                panic!("{label}, table {round}: {difference}");
+                            }
+                        }
+                        assert_eq!(recorded_counts(), kernel_counts, "{label}");
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(defaults.len(), 2, "both default verdicts were compared");
+    assert!(empty_sets > 0, "a plan with empty sets was compared");
+}
+
+#[test]
+#[ignore = "kernel: run through tests/netns/kernel/run.sh"]
+fn a_refused_replace_keeps_the_table_and_names_the_object() {
+    if !enabled() {
+        return;
+    }
+    let programs = Programs::from_map(&BTreeMap::new()).unwrap();
+    let plan = |logging| {
+        let (_, rows) = datasets().remove(1);
+        compiled(rows, logging)
+    };
+    let batch = || TableBatch::new(&plan(LogSettings::default())).unwrap();
+    let no_drop_limit = LogSettings {
+        drop_rate: None,
+        ..LogSettings::default()
+    };
+
+    // A commit of another program between the encoding and the replace changes nothing.
+    let encoded = batch();
+    sh("nft add table ip ngbk_other\nnft delete table ip ngbk_other");
+    nft::replace(&programs, encoded).unwrap();
+    let before = readings();
+    let generation = netlink::genid().unwrap();
+
+    // A kernel that has no room for the new chain `early` next to the old one.
+    let refuse = format!("source {}/tests/netns/lib.sh", repo().display());
+    sh(&format!("{refuse}\nngbt_refuse_apply"));
+    let other = TableBatch::new(&plan(no_drop_limit)).unwrap();
+    match nft::replace(&programs, other).unwrap_err() {
+        KernelError::Netlink { errno, context } => {
+            assert_eq!(errno, 7, "E2BIG: {context}");
+            assert!(context.ends_with("(chain early)"), "{context}");
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    assert_ne!(netlink::genid().unwrap(), generation, "the foreign commits");
+    sh(&format!("{refuse}\nngbt_accept_apply"));
+    assert_eq!(readings(), before);
+
+    // An nft that cannot read the kernel back, or answers with something else: nothing is sent.
+    let dir = PathBuf::from(format!("/tmp/ngbk-shims-{}", std::process::id()));
+    let generation = netlink::genid().unwrap();
+    for (name, body) in [("fails", "exit 1"), ("silent", "exit 0")] {
+        let shim = dir.join(name);
+        sh(&format!(
+            "mkdir -p {dir}\nprintf '#!/bin/sh\\n{body}\\n' > {shim}\nchmod 0755 {shim}",
+            dir = dir.display(),
+            shim = shim.display()
+        ));
+        let map = BTreeMap::from([("GEOBLOCK_NFT".to_owned(), shim.display().to_string())]);
+        let programs = Programs::from_map(&map).unwrap();
+        nft::replace(&programs, batch()).unwrap_err();
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(netlink::genid().unwrap(), generation);
+
+    // Without CAP_NET_ADMIN the kernel refuses the transaction as a whole.
+    let output = Command::new("setpriv")
+        .args(["--bounding-set", "-net_admin", "--inh-caps", "-net_admin"])
+        .arg(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "replace_without_the_capability"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && text.contains("1 passed"),
+        "{text}"
+    );
+    assert_eq!(readings(), before);
+}
+
+/// Started by `a_refused_replace_keeps_the_table_and_names_the_object` without the capability.
+#[test]
+#[ignore = "kernel: run by another test of this suite"]
+fn replace_without_the_capability() {
+    if !enabled() {
+        return;
+    }
+    // An `nft` that says the table is absent: this process cannot list it.
+    let dir = PathBuf::from(format!("/tmp/ngbk-absent-{}", std::process::id()));
+    let shim = dir.join("nft");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        &shim,
+        "#!/bin/sh\necho 'Error: No such file or directory' >&2\necho 'list table inet geoblock' >&2\nexit 1\n",
+    )
+    .unwrap();
+    sh(&format!("chmod 0755 {}", shim.display()));
+    let map = BTreeMap::from([("GEOBLOCK_NFT".to_owned(), shim.display().to_string())]);
+    let programs = Programs::from_map(&map).unwrap();
+    let (_, rows) = datasets().remove(1);
+    let batch = TableBatch::new(&compiled(rows, LogSettings::default())).unwrap();
+    let refused = nft::replace(&programs, batch).unwrap_err();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        refused.to_string(),
+        "netlink replace of table inet geoblock (the transaction) failed: errno 1 \
+         (Operation not permitted)"
+    );
 }

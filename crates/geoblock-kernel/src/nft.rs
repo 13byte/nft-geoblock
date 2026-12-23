@@ -1,13 +1,18 @@
 //! Contract: the only module that writes nftables, and the reader of the owned table.
-//! Inputs: `Programs`, rendered `NftScript` values (only `geoblock-core` can build them, and its
-//! constructor guarantees they name only `inet geoblock`), raw `nft` output.
-//! Outputs: apply/check results, the stateless owned listing and its fingerprint, rule
+//! Inputs: `Programs`; a `TableBatch` (`crate::netlink`, whose only constructor writes the name
+//! of the owned table) for the full table; rendered `NftScript` values (only `geoblock-core` can
+//! build them, and its constructor guarantees they name only `inet geoblock`) for the rescue
+//! table and for checks; raw `nft` output.
+//! Outputs: replace/apply/check results, the stateless owned listing and its fingerprint, rule
 //! counters, the table list, the input-hook base chains with nft's numeric priorities, and the
 //! markers and the default verdicts parsed from a listing (pure), and whether a set of the
 //! owned table holds an address.
-//! Invariants: every write goes through `nft -f -` with an `NftScript`; listing reads use
-//! `-s -t` so packet traffic and set elements never change the fingerprint; a missing owned
-//! table is `None`/`TableAbsent`, distinct from any other `nft` failure.
+//! Invariants: every write is a `TableBatch` (`replace`, no program involved) or an `NftScript`
+//! through `nft -f -` (`apply`), one transaction each. `replace` first lists the owned table:
+//! a kernel `nft` cannot read back is not written, so that nothing is replaced whose proof is
+//! bound to fail, and a refusing `nft` (`GEOBLOCK_NFT`, as the tests set it) keeps the kernel
+//! as it is. Listing reads use `-s -t` so packet traffic and set elements never change the
+//! fingerprint; a missing owned table is `None`/`TableAbsent`, distinct from any other `nft` failure.
 //! Must not: accept a script as a plain string, name another table in a write, run
 //! `nft flush ruleset`.
 
@@ -24,12 +29,13 @@ use serde_json::Value;
 
 use crate::error::KernelError;
 use crate::exec::{self, Output, STDOUT_CAP};
+use crate::netlink::{TableBatch, commit};
 use crate::programs::Programs;
 
-/// Upper bound for a full apply or a check (a full-size apply takes about 6 s).
+/// Upper bound for `nft` to check, or to apply, the text of a full table.
 pub const APPLY_TIMEOUT: Duration = Duration::from_secs(120);
 /// Upper bound for applying the rescue table (a few rules, no sets), short so the boot path
-/// still installs it in time after a full apply that ran into `APPLY_TIMEOUT`
+/// still installs it in time after a full apply that failed late
 /// (see the timing in the contract of `geoblock_ops::boot`).
 pub const RESCUE_APPLY_TIMEOUT: Duration = Duration::from_secs(30);
 /// Upper bound for one `nft list` (the owned table without elements, the table list, or one
@@ -82,6 +88,22 @@ pub struct Markers {
     pub policy_hash4: Option<Sha256Hex>,
     pub policy_hash6: Option<Sha256Hex>,
     pub rescue: bool,
+}
+
+/// Replaces the owned table by `batch` in one transaction, after `nft` listed the present table
+/// (see the module contract).
+///
+/// # Errors
+/// As `list_owned`, and then nothing was sent; `Netlink` with the errno and the refused object,
+/// and then the previous table is in place (`crate::netlink::commit` for a lost answer).
+pub fn replace(programs: &Programs, batch: TableBatch) -> Result<(), KernelError> {
+    if let Some(listing) = list_owned(programs)? {
+        let head = format!("table {OWNED_TABLE_FAMILY} {OWNED_TABLE_NAME} {{");
+        if !listing.text.starts_with(&head) {
+            return Err(KernelError::parse("nft listing", "not the owned table"));
+        }
+    }
+    commit(batch)
 }
 
 /// Applies `script` atomically (`nft -f -`), within `RESCUE_APPLY_TIMEOUT` for the rescue

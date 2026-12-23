@@ -16,6 +16,10 @@
 #       configured addresses, not routes), router solicitations off.
 #     Neighbour entries are permanent on both sides, so no ARP/NDP traffic reaches the
 #     filter under test (an NDP packet from a non-static source would move a LOG counter).
+#   A kernel that refuses a full apply: ngbt_refuse_apply fills the prerouting hook of IPv4
+#     with base chains of a table of its own up to the kernel's limit (1024 per hook), so that
+#     no transaction can add another (the chain `early` of the owned table fails with E2BIG; a
+#     rescue table, which has none there, does not); ngbt_accept_apply removes them.
 #   Must not: run any kernel-changing command before require_private_netns and
 #     require_private_mountns passed; write outside the private tmpfs mounts.
 set -euo pipefail
@@ -147,4 +151,20 @@ fake_host_down() {
     if mountpoint -q /run && [[ "$(findmnt -n -o SOURCE /run 2>/dev/null)" == ngbt-run ]]; then
         umount /run 2>/dev/null || true
     fi
+}
+
+ngbt_refuse_apply() {
+    local n hook="{ type filter hook prerouting priority 9; }"
+    nft add table ip ngbt_full
+    # Connection tracking hooks into prerouting while a rule needs it: keep its place taken, or a
+    # rescue table could not have it either.
+    nft add chain ip ngbt_full keep
+    nft add rule ip ngbt_full keep ct state new
+    for n in $(seq 1000); do echo "add chain ip ngbt_full c${n} ${hook}"; done | nft -f -
+    n=1001
+    while nft add chain ip ngbt_full "c${n}" "${hook}" 2> /dev/null; do n=$((n + 1)); done
+}
+
+ngbt_accept_apply() {
+    nft delete table ip ngbt_full
 }

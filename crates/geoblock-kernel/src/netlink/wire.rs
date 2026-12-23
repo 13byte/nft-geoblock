@@ -19,10 +19,10 @@ pub(crate) const NLM_F_REQUEST: u16 = 0x1;
 pub(crate) const NLM_F_DUMP: u16 = 0x300;
 pub(crate) const NLM_F_DUMP_INTR: u16 = 0x10;
 
-const NFNL_SUBSYS_NFTABLES: u16 = 10;
-const NFT_MSG_NEWSET: u16 = 9;
+pub(crate) const NFNL_SUBSYS_NFTABLES: u16 = 10;
+pub(crate) const NFT_MSG_NEWSET: u16 = 9;
 pub(crate) const NFT_MSG_GETSET: u16 = 10;
-const NFT_MSG_NEWSETELEM: u16 = 12;
+pub(crate) const NFT_MSG_NEWSETELEM: u16 = 12;
 pub(crate) const NFT_MSG_GETSETELEM: u16 = 13;
 const NFT_MSG_NEWGEN: u16 = 15;
 pub(crate) const NFT_MSG_GETGEN: u16 = 16;
@@ -38,16 +38,16 @@ pub(crate) const NFTA_SET_NAME: u16 = 2;
 const NFTA_SET_COUNT: u16 = 20;
 pub(crate) const NFTA_SET_ELEM_LIST_TABLE: u16 = 1;
 pub(crate) const NFTA_SET_ELEM_LIST_SET: u16 = 2;
-const NFTA_SET_ELEM_LIST_ELEMENTS: u16 = 3;
-const NFTA_LIST_ELEM: u16 = 1;
-const NFTA_SET_ELEM_KEY: u16 = 1;
+pub(crate) const NFTA_SET_ELEM_LIST_ELEMENTS: u16 = 3;
+pub(crate) const NFTA_LIST_ELEM: u16 = 1;
+pub(crate) const NFTA_SET_ELEM_KEY: u16 = 1;
 const NFTA_SET_ELEM_DATA: u16 = 2;
-const NFTA_SET_ELEM_FLAGS: u16 = 3;
+pub(crate) const NFTA_SET_ELEM_FLAGS: u16 = 3;
 const NFTA_SET_ELEM_KEY_END: u16 = 10;
-const NFTA_DATA_VALUE: u16 = 1;
+pub(crate) const NFTA_DATA_VALUE: u16 = 1;
 const NFTA_GEN_ID: u16 = 1;
 
-const NFT_SET_ELEM_INTERVAL_END: u32 = 0x1;
+pub(crate) const NFT_SET_ELEM_INTERVAL_END: u32 = 0x1;
 const NFT_SET_ELEM_CATCHALL: u32 = 0x2;
 
 pub(crate) const ENOENT: i32 = 2;
@@ -96,7 +96,7 @@ fn be32(bytes: &[u8]) -> Result<u32, KernelError> {
     Ok(u32::from_be_bytes(array))
 }
 
-fn align4(length: usize) -> usize {
+pub(crate) fn align4(length: usize) -> usize {
     length.div_ceil(4).saturating_mul(4)
 }
 
@@ -191,7 +191,7 @@ pub(crate) fn cstr(value: &str) -> Vec<u8> {
 }
 
 /// Negative errno carried by an `NLMSG_ERROR`/`NLMSG_DONE` payload (0 = success/ack).
-fn payload_errno(payload: &[u8]) -> Result<i32, KernelError> {
+pub(crate) fn payload_errno(payload: &[u8]) -> Result<i32, KernelError> {
     let raw = payload
         .first_chunk::<4>()
         .ok_or_else(|| malformed("short error payload"))?;

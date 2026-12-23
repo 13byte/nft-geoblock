@@ -49,6 +49,17 @@ impl RateUnit {
         }
     }
 
+    /// Its length in seconds.
+    #[must_use]
+    pub fn seconds(self) -> u64 {
+        match self {
+            Self::Second => 1,
+            Self::Minute => 60,
+            Self::Hour => 3_600,
+            Self::Day => 86_400,
+        }
+    }
+
     /// Kernel hashlimit spelling used by the oracle.
     #[must_use]
     pub fn as_python(self) -> &'static str {
@@ -102,6 +113,11 @@ impl LogRate {
     #[must_use]
     pub fn text_of(rate: Option<Self>) -> String {
         rate.map_or_else(|| UNLIMITED.to_owned(), |rate| rate.as_python())
+    }
+
+    #[must_use]
+    pub fn count(&self) -> u32 {
+        self.count
     }
 
     #[must_use]
