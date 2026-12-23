@@ -456,3 +456,43 @@ fn only_an_installation_into_the_running_system_changes_the_host() {
     assert!(!options(true, true).changes_host());
     assert!(!options(false, false).changes_host());
 }
+
+/// `usr/local` of the root leads to `target`.
+fn link_usr_local(host: &Host, target: &Path) {
+    std::fs::create_dir_all(host.path("usr")).unwrap();
+    std::os::unix::fs::symlink(target, host.path("usr/local")).unwrap();
+}
+
+#[test]
+fn a_root_with_an_absolute_link_is_never_left() {
+    // An image tree whose `/usr/local` links to `/var/usrlocal`: absolute, so meant inside the
+    // image, but followed from here it leads out of the root.
+    let host = host("escape");
+    let outside = host.dir.0.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    link_usr_local(&host, &outside);
+    let before = tree(&host.root);
+    let result = host.staged(false);
+    assert_eq!(
+        tree(&outside),
+        Vec::<PathBuf>::new(),
+        "written outside the root: {result:?}"
+    );
+    let error = result.unwrap_err();
+    assert_eq!(error.code().as_str(), "install_failed");
+    let text = error.to_string();
+    assert!(
+        text.contains("usr/local") && text.contains("nothing was changed"),
+        "{text}"
+    );
+    assert_eq!(tree(&host.root), before);
+}
+
+#[test]
+fn a_root_with_a_link_that_stays_below_it_is_installed_to() {
+    let host = host("inside");
+    std::fs::create_dir_all(host.path("var/usrlocal")).unwrap();
+    link_usr_local(&host, Path::new("../var/usrlocal"));
+    host.staged(false).unwrap();
+    assert!(host.path("var/usrlocal/nft-geoblock/current").exists());
+}

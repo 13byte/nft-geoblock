@@ -102,7 +102,9 @@ Options:
   systemd for the log daemon's process.
 - `--json` prints the report as data: per path `create`, `replace`, `unchanged` or `keep`.
 - `--root DIR` installs below `DIR`, for an image or a package. It needs no root, writes
-  nothing outside `DIR`, keeps no operation log and does not ask systemd to reload.
+  nothing outside `DIR`, keeps no operation log and does not ask systemd to reload. A link in
+  that tree that leads out of it (`usr/local -> /var/usrlocal`) fails the command before
+  anything is written: make it a relative one.
 
 ## Upgrading
 
