@@ -7,7 +7,9 @@
 //! Invariants: only complete (newline-terminated) lines are returned; a line longer than
 //! `LINE_CAP` is cut to its first `LINE_CAP` bytes; memory is bounded by the wanted lines plus
 //! one block and one capped line; `want == 0` reads only back to the last newline; a stream's
-//! history continues into `<file>.1` when the live file has too few kept lines.
+//! history continues into `<file>.1` when the live file has too few kept lines; both files are
+//! opened before a line is read, and again when a rotation came between, so a rotation while the
+//! history is read neither repeats nor skips a line.
 //! Must not: read forward through a whole file, or write anything.
 
 use std::fs::File;
@@ -15,10 +17,12 @@ use std::os::unix::fs::FileExt as _;
 use std::path::Path;
 
 use crate::error::CliError;
-use crate::logs::open::{Opened, open};
+use crate::logs::open::{Opened, identity, open};
 use crate::logs::{LINE_CAP, Source};
 
 const BLOCK: usize = 64 * 1024;
+/// How often the two files are opened until no rotation came between.
+const OPEN_ATTEMPTS: u32 = 10;
 
 /// `head ++ tail`, cut to `LINE_CAP` bytes.
 fn join(head: &[u8], tail: &[u8]) -> Vec<u8> {
@@ -108,10 +112,11 @@ fn read_failed(path: &Path, error: &std::io::Error) -> CliError {
 
 fn file_tail(
     path: &Path,
+    opened: Opened,
     want: usize,
     keep: impl FnMut(&[u8]) -> Option<String>,
 ) -> Result<Option<(Vec<String>, Resume)>, CliError> {
-    let Opened::File { file, dev, ino } = open(path)? else {
+    let Opened::File { file, dev, ino } = opened else {
         return Ok(None);
     };
     let len = file.metadata().map_err(|e| read_failed(path, &e))?.len();
@@ -127,6 +132,25 @@ fn file_tail(
     )))
 }
 
+/// The live file and `<file>.1` as they belong together: opened again while the live path
+/// changes its file in between (after `OPEN_ATTEMPTS` the last pair is taken). An error of
+/// `<file>.1` is left for the caller, who may not need the file.
+fn open_pair(source: &Source) -> Result<(Opened, Result<Opened, CliError>), CliError> {
+    let mut attempt = 1;
+    loop {
+        let live = open(&source.path)?;
+        let previous = open(&source.previous);
+        let opened = match &live {
+            Opened::File { dev, ino, .. } => Some((*dev, *ino)),
+            Opened::Missing => None,
+        };
+        if attempt >= OPEN_ATTEMPTS || identity(&source.path)? == opened {
+            return Ok((live, previous));
+        }
+        attempt += 1;
+    }
+}
+
 /// The newest `want` lines of a stream that `keep` accepts (live file, then `<file>.1`) and
 /// where to resume following the live file (`None` when it does not exist).
 pub fn history(
@@ -134,13 +158,18 @@ pub fn history(
     want: usize,
     mut keep: impl FnMut(&[u8]) -> Option<String>,
 ) -> Result<(Vec<String>, Option<Resume>), CliError> {
-    let (mut lines, resume) = match file_tail(&source.path, want, &mut keep)? {
+    let (live, previous) = open_pair(source)?;
+    let (mut lines, resume) = match file_tail(&source.path, live, want, &mut keep)? {
         Some((lines, resume)) => (lines, Some(resume)),
         None => (Vec::new(), None),
     };
     if lines.len() < want
-        && let Some((mut older, _)) =
-            file_tail(&source.previous, want.saturating_sub(lines.len()), keep)?
+        && let Some((mut older, _)) = file_tail(
+            &source.previous,
+            previous?,
+            want.saturating_sub(lines.len()),
+            keep,
+        )?
     {
         older.append(&mut lines);
         lines = older;
@@ -152,9 +181,9 @@ pub fn history(
 mod tests {
     use std::fs::File;
 
-    use super::tail;
-    use crate::logs::LINE_CAP;
+    use super::{history, tail};
     use crate::logs::testdir::TempDir;
+    use crate::logs::{LINE_CAP, Source, Stream};
 
     fn run(content: &[u8], want: usize) -> (Vec<String>, u64) {
         let dir = TempDir::new("tail");
@@ -196,6 +225,35 @@ mod tests {
         let mid = format!("{}\n{}\n", "a".repeat(65_530), "b".repeat(20));
         let (lines, _) = run(mid.as_bytes(), 2);
         assert_eq!(lines, vec!["a".repeat(65_530), "b".repeat(20)]);
+    }
+
+    /// The log daemon rotates after the live file was read, before `<file>.1` is.
+    #[test]
+    fn a_rotation_while_the_history_is_read_repeats_and_skips_no_line() {
+        let dir = TempDir::new("tail-rotate");
+        let path = dir.path().join("drop.jsonl");
+        let previous = dir.path().join("drop.jsonl.1");
+        std::fs::write(&previous, "older-1\nolder-2\n").unwrap();
+        std::fs::write(&path, "live-1\nlive-2\n").unwrap();
+        let source = Source {
+            stream: Stream::Drop,
+            previous: previous.clone(),
+            path: path.clone(),
+        };
+        let mut rotated = false;
+        let (lines, resume) = history(&source, 10, |bytes| {
+            if !rotated {
+                rotated = true;
+                std::fs::rename(&previous, dir.path().join("drop.jsonl.2")).unwrap();
+                std::fs::rename(&path, &previous).unwrap();
+                std::fs::write(&path, "new\n").unwrap();
+            }
+            Some(String::from_utf8_lossy(bytes).into_owned()).filter(|s| !s.is_empty())
+        })
+        .unwrap();
+        assert_eq!(lines, ["older-1", "older-2", "live-1", "live-2"]);
+        // Following continues at the end of the file that was read, now `<file>.1`.
+        assert_eq!(resume.unwrap().offset, 14);
     }
 
     #[test]
