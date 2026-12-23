@@ -24,9 +24,9 @@
 //! nothing. What leaves unclear which sshd a trusted file means is an error, because no other
 //! sshd may be asked for the ports to keep open: an invalid `programs.sshd`, `programs` that is
 //! no table or holds an unknown key, a key `sshd` anywhere but there, and in a file that is not TOML
-//! a line that sets `sshd` or `programs.sshd` (also in an inline table `programs = { ... }`, or
-//! after a byte order mark). A `GEOBLOCK_SSHD` that is not empty settles it,
-//! and then none of these is an error.
+//! a line that sets `sshd` or `programs.sshd` (also in an inline table `programs = { ... }`,
+//! behind `[programs]` on the same line, or after a byte order mark). A `GEOBLOCK_SSHD` that is
+//! not empty settles it, and then none of these is an error.
 //! Must not: read the environment itself, resolve settings (that is `Settings::from_map`),
 //! write anything.
 
@@ -639,8 +639,8 @@ fn check_sshd(document: &Table) -> Result<(), String> {
 }
 
 /// Whether `line`, of a file that is not TOML, begins with the key `sshd` or `programs.sshd`,
-/// each part bare or quoted, and a blank or `=` after it, or gives `programs` an inline table
-/// with such a key `sshd`.
+/// each part bare or quoted, and a blank or `=` after it, or gives `programs` such a key
+/// `sshd` in an inline table or behind `[programs]`.
 fn sets_sshd(line: &str) -> bool {
     const BLANKS: [char; 2] = [' ', '\t'];
     /// What follows the key `name` at the start of `text`, without the blanks around it.
@@ -654,6 +654,11 @@ fn sets_sshd(line: &str) -> bool {
     }
     let is_sshd =
         |text: &str| after(text, "sshd").is_some_and(|rest| rest.starts_with([' ', '\t', '=']));
+    let header = line.trim_start_matches(BLANKS).strip_prefix('[');
+    if let Some(rest) = header.and_then(|text| after(text, "programs")) {
+        let rest = rest.trim_start_matches(BLANKS).strip_prefix(']');
+        return rest.is_some_and(is_sshd);
+    }
     let Some(rest) = after(line, "programs").map(|rest| rest.trim_start_matches(BLANKS)) else {
         return is_sshd(line);
     };
@@ -1217,6 +1222,11 @@ systemctl = "/opt/bin/systemctl"
                 &BTreeMap::new(),
             ),
             (
+                format!("{paths}[ programs ]\tsshd = \"/opt/sshd\"\n"),
+                "the file is not TOML, so the sshd of line 3 is unclear",
+                &BTreeMap::new(),
+            ),
+            (
                 format!("{paths}[programs]\n \t\"sshd\"\t/opt/sshd\n"),
                 not_toml,
                 &BTreeMap::new(),
@@ -1296,7 +1306,8 @@ systemctl = "/opt/bin/systemctl"
         nothing("writable by others");
         write_config(
             &file,
-            "[programs\n# sshd = \"/opt/sshd\"\nsshd_config = \"/x\"\nnft = \"/opt/sshd\"\n",
+            "[programs\n# sshd = \"/opt/sshd\"\nsshd_config = \"/x\"\nnft = \"/opt/sshd\"\n\
+             [programs] nft = \"/opt/sshd\"\n",
         );
         nothing("not TOML, and no line sets sshd");
         let padding = "#".repeat(usize::try_from(MAX_CONFIG_BYTES).unwrap());
