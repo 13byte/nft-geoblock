@@ -1,5 +1,6 @@
 //! Contract: follow one log file by polling, like `tail -F` but line-exact.
-//! Inputs: the stream, its live path, an optional resume point (from `tail::history`).
+//! Inputs: a `Source` (its stream, live path and `<file>.1`), an optional resume point (from
+//! `tail::history`).
 //! Outputs: every complete new line, passed to the caller's `emit` in file order.
 //! Invariants: the path is re-checked on every poll: a different inode (rotation by rename +
 //! create) or a removed path retires the old handle and starts the file now at the path, if
@@ -8,11 +9,14 @@
 //! daemon finishes the batch it is writing; an external rotation tells the writer only after
 //! the rename), and is closed once it has not grown for
 //! `RETIRE_QUIET_POLLS` polls, when its final unterminated line is emitted; a path that names
-//! a retired inode again continues that handle where it stopped; a size below the read offset
-//! (copy-truncate) restarts at offset 0 and drops the pending partial line; a line is emitted
-//! only once its newline is read, except that a line reaching `LINE_CAP` bytes is emitted at
-//! the cap and the rest of it is skipped; files are opened with `open::open` (no symlinks,
-//! regular files only).
+//! a retired inode again continues that handle where it stopped; when the file is found rotated
+//! away and `<file>.1` is neither it nor the file that was there before, a rotation was missed
+//! between two polls and `<file>.1` is read from offset 0, before the live file (a file that got
+//! further than `<file>.1` in that time is compressed or about to be, and is not read); a size
+//! below the read offset (copy-truncate) restarts at offset 0 and drops the pending partial
+//! line; a line is emitted only once its newline is read, except that a line reaching
+//! `LINE_CAP` bytes is emitted at the cap and the rest of it is skipped; files are opened with
+//! `open::open` (no symlinks, regular files only).
 //! Must not: write files, seek backwards except on truncation, or busy-loop.
 
 use std::fs::File;
@@ -23,7 +27,7 @@ use std::time::Duration;
 use crate::error::CliError;
 use crate::logs::open::{Opened, identity, open};
 use crate::logs::tail::Resume;
-use crate::logs::{LINE_CAP, Stream};
+use crate::logs::{LINE_CAP, Source, Stream};
 
 /// Poll interval of `nft-geoblock logs --follow`.
 pub const POLL_INTERVAL: Duration = Duration::from_millis(500);
@@ -170,6 +174,9 @@ struct Retired {
 pub struct Tracker {
     pub stream: Stream,
     path: PathBuf,
+    /// `<file>.1`, and the file it named before the last rotation that was seen.
+    previous: PathBuf,
+    known_previous: Option<(u64, u64)>,
     current: Option<Reader>,
     /// Oldest first.
     retired: Vec<Retired>,
@@ -177,17 +184,55 @@ pub struct Tracker {
 }
 
 impl Tracker {
-    /// Follow `path`, continuing at `resume` when the file is already open.
+    /// Follow the live file of `source` from its start.
     #[must_use]
-    pub fn new(stream: Stream, path: PathBuf, resume: Option<Resume>) -> Self {
+    pub fn new(source: &Source) -> Self {
         Self {
-            stream,
-            path,
-            current: resume
-                .map(|resume| Reader::new(resume.file, resume.dev, resume.ino, resume.offset)),
+            stream: source.stream,
+            path: source.path.clone(),
+            previous: source.previous.clone(),
+            known_previous: identity(&source.previous).ok().flatten(),
+            current: None,
             retired: Vec::new(),
             chunk: vec![0_u8; CHUNK].into_boxed_slice(),
         }
+    }
+
+    /// Continue in a file that is open already. (`new` comes before the history is read, so a
+    /// rotation meanwhile is one that following sees.)
+    pub fn resume(&mut self, resume: Resume) {
+        self.current = Some(Reader::new(
+            resume.file,
+            resume.dev,
+            resume.ino,
+            resume.offset,
+        ));
+    }
+
+    /// After the live file was found rotated away: read `<file>.1` when it is a file that came
+    /// and went at the live path since the last poll.
+    fn read_missed(
+        &mut self,
+        emit: &mut impl FnMut(Stream, &[u8]) -> Result<(), Stop>,
+    ) -> Result<(), Stop> {
+        let Opened::File { file, dev, ino } = open(&self.previous)? else {
+            return Ok(());
+        };
+        let found = (dev, ino);
+        let read_before = self
+            .retired
+            .iter()
+            .any(|old| (old.reader.dev, old.reader.ino) == found);
+        if read_before || self.known_previous == Some(found) {
+            return Ok(());
+        }
+        let mut reader = Reader::new(file, dev, ino, 0);
+        reader.drain(self.stream, &self.previous, &mut self.chunk, emit)?;
+        self.retired.push(Retired {
+            reader,
+            quiet_polls: 0,
+        });
+        Ok(())
     }
 
     /// Read every retired file to its end and close the ones that stayed quiet long enough.
@@ -235,12 +280,17 @@ impl Tracker {
         emit: &mut impl FnMut(Stream, &[u8]) -> Result<(), Stop>,
     ) -> Result<(), Stop> {
         self.poll_retired(emit)?;
+        // Looked at before the live path: if that still names the same file, this is what
+        // `<file>.1` was before the next rotation.
+        let previous = identity(&self.previous).ok().flatten();
         let now = identity(&self.path)?;
         let same = self
             .current
             .as_ref()
             .is_some_and(|current| now == Some((current.dev, current.ino)));
-        if !same {
+        if same {
+            self.known_previous = previous;
+        } else {
             if let Some(mut old) = self.current.take() {
                 // Rotated or removed: its writer may still append to it for a moment.
                 old.drain(self.stream, &self.path, &mut self.chunk, emit)?;
@@ -248,6 +298,7 @@ impl Tracker {
                     reader: old,
                     quiet_polls: 0,
                 });
+                self.read_missed(emit)?;
             }
             if let Some(now) = now {
                 self.current = self.open_at_path(now)?;
@@ -277,7 +328,7 @@ mod tests {
 
     use super::{RETIRE_QUIET_POLLS, Stop, Tracker};
     use crate::logs::testdir::TempDir;
-    use crate::logs::{LINE_CAP, Stream};
+    use crate::logs::{LINE_CAP, Source, Stream};
 
     fn append(path: &Path, bytes: &[u8]) {
         let mut file = std::fs::OpenOptions::new()
@@ -286,6 +337,14 @@ mod tests {
             .open(path)
             .unwrap();
         file.write_all(bytes).unwrap();
+    }
+
+    fn tracker(stream: Stream, path: &Path) -> Tracker {
+        Tracker::new(&Source {
+            stream,
+            previous: path.with_added_extension("1"),
+            path: path.to_path_buf(),
+        })
     }
 
     fn poll(tracker: &mut Tracker) -> Vec<String> {
@@ -303,7 +362,7 @@ mod tests {
     fn missing_file_partial_lines_and_rotation_by_rename() {
         let dir = TempDir::new("follow-rotate");
         let path = dir.path().join("drop.jsonl");
-        let mut tracker = Tracker::new(Stream::Drop, path.clone(), None);
+        let mut tracker = tracker(Stream::Drop, &path);
         assert!(poll(&mut tracker).is_empty(), "waits for the file");
         append(&path, b"one\ntw");
         assert_eq!(poll(&mut tracker), ["one"]);
@@ -332,7 +391,7 @@ mod tests {
         let path = dir.path().join("drop.jsonl");
         let rotated = dir.path().join("drop.jsonl.1");
         append(&path, b"one\n");
-        let mut tracker = Tracker::new(Stream::Drop, path.clone(), None);
+        let mut tracker = tracker(Stream::Drop, &path);
         assert_eq!(poll(&mut tracker), ["one"]);
         // A rotation: rename, create; the writer still holds the old inode.
         std::fs::rename(&path, &rotated).unwrap();
@@ -363,7 +422,7 @@ mod tests {
         let path = dir.path().join("ops.jsonl");
         let aside = dir.path().join("ops.jsonl.aside");
         append(&path, b"a\nb");
-        let mut tracker = Tracker::new(Stream::Ops, path.clone(), None);
+        let mut tracker = tracker(Stream::Ops, &path);
         assert_eq!(poll(&mut tracker), ["a"]);
         std::fs::rename(&path, &aside).unwrap();
         assert!(poll(&mut tracker).is_empty());
@@ -381,7 +440,7 @@ mod tests {
         let dir = TempDir::new("follow-truncate");
         let path = dir.path().join("access.jsonl");
         append(&path, b"a\nb\n");
-        let mut tracker = Tracker::new(Stream::Access, path.clone(), None);
+        let mut tracker = tracker(Stream::Access, &path);
         assert_eq!(poll(&mut tracker), ["a", "b"]);
         append(&path, b"pending");
         assert!(poll(&mut tracker).is_empty());
@@ -398,7 +457,7 @@ mod tests {
     fn long_lines_are_capped_and_the_rest_skipped() {
         let dir = TempDir::new("follow-cap");
         let path = dir.path().join("ops.jsonl");
-        let mut tracker = Tracker::new(Stream::Ops, path.clone(), None);
+        let mut tracker = tracker(Stream::Ops, &path);
         append(&path, &vec![b'x'; LINE_CAP - 1]);
         assert!(poll(&mut tracker).is_empty());
         append(&path, b"yyyy");
@@ -418,12 +477,48 @@ mod tests {
         assert_eq!(lines[1], "after");
     }
 
+    /// The files are small, or the reader of stdout paused.
+    #[test]
+    fn two_rotations_between_two_polls_lose_no_line() {
+        let dir = TempDir::new("follow-twice");
+        let path = dir.path().join("drop.jsonl");
+        let first = dir.path().join("drop.jsonl.1");
+        let second = dir.path().join("drop.jsonl.2");
+        let rotate = || {
+            if first.exists() {
+                std::fs::rename(&first, &second).unwrap();
+            }
+            std::fs::rename(&path, &first).unwrap();
+        };
+        append(&first, b"before\n");
+        append(&path, b"one\n");
+        let mut tracker = tracker(Stream::Drop, &path);
+        assert_eq!(poll(&mut tracker), ["one"]);
+        append(&path, b"end of one\n");
+        rotate();
+        append(&path, b"two\n");
+        rotate();
+        append(&path, b"three\n");
+        assert_eq!(poll(&mut tracker), ["end of one", "two", "three"]);
+        assert!(poll(&mut tracker).is_empty(), "each line once");
+        // One rotation, and a live file that is only removed: `<file>.1` is no missed file.
+        rotate();
+        append(&path, b"four\n");
+        assert_eq!(poll(&mut tracker), ["four"]);
+        for _ in 0..=RETIRE_QUIET_POLLS {
+            assert!(poll(&mut tracker).is_empty());
+        }
+        std::fs::remove_file(&path).unwrap();
+        append(&path, b"five\n");
+        assert_eq!(poll(&mut tracker), ["five"]);
+    }
+
     #[test]
     fn emit_failure_stops_the_poll() {
         let dir = TempDir::new("follow-stop");
         let path = dir.path().join("drop.jsonl");
         append(&path, b"a\nb\n");
-        let mut tracker = Tracker::new(Stream::Drop, path, None);
+        let mut tracker = tracker(Stream::Drop, &path);
         let mut seen = 0;
         let result = tracker.poll(&mut |_, _: &[u8]| {
             seen += 1;

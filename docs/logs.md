@@ -89,6 +89,9 @@ newest `--lines` records (continuing into `<file>.1`), then with `--follow` new 
 
 - `--follow` follows rotation by rename and by copy-truncate. A file rotated away is still
   read until it has been quiet for 10 s, because its writer appends to it until it reopens.
+  A file that was rotated away before it was ever read (two rotations within half a second,
+  or while the reader of stdout paused) is read from `<file>.1`; the files before that one
+  are not followed any more, their records are in `<file>.2.gz` and older.
   Following ends (exit 0) as soon as the reader of stdout is gone, also while the logs are
   quiet.
 - Without `--json` each record is one human line, the stored wall-clock time unconverted:
