@@ -422,6 +422,30 @@ fn the_first_apply_of_other_protected_countries_is_checked_again() {
     assert_eq!(state.reconcile(false).code().as_str(), "program_failed");
 }
 
+/// The table of 3.0 (or of the Python implementation) protects `KR`, and what it recorded is no
+/// proof this version can read. An upgraded host whose new configuration protects US instead is
+/// about to enforce that set for the first time.
+#[test]
+fn other_protected_countries_are_checked_after_an_upgrade_without_a_readable_proof() {
+    let state = State::new(
+        "protected-upgrade",
+        &[("GEOBLOCK_PROTECTED_COUNTRIES", "US")],
+    );
+    state.applied_before();
+    state
+        .store()
+        .runtime_set(NFT_PROOF, &serde_json::json!({"layout": 1}), now())
+        .unwrap();
+    state.sessions(&[KR_SOURCE, US_SOURCE]);
+    let result = state.request(&allow("JP"), false);
+    let reconciled = state.reconcile(false);
+    assert_eq!(
+        (code(&result), reconciled.code().as_str()),
+        ("ssh_lockout", "ssh_lockout"),
+        "a live session from KR is shut out unasked: {result:?}; {reconciled}"
+    );
+}
+
 #[test]
 fn the_check_gives_one_answer_from_the_index_and_from_the_ranges() {
     let state = State::new("source", &[]);

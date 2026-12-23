@@ -274,7 +274,7 @@ pub fn apply_request(
                 },
             )?;
             let proof = record::read_proof(&store);
-            let enforced = enforced_shape(ctx, &store, proof.as_ref(), &desired.catalog, now);
+            let enforced = enforced_shape(&store, proof.as_ref(), &desired.catalog, now);
             Some((guard, &desired.catalog, enforced))
         }
         _ => None,

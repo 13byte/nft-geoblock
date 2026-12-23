@@ -42,7 +42,9 @@ values (client address and port, server address and port) are an established TCP
 - **Checked:** every policy command (`allow`, `block`, `remove`, `allow-all`, `block-all`).
 - **Checked:** the apply of `reconcile`, `update` and `admin boot-restore` when it enforces
   the protected countries for the first time: nothing was ever applied on the host, or
-  `protected_countries` changed since the table in force was built.
+  `protected_countries` changed since the table in force was built. When no readable record of
+  that table exists (it is from 3.0 or the Python implementation), it is taken to protect
+  `KR`, as those did.
 - **Never checked:** any other apply by `reconcile`, `update` or `admin boot-restore` (an
   expired temporary rule, a new dataset, drift, a reboot). Who is logged in never keeps the
   kernel from following the stored policy.

@@ -1,13 +1,13 @@
 //! Contract: reconcile tiers, policy changes, expiry, drift drills, dataset change, a
 //! failing nft, what a full apply compiles the table from (the country index file, or the
-//! ranges when the file is missing, damaged or cannot stand for them), and that the SSH
-//! pre-check judges live sessions by the table in the kernel, driven through the public
-//! `geoblock-ops` API in a private namespace.
+//! ranges when the file is missing, damaged or cannot stand for them), that the SSH
+//! pre-check judges live sessions by the table in the kernel, and that a deep repair is not
+//! held back by one, driven through the public `geoblock-ops` API in a private namespace.
 //! Invariants: every step leaves the foreign view byte-identical; verdicts are proven with
 //! real TCP connections from the peer namespace; nft writes are counted through the shim.
 
 use geoblock_core::canon::Sha256Hex;
-use geoblock_core::country::CountryCode;
+use geoblock_core::country::{CountryCode, ProtectedCountries};
 use geoblock_core::duration::DurationSpec;
 use geoblock_dataset::error::Code as DatasetCode;
 use geoblock_kernel::foreign::ForeignView;
@@ -797,5 +797,41 @@ fn a_session_is_judged_by_the_table_in_the_kernel() {
     let calls = env.take_nft_calls();
     let first_apply = calls.iter().position(|call| call == "-f -");
     assert_eq!(first_apply, Some(0), "{calls:?}");
+    let _ = std::fs::remove_dir_all(&env.dir);
+}
+
+/// A repair replaces a table found to differ and drops the proof first, so the SSH pre-check
+/// would be due: a session that only the damage lets in must not keep the damage.
+#[test]
+#[ignore = "kernel-changing: run through tests/netns/ops/run.sh"]
+fn a_deep_repair_is_not_held_back_by_a_live_session() {
+    if !enabled() {
+        return;
+    }
+    let mut env = Env::new("repair-session");
+    env.ctx.settings.protected = ProtectedCountries::new([cc("US")]).unwrap();
+    listen();
+    let t = clock::now().unix();
+    env.publish(&DATASET_A, "a", at(t));
+    let first = run(&env, ReconcileOptions::default(), t);
+    assert_tier(&first, VerifyTier::None, ApplyMode::Full);
+    assert!(!reachable("198.18.16.10"));
+
+    // The same number of elements, KR's range in place of US's; an operator logs in there.
+    owned("delete element inet geoblock src4 '{ 198.18.32.0-198.18.48.255 }'");
+    owned("add element inet geoblock src4 '{ 198.18.16.0/21 }'");
+    assert!(reachable("198.18.16.10"));
+    let session = SshSession {
+        client: "198.18.16.5".parse().unwrap(),
+        client_port: 50_000,
+        server: HOST4.parse().unwrap(),
+        server_port: 22,
+    };
+    write_live(&env.ctx.settings.proc_dir, &[session]).unwrap();
+    let repaired = run(&env, forced_deep(), t);
+    assert!(repaired.deep.repaired, "{repaired:#?}");
+    assert!(repaired.deep.error.is_none(), "{repaired:#?}");
+    assert!(!reachable("198.18.16.10"));
+    healthy(&env, t);
     let _ = std::fs::remove_dir_all(&env.dir);
 }

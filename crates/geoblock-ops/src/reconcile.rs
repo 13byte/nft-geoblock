@@ -10,7 +10,9 @@
 //! `decide::plan`, the SSH pre-check when it is due, act. The pre-check (`sshguard`, skipped
 //! with `options.allow_lockout`) is due before an apply that enforces a protected set for the
 //! first time: nothing was ever applied on this host (no `active_policy_hash`), or the table
-//! in force was compiled for other protected countries. It fails with `ssh_lockout`, before the kernel is touched, when the table would drop new connections from
+//! in force was compiled for other protected countries, or may have been (no readable proof:
+//! 3.0 and the Python implementation leave none, and their table protects `KR`). It fails with
+//! `ssh_lockout`, before the kernel is touched, when the table would drop new connections from
 //! the source of a live SSH session that the stored policy under the protected countries of
 //! the proof (any source, on a first apply) and the table in the kernel accept (`inforce`; the
 //! former alone when the kernel cannot tell). Every other apply (an expired rule, a new dataset, drift, a reboot) is never
@@ -85,15 +87,14 @@ fn ever_applied(store: &Store) -> bool {
 /// Whether the apply about to happen enforces the configured protected countries for the
 /// first time (see the module contract).
 fn first_apply_of_protected(ctx: &Ctx, store: &Store, proof: Option<&NftProof>) -> bool {
-    !ever_applied(store) || proof.is_some_and(|proof| !proof.protects(&ctx.settings.protected))
+    !ever_applied(store) || proof.is_none_or(|proof| !proof.protects(&ctx.settings.protected))
 }
 
-/// The stored policy under the protected countries the table in force was compiled for (those
-/// of `proof`; the configured ones when no proof says).
+/// The stored policy under the protected countries the table in force was compiled for: those
+/// of `proof`, or the default set, which is what a table without a readable proof protects.
 /// `None` when nothing was ever applied, or when that shape cannot be told: every source then
 /// counts as accepted so far.
 pub(crate) fn enforced_shape(
-    ctx: &Ctx,
     store: &Store,
     proof: Option<&NftProof>,
     catalog: &CatalogCounts,
@@ -107,8 +108,7 @@ pub(crate) fn enforced_shape(
             protected: Some(codes),
             ..
         }) => ProtectedCountries::new(codes.iter().copied())?,
-        Some(_) => ProtectedCountries::default(),
-        None => ctx.settings.protected.clone(),
+        Some(_) | None => ProtectedCountries::default(),
     };
     let view = view_of(store.snapshot().ok()?, &protected, now);
     policy_shape(&view.actions, catalog, &protected).ok()
@@ -317,7 +317,7 @@ fn phase1(
             "ssh_check",
             || {
                 let guard = SshGuard::observe(ctx, desired)?;
-                let enforced = enforced_shape(ctx, store, proof.as_ref(), &desired.catalog, now);
+                let enforced = enforced_shape(store, proof.as_ref(), &desired.catalog, now);
                 let dropped = guard.locked_out(enforced.as_ref(), &desired.shape);
                 let sessions = inforce::accepted_now(ctx, &dropped).unwrap_or(dropped);
                 if !sessions.is_empty() {
