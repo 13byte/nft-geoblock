@@ -42,6 +42,21 @@ pub(crate) fn rename(from: &Path, to: &Path) -> Result<(), DatasetError> {
     fs::rename(from, to).map_err(|error| DatasetError::io("cannot rename to", to, error))
 }
 
+/// Write `bytes` durably to `path` through its sibling `temporary` and a rename. A failure
+/// removes the temporary file: it may hold the last free blocks of a full disk.
+pub(crate) fn replace_file(
+    path: &Path,
+    temporary: &Path,
+    bytes: &[u8],
+) -> Result<(), DatasetError> {
+    if let Err(error) = write_synced(temporary, bytes).and_then(|()| rename(temporary, path)) {
+        // The write is what failed; its error is the one to report.
+        let _ = fs::remove_file(temporary);
+        return Err(error);
+    }
+    fsync_dir(parent_of(path))
+}
+
 /// `unlink` that ignores an absent file (Python `unlink(missing_ok=True)`).
 pub(crate) fn remove_file_if_present(path: &Path) -> Result<(), DatasetError> {
     match fs::remove_file(path) {

@@ -153,7 +153,8 @@ them:
   state compatibility (a second reader of the database, `tests/netns/ops/state_reader.py`), and
   the log daemon against the applied table (records with their country, a new dataset's index,
   rotation, a second listener refused, a drop-log rate), and the chain `early` (blocked connections dropped before connection
-  tracking, published ports, routed traffic, the host's own connections).
+  tracking, published ports, routed traffic, the host's own connections), and publications and
+  index writes on a full disk (a small private tmpfs).
 - `availability`: a prober connects from a protected-country source during every kind of change.
 - `cli`: the boot path and CLI scenarios of the `nft-geoblock` binary in a namespace, the
   README's first run with `block-all --except` as the first policy command among them, and

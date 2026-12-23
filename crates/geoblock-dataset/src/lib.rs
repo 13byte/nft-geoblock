@@ -28,7 +28,7 @@ mod testutil;
 pub use bundle::{
     active_dataset_sha, load_active_bundle, load_active_catalog, load_active_dataset,
 };
-pub use encode::{RawCountry, encode_dataset};
+pub use encode::{EncodedDataset, RawCountry, encode_dataset};
 pub use error::{DatasetError, HttpMethod};
 pub use fetch::USER_AGENT;
 pub use index::{
@@ -36,6 +36,6 @@ pub use index::{
 };
 pub use meta::{BundleMeta, Validators};
 pub use mmdb::convert_mmdb;
-pub use publish::{SourceInfo, publish};
+pub use publish::{PublishOutcome, SourceInfo, publish};
 pub use recover::{JournalRecovery, recover_publication};
 pub use update::{UpdateOutcome, UpdateRun, update};

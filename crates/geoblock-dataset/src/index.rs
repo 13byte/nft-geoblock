@@ -13,12 +13,13 @@
 //! the file had to be written (it is when `load_active_index` would have had to
 //! build).
 //! Invariants: the file is the bundle's third file, written 0600 through a hidden temporary
-//! file and an atomic rename, after the bundle itself is complete (a publication writes it
-//! before the active pointer moves to the bundle, so a reader that follows the pointer finds
-//! it), and removed with the bundle; since the file is only ever replaced by a rename, an open
-//! one keeps the bytes that were checked; it never takes part in the bundle's identity (`validate_bundle` ignores it), so a
-//! bundle published without one, or one whose index is lost, stays valid; an index is used only
-//! when its recorded dataset SHA-256 equals the name of the bundle directory.
+//! file and an atomic rename (a failed write leaves nothing behind), after the bundle itself is
+//! complete (a publication writes it before the active pointer moves to the bundle, so a reader
+//! that follows the pointer finds it), and removed with the bundle; since the file is
+//! only ever replaced by a rename, an open one keeps the bytes that were checked; it never
+//! takes part in the bundle's identity (`validate_bundle` ignores it), so a bundle published without one, or one
+//! whose index is lost, stays valid; an index is used only when its recorded dataset SHA-256
+//! equals the name of the bundle directory.
 //! Must not: change `country-ranges.json`, `dataset-meta.json` or the active pointer.
 
 use std::fs::{self, File};
@@ -33,7 +34,7 @@ use serde::Serialize;
 
 use crate::bundle::{active_dataset_sha, load_active_dataset};
 use crate::error::DatasetError;
-use crate::fsutil::{fsync_dir, hidden_sibling, is_symlink, parent_of, rename, write_synced};
+use crate::fsutil::{hidden_sibling, is_symlink, replace_file};
 
 /// File name of the index inside a bundle directory.
 pub const INDEX_FILE: &str = "country-index.bin";
@@ -114,10 +115,7 @@ pub fn load_active_index(settings: &Settings) -> Result<LoadedIndex, DatasetErro
 /// Write `index` as the index file of the bundle directory `bundle`.
 pub(crate) fn write_index(bundle: &Path, index: &CountryIndex) -> Result<(), DatasetError> {
     let path = bundle.join(INDEX_FILE);
-    let temporary = hidden_sibling(&path, ".tmp");
-    write_synced(&temporary, &index.encode())?;
-    rename(&temporary, &path)?;
-    fsync_dir(parent_of(&path))
+    replace_file(&path, &hidden_sibling(&path, ".tmp"), &index.encode())
 }
 
 fn active_bundle(settings: &Settings) -> Result<std::path::PathBuf, DatasetError> {
