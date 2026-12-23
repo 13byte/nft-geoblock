@@ -23,8 +23,8 @@
 //! command too.
 //! A file or link is replaced by a rename of a complete, synced temporary in the same
 //! directory, so a reader sees the old or the new one, never a part;
-//! the release directory is named by the content of its binary; a configuration file that
-//! exists, whatever it holds, is kept; older releases are never removed; directories this
+//! the release directory is named by the content of its binary; a configuration file (or
+//! a link in its place) that exists, whatever it holds, is kept; older releases are never removed; directories this
 //! command creates are 0755, file modes do not depend on the umask; running it again with
 //! the same binary reports every file `unchanged`. Only when the root is the running system
 //! are programs run, two requests of systemd: the query for the log daemon's main process
@@ -296,10 +296,14 @@ fn action(path: &Path, slot: Slot, payload: &Payload<'_>) -> Result<InstallActio
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(InstallAction::Create),
         Err(error) => return Err(refused(path, &format!("cannot be examined ({error})"))),
     };
-    if slot == Slot::Config {
-        return Ok(InstallAction::Keep);
-    }
     let file_type = meta.file_type();
+    if slot == Slot::Config {
+        return if file_type.is_file() || file_type.is_symlink() {
+            Ok(InstallAction::Keep)
+        } else {
+            Err(refused(path, "is not a file"))
+        };
+    }
     match payload {
         Payload::Link { target } => {
             if file_type.is_dir() && slot == Slot::Current {

@@ -507,3 +507,13 @@ fn a_directory_link_that_leads_nowhere_is_refused_before_anything_is_written() {
     assert_eq!(error.code().as_str(), "install_failed");
     assert_eq!(tree(&host.root), before, "{error}");
 }
+
+#[test]
+fn a_directory_where_the_configuration_file_belongs_is_refused() {
+    let host = host("config-dir");
+    std::fs::create_dir_all(host.path("etc/nft-geoblock/config.toml")).unwrap();
+    let before = tree(&host.root);
+    let result = host.staged(false);
+    assert_eq!(tree(&host.root), before);
+    assert_eq!(result.unwrap_err().code().as_str(), "install_failed");
+}
