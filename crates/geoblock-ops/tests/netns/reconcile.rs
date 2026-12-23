@@ -781,14 +781,15 @@ fn a_report_taken_during_an_apply_shows_drift_only_when_there_is_one() {
 
 /// The addresses an `ssh_lockout` refusal names.
 fn locked_out(error: &OpsError) -> Vec<&str> {
-    let OpsError::SshLockout { sessions } = error else {
+    let OpsError::SshLockout { sessions, .. } = error else {
         panic!("{error}");
     };
     sessions.iter().map(|s| s.address.as_str()).collect()
 }
 
 /// The stored policy no longer allows US, the table still does, in both families: an unrelated
-/// command would be the one that shuts the sessions out.
+/// command would be the one that shuts the sessions out. A table that cannot be judged counts as
+/// accepting them, which never keeps a run without sessions from replacing it.
 #[test]
 #[ignore = "kernel-changing: run through tests/netns/ops/run.sh"]
 fn a_session_is_judged_by_the_table_in_the_kernel() {
@@ -841,6 +842,37 @@ fn a_session_is_judged_by_the_table_in_the_kernel() {
     let error = request(&env, allow("AU", None), t + 240).unwrap_err();
     assert_eq!(locked_out(&error), sources[..2]);
     assert!(reachable("198.18.32.10") && !reachable("198.18.80.10"));
+
+    // A table of a layout this version does not know may accept every one of them.
+    sh(
+        "{ echo 'delete table inet geoblock'; nft -s list table inet geoblock | sed 's/ layout=3\"/ layout=99\"/'; } | nft -f -",
+    );
+    let unknown = fingerprint(&env.ctx);
+    let error = request(&env, allow("AU", None), t + 240).unwrap_err();
+    let mut named = locked_out(&error);
+    named.sort_unstable();
+    assert_eq!(named, ["198.18.32.5", "198.18.80.5", "2001:db8:20::5"]);
+    assert!(error.to_string().contains("layout 99"), "{error}");
+    assert_eq!(fingerprint(&env.ctx), unknown);
+
+    // Other protected countries make the check due in `reconcile` too. It holds back the
+    // operator whose session comes from the country that loses its protection, and never the
+    // timer, which sees no session.
+    let mut ctx = env.ctx.clone();
+    ctx.settings.protected = ProtectedCountries::new([cc("US")]).unwrap();
+    std::fs::remove_dir_all(&ctx.settings.proc_dir).unwrap();
+    write_live(&ctx.settings.proc_dir, &[session("198.18.16.5")]).unwrap();
+    let mut log = env.oplog("reconcile");
+    let options = ReconcileOptions::default();
+    let error = reconcile(&ctx, &mut log, options, at(t + 240)).unwrap_err();
+    assert_eq!(locked_out(&error), ["198.18.16.5"]);
+    assert!(error.to_string().contains("layout 99"), "{error}");
+    assert_eq!(fingerprint(&env.ctx), unknown);
+    std::fs::remove_dir_all(&ctx.settings.proc_dir).unwrap();
+    let applied = reconcile(&ctx, &mut log, options, at(t + 240)).unwrap();
+    log.finish(true, None);
+    assert_tier(&applied, VerifyTier::None, ApplyMode::Full);
+    assert!(reachable("198.18.32.10") && !reachable("198.18.16.10"));
     let _ = std::fs::remove_dir_all(&env.dir);
 }
 

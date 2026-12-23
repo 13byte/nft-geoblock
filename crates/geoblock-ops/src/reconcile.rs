@@ -15,7 +15,8 @@
 //! `ssh_lockout`, before the kernel is touched, when the table would drop new connections from
 //! the source of a live SSH session that the stored policy under the protected countries of
 //! the proof (any source, on a first apply) and the table in the kernel accept (`inforce`; the
-//! former alone when the kernel cannot tell). Every other apply (an expired rule, a new dataset, drift, a reboot) is never
+//! former alone when the kernel cannot tell: what the stored policy drops under both sets is not
+//! shut out by the new set). Every other apply (an expired rule, a new dataset, drift, a reboot) is never
 //! held back by who is logged in. Every failure records the observed kernel state, its detail
 //! and `last_error`, then returns the error. Phase 2 runs when `options.deep`, when the proof has
 //! no `deep_at`, or when it is older than `reconcile_deep_interval`; a phase-2 failure is
@@ -94,7 +95,7 @@ fn first_apply_of_protected(ctx: &Ctx, store: &Store, proof: Option<&NftProof>) 
 /// of `proof`, or the default set, which is what a table without a readable proof protects.
 /// `None` when nothing was ever applied, or when that shape cannot be told: every source then
 /// counts as accepted so far.
-pub(crate) fn enforced_shape(
+fn enforced_shape(
     store: &Store,
     proof: Option<&NftProof>,
     catalog: &CatalogCounts,
@@ -318,11 +319,7 @@ fn phase1(
             || {
                 let guard = SshGuard::observe(ctx, desired)?;
                 let enforced = enforced_shape(store, proof.as_ref(), &desired.catalog, now);
-                let dropped = guard.locked_out(enforced.as_ref(), &desired.shape);
-                let sessions = inforce::accepted_now(ctx, &dropped).unwrap_or(dropped);
-                if !sessions.is_empty() {
-                    return Err(OpsError::SshLockout { sessions });
-                }
+                inforce::check(ctx, guard.locked_out(enforced.as_ref(), &desired.shape))?;
                 Ok(guard)
             },
             |guard| StepDetail::SshChecked {

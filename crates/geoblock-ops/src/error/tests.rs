@@ -98,6 +98,7 @@ fn classes_follow_the_contract() {
         (
             OpsError::SshLockout {
                 sessions: Vec::new(),
+                unread: None,
             },
             ErrorClass::Precondition,
         ),
@@ -116,6 +117,7 @@ fn a_lockout_refusal_names_the_sessions_and_both_ways_out() {
     };
     let error = OpsError::SshLockout {
         sessions: vec![session("203.0.113.5", Some("US"))],
+        unread: None,
     };
     assert_eq!(error.code().as_str(), "ssh_lockout");
     assert_eq!(
@@ -141,6 +143,7 @@ fn a_lockout_refusal_names_the_sessions_and_both_ways_out() {
             session("2001:db8::7", Some("JP")),
             session("203.0.113.9", Some("US")),
         ],
+        unread: None,
     };
     let text = error.to_string();
     assert!(
@@ -153,12 +156,37 @@ fn a_lockout_refusal_names_the_sessions_and_both_ways_out() {
     );
     let error = OpsError::SshLockout {
         sessions: vec![session("198.18.0.1", None)],
+        unread: None,
     };
     let text = error.to_string();
     assert!(text.contains("198.18.0.1 (no country)"), "{text}");
     assert!(
         text.contains("nothing was changed. repeat with --allow-lockout"),
         "{text}"
+    );
+}
+
+#[test]
+fn a_lockout_refusal_says_when_the_table_in_force_could_not_be_read() {
+    let error = OpsError::SshLockout {
+        sessions: vec![LockedOutSession {
+            address: "203.0.113.5".to_owned(),
+            country: Some(CountryCode::from_canonical("US").unwrap()),
+            log_prefix: Some("GEOBLOCK-DROP".to_owned()),
+        }],
+        unread: Some("nft exited with status 1".to_owned()),
+    };
+    let note = "The table in force could not be read, so it counts as accepting them now (nft \
+                exited with status 1). Allow the source first";
+    let text = error.to_string();
+    assert!(
+        text.contains(&format!("nothing was changed. {note}")),
+        "{text}"
+    );
+    let published = OpsError::saved_not_applied(8, None, &error).to_string();
+    assert!(
+        published.contains(&format!("comes from there. {note}")),
+        "{published}"
     );
 }
 
@@ -170,6 +198,7 @@ fn a_refused_apply_of_something_stored_does_not_say_that_nothing_was_changed() {
             country: Some(CountryCode::from_canonical("US").unwrap()),
             log_prefix: Some("GEOBLOCK-DROP".to_owned()),
         }],
+        unread: None,
     };
     let sha = Sha256Hex::parse(&"d".repeat(64)).unwrap();
     let error = OpsError::saved_not_applied(8, Some(sha.clone()), &refusal);

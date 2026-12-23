@@ -170,7 +170,7 @@ fn code(result: &Result<(), OpsError>) -> &'static str {
 /// The addresses a lockout refusal names.
 fn refused(result: &Result<(), OpsError>) -> Vec<(String, Option<CountryCode>)> {
     match result {
-        Err(OpsError::SshLockout { sessions }) => sessions
+        Err(OpsError::SshLockout { sessions, .. }) => sessions
             .iter()
             .map(|session| (session.address.clone(), session.country))
             .collect(),
@@ -263,15 +263,27 @@ fn a_change_is_refused_only_when_it_is_what_shuts_the_session_out() {
     assert_eq!(code(&state.request(&allow("JP"), false)), PASSED);
     assert_eq!(code(&state.request(&block("DE"), false)), PASSED);
 
-    // The operator insists: stored. From then on US is dropped on purpose, and later changes
-    // are not refused for a session that was already shut out.
+    // The operator insists: stored. Whether the kernel drops US by now cannot be read here
+    // (`nft` is `/bin/false`), and what is stored does not prove it: later changes are refused,
+    // and say why.
     assert_eq!(code(&state.request(&block("US"), true)), PASSED);
-    assert_eq!(
-        state.store().snapshot().unwrap().policies.get(&cc("US")),
-        Some(&Action::Block)
-    );
+    let before = state.store().snapshot().unwrap();
+    assert_eq!(before.policies.get(&cc("US")), Some(&Action::Block));
+    for request in [block("JP"), allow("DE")] {
+        let result = state.request(&request, false);
+        assert_eq!(refused(&result), [(US_SOURCE.to_owned(), Some(cc("US")))]);
+        let text = result.unwrap_err().to_string();
+        assert!(
+            text.contains("The table in force could not be read"),
+            "{text}"
+        );
+        assert!(text.contains("/bin/false"), "the cause is named: {text}");
+    }
+    assert_eq!(state.store().snapshot().unwrap(), before);
+    // Both ways out stay open, and a change that shuts nobody out never asks the kernel.
+    assert_eq!(code(&state.request(&allow("DE"), true)), PASSED);
+    assert_eq!(code(&state.request(&allow("US"), false)), PASSED);
     assert_eq!(code(&state.request(&block("JP"), false)), PASSED);
-    assert_eq!(code(&state.request(&allow("DE"), false)), PASSED);
 }
 
 #[test]
@@ -383,7 +395,7 @@ fn the_first_apply_of_other_protected_countries_is_checked_again() {
     state.sessions(&[KR_SOURCE, US_SOURCE]);
     let error = state.reconcile(false);
     match &error {
-        OpsError::SshLockout { sessions } => {
+        OpsError::SshLockout { sessions, .. } => {
             assert_eq!(sessions.len(), 1, "{error}");
             assert_eq!(sessions[0].address, KR_SOURCE);
             assert_eq!(sessions[0].country, Some(cc("KR")));
@@ -404,6 +416,10 @@ fn the_first_apply_of_other_protected_countries_is_checked_again() {
     // A session the table in force already shut out does not hold the change back: JP is
     // blocked under both protected sets.
     state.sessions(&[JP_SOURCE, US_SOURCE]);
+    assert_eq!(state.reconcile(false).code().as_str(), "program_failed");
+    // The timer and the boot unit see no session: a kernel that cannot be read holds nothing
+    // back there.
+    state.sessions(&[]);
     assert_eq!(state.reconcile(false).code().as_str(), "program_failed");
     // Allowing KR first is the way through; then only the fake nft stops the apply.
     state.sessions(&[KR_SOURCE, US_SOURCE]);

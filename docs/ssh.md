@@ -66,8 +66,12 @@ values (client address and port, server address and port) are an established TCP
   (`saved_not_applied`). Allow the source, or repeat with `--allow-lockout`.
 - Without a table of this tool, and with the rescue table, every source counts as accepted.
 - The table 5.0.1 wrote (layout 3) is judged like one of this version, so the first command
-  after an upgrade is checked too. When the kernel cannot be read, or its table is of any other
-  layout, the stored policy stands for it.
+  after an upgrade is checked too.
+- When the kernel cannot be read (`nft` cannot list the table or look an address up), or its
+  table is of any other layout, the stored policy does not stand for it: a session the new
+  table would drop counts as accepted so far. A policy command is then refused, and the message
+  says that the table in force could not be read, and why. The timers and the boot unit see no
+  session, so this never holds them back.
 - Never locked out: sessions from a protected country, from the private networks, and
   loopback sessions (a loopback source or the host's own address). The dataset is consulted
   only when a source needs a country lookup: its country index file, or its ranges when that

@@ -11,8 +11,8 @@
 //! the operation log). Unless `allow_lockout`, the SSH pre-check (`sshguard`) runs inside the
 //! store transaction, on the rows as they would be committed: when the shape they lead to
 //! would drop new connections from the source of a live SSH session that the table in the
-//! kernel accepts (`inforce`; when the kernel cannot tell, one that the stored policy accepts,
-//! `reconcile::enforced_shape`), the transaction is rolled back and
+//! kernel accepts (`inforce`; or may accept, when the kernel cannot tell: the stored policy is
+//! never taken for it), the transaction is rolled back and
 //! `ssh_lockout` returned: nothing is stored and the kernel is not touched. A request whose
 //! shape cannot be built, or one made before any dataset exists, is not checked: it cannot be
 //! applied either. (`translate`, pure): a single-country request names a catalog country
@@ -42,8 +42,7 @@ use crate::ctx::Ctx;
 use crate::desired::{repaired_desired, view_of};
 use crate::error::OpsError;
 use crate::inforce;
-use crate::reconcile::{enforced_shape, reconcile_locked};
-use crate::record;
+use crate::reconcile::reconcile_locked;
 use crate::report::{ApplyReport, ReconcileOptions, Steps};
 use crate::sshguard::SshGuard;
 use crate::steplog::StepDetail;
@@ -273,9 +272,7 @@ pub fn apply_request(
                     sessions: guard.sessions(),
                 },
             )?;
-            let proof = record::read_proof(&store);
-            let enforced = enforced_shape(&store, proof.as_ref(), &desired.catalog, now);
-            Some((guard, &desired.catalog, enforced))
+            Some((guard, &desired.catalog))
         }
         _ => None,
     };
@@ -284,7 +281,7 @@ pub fn apply_request(
         None => store
             .apply(&translation.mutations, None)
             .map_err(OpsError::from),
-        Some((guard, bundle_catalog, enforced)) => {
+        Some((guard, bundle_catalog)) => {
             store.apply_checked(&translation.mutations, None, |snapshot| {
                 let view = view_of(snapshot, protected, now);
                 // A shape that cannot be built is not applied either: the reconcile
@@ -292,14 +289,7 @@ pub fn apply_request(
                 let Ok(next) = policy_shape(&view.actions, bundle_catalog, protected) else {
                     return Ok(());
                 };
-                let dropped = guard.locked_out(None, &next);
-                let sessions = inforce::accepted_now(ctx, &dropped)
-                    .unwrap_or_else(|| guard.locked_out(enforced.as_ref(), &next));
-                if sessions.is_empty() {
-                    Ok(())
-                } else {
-                    Err(OpsError::SshLockout { sessions })
-                }
+                inforce::check(ctx, guard.locked_out(None, &next))
             })
         }
     };
@@ -322,7 +312,7 @@ pub fn apply_request(
         allow_lockout: true,
         ..ReconcileOptions::default()
     };
-    let index = guard.and_then(|(guard, ..)| guard.into_index());
+    let index = guard.and_then(|(guard, _)| guard.into_index());
     let phase1 = match reconcile_locked(ctx, &mut store, &lock, oplog, options, index, now) {
         Ok(phase1) => phase1,
         Err(error) => {

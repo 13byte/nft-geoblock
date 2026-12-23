@@ -72,9 +72,11 @@ pub enum OpsError {
     /// in these sets (sorted).
     DeepRepairUnverified(Vec<SetName>),
     /// The table about to be enforced would refuse new connections from the source of a live
-    /// SSH session of this host; nothing was stored or applied.
+    /// SSH session of this host; nothing was stored or applied. `unread` is why the table in
+    /// force could not be asked whether it accepts them, when it could not.
     SshLockout {
         sessions: Vec<LockedOutSession>,
+        unread: Option<String>,
     },
     /// `admin install` could not put the installation in place; the text says which path,
     /// why, and what state it left.
@@ -306,7 +308,7 @@ impl OpsError {
     ) -> OpsError {
         let cause = match error {
             // The refusal alone would say that nothing was changed.
-            Self::SshLockout { sessions } => lockout_text(sessions, ""),
+            Self::SshLockout { sessions, unread } => lockout_text(sessions, unread.as_deref(), ""),
             other => other.to_string(),
         };
         Self::SavedNotApplied {
@@ -327,7 +329,7 @@ impl OpsError {
             Self::UnknownExceptCountry(codes) => json!({ "countries": codes }),
             Self::KernelUnhealthy { state, detail } => json!({"state": state, "detail": detail}),
             Self::DeepRepairUnverified(sets) => json!({ "mismatched": sets }),
-            Self::SshLockout { sessions } => json!({ "sessions": sessions }),
+            Self::SshLockout { sessions, .. } => json!({ "sessions": sessions }),
             Self::SavedNotApplied {
                 revision,
                 dataset_sha256,
@@ -347,8 +349,9 @@ impl OpsError {
 }
 
 /// The text of an SSH pre-check refusal: the sessions and the ways out. `outcome` follows the
-/// sentence that names the sessions (`"; nothing was changed"`, or nothing).
-fn lockout_text(sessions: &[LockedOutSession], outcome: &str) -> String {
+/// sentence that names the sessions (`"; nothing was changed"`, or nothing); `unread` is why the
+/// table in force could not be asked about them.
+fn lockout_text(sessions: &[LockedOutSession], unread: Option<&str>, outcome: &str) -> String {
     let sources: Vec<String> = sessions
         .iter()
         .map(|session| match session.country {
@@ -366,10 +369,15 @@ fn lockout_text(sessions: &[LockedOutSession], outcome: &str) -> String {
             .collect();
         format!("Allow the source first ({}), or ", commands.join(", "))
     };
+    let unread = unread.map_or_else(String::new, |cause| {
+        format!(
+            "The table in force could not be read, so it counts as accepting them now ({cause}). "
+        )
+    });
     format!(
         "refused: new SSH connections from {} would be dropped, and a live SSH session of this \
-         host comes from there{outcome}. {allow}repeat with --allow-lockout to apply anyway (the \
-         established session stays open, new connections from there are dropped)",
+         host comes from there{outcome}. {unread}{allow}repeat with --allow-lockout to apply \
+         anyway (the established session stays open, new connections from there are dropped)",
         sources.join(", ")
     )
 }
@@ -419,9 +427,11 @@ impl fmt::Display for OpsError {
                  drift is recorded",
                 SetName::join(sets)
             ),
-            Self::SshLockout { sessions } => {
-                f.write_str(&lockout_text(sessions, "; nothing was changed"))
-            }
+            Self::SshLockout { sessions, unread } => f.write_str(&lockout_text(
+                sessions,
+                unread.as_deref(),
+                "; nothing was changed",
+            )),
         }
     }
 }

@@ -611,6 +611,7 @@ fn error_envelopes_match_their_goldens() {
             country: Some(cc("US")),
             log_prefix: Some("GEOBLOCK-DROP".into()),
         }],
+        unread: None,
     });
     let config = CliError::Ops(geoblock_ops::OpsError::State(
         geoblock_state::StateError::InvalidConfig {

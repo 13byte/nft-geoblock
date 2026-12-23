@@ -12,6 +12,9 @@
 #     expired  a temporary allow of US that has expired but was not reconciled yet;
 #     upgrade  the same with the table 5.0.1 wrote (layout 3, fixtures/table-5.0.1.nft), which
 #              the first command after an upgrade finds;
+#     unknown  the same with a table of a layout this version does not know;
+#     unlisted, unasked  the same with an nft that runs but cannot list the table, or cannot look
+#              an element up: the refusal says that the table in force could not be read;
 #     dataset  a dataset published without an apply that moves the source into a blocked country;
 #     absent   the table is gone (deleted by hand, a boot that installed nothing);
 #     rescue   the rescue table is in force and accepts the sshd port from every source.
@@ -134,6 +137,24 @@ held expired "${us}" allow BR
 # upgrade: the policy is still the expired one; the table is the one 5.0.1 applied for it.
 nft -f "${netns}/fixtures/table-5.0.1.nft"
 held upgrade "${us}" allow BR
+
+# unknown, unlisted, unasked: what the kernel accepts cannot be told, and the stored policy does
+# not prove that US is shut out already.
+unread='"The table in force could not be read" in d["error"]["message"]'
+sed 's/ layout=3"/ layout=99"/' "${netns}/fixtures/table-5.0.1.nft" | nft -f -
+held unknown "${us}" allow BR
+chk "${unread}" '"layout 99" in d["error"]["message"]'
+nft -f "${netns}/fixtures/table-5.0.1.nft"
+for broken in unlisted:list unasked:get; do
+    shim="${state}/bin/nft-${broken%%:*}"
+    printf '#!/usr/bin/env bash\n# Contract: test shim for nft: `%s` fails, the rest works.\n[[ " $* " == *" %s "* ]] && { echo "shim: no %s" >&2; exit 1; }\nexec %s "$@"\n' \
+        "${broken#*:}" "${broken#*:}" "${broken#*:}" "$(command -v nft)" > "${shim}"
+    chmod 0755 "${shim}"
+    export GEOBLOCK_NFT="${shim}"
+    held "${broken%%:*}" "${us}" allow BR
+    chk "${unread}" "'shim: no ${broken#*:}' in d['error']['message']"
+    unset GEOBLOCK_NFT
+done
 
 # dataset: every country but BR is allowed; the source is in no country, then BR's.
 nowhere=198.18.65.5
