@@ -118,6 +118,34 @@ fn contention_times_out_after_the_deadline_and_names_the_recorded_holder() {
 }
 
 #[test]
+fn a_holder_that_wrote_no_owner_line_is_not_reported_as_the_previous_owner() {
+    let dir = TempDir::new("lock-stale-owner");
+    let settings = dir.settings();
+    drop(WriterLock::acquire(&settings, Some(Duration::ZERO)).unwrap());
+    // The line of an owner that is gone: a pid above the kernel's largest (4194304).
+    let line = std::fs::read_to_string(&settings.lock_file).unwrap();
+    let own = format!("\"pid\":{},", std::process::id());
+    assert!(line.contains(&own));
+    std::fs::write(&settings.lock_file, line.replace(&own, "\"pid\":4194305,")).unwrap();
+    // Held by something that writes no line (flock(1), or a writer that has not written yet).
+    let foreign = raw_hold(&settings.lock_file);
+    let status = lock_status(&settings).unwrap();
+    assert!(status.held);
+    assert_eq!(status.owner, None);
+    assert_eq!(
+        WriterLock::acquire(&settings, Some(Duration::ZERO)).unwrap_err(),
+        crate::StateError::LockBusy {
+            path: settings.lock_file.clone(),
+            holder_pid: None
+        }
+    );
+    // Free again, the line tells the previous owner.
+    drop(foreign);
+    let owner = lock_status(&settings).unwrap().owner;
+    assert_eq!(owner.map(|owner| owner.pid), Some(4_194_305));
+}
+
+#[test]
 fn a_timeout_beyond_the_clock_waits_instead_of_failing_fast() {
     let dir = TempDir::new("lock-overflow");
     let settings = dir.settings();
