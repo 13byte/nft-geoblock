@@ -89,9 +89,9 @@ systemctl enable --now nft-geoblock.service nft-geoblock-logd.service \
   (`rust-toolchain.toml`).
 - Memory, applying the full DB-IP dataset (the tool and `nft` together, kernel memory
   included):
-  - a few countries allowed: about 30 MB at its peak and 0.3 s; about 160 MB and under 1 s when
+  - a few countries allowed: about 10 MB at its peak and 0.1 s; about 160 MB and under 1 s when
     the ranges have to be read (the first apply after an upgrade from 4.x, a damaged index);
-  - the worst policy, half of the countries on each side: 150 to 170 MB and 2 to 3 s;
+  - the worst policy, half of the countries on each side: 50 to 70 MB and 1 to 2 s;
   - `update`: about 150 MB. The units allow 2 GB (`MemoryMax=`); the log daemon uses about
     35 MB and is allowed 512 MB.
 
