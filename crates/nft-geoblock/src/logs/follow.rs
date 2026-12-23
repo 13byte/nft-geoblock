@@ -13,11 +13,14 @@
 //! away and `<file>.1` is neither it nor the file that was there before, a rotation was missed
 //! between two polls and `<file>.1` is read from offset 0, before the live file (a file that got
 //! further than `<file>.1` in that time is compressed or about to be, and is not read); a size
-//! below the read offset (copy-truncate) restarts at offset 0 and drops the pending partial
-//! line; a line is emitted only once its newline is read, except that a line reaching
-//! `LINE_CAP` bytes is emitted at the cap and the rest of it is skipped; files are opened with
-//! `open::open` (no symlinks, regular files only).
-//! Must not: write files, seek backwards except on truncation, or busy-loop.
+//! below the start of the line being read (copy-truncate) restarts at offset 0; a line without
+//! its newline is read again from its start on every poll, because a writer whose disk is full
+//! cuts away the part of a record it could write and may write another in its place: neither is
+//! a line repeated for it, nor are the two joined; a line is emitted only once its newline is
+//! read, except that a line longer than `LINE_CAP` bytes is emitted at the cap and the rest of
+//! it is skipped; files are opened with `open::open` (no symlinks, regular files only).
+//! Must not: write files, seek backwards except to the start of the line being read and on
+//! truncation, or busy-loop.
 
 use std::fs::File;
 use std::os::unix::fs::FileExt as _;
@@ -36,7 +39,8 @@ pub const POLL_INTERVAL: Duration = Duration::from_millis(500);
 /// longer than any writer takes to reopen after a rotation.
 pub const RETIRE_QUIET_POLLS: u32 = 20;
 
-const CHUNK: usize = 64 * 1024;
+/// Bytes of one read: a line at the cap and its newline.
+const CHUNK: usize = LINE_CAP + 1;
 
 /// Why following stops.
 #[derive(Debug)]
@@ -59,16 +63,19 @@ fn read_failed(path: &Path, error: &std::io::Error) -> Stop {
     })
 }
 
-/// One open file: where reading continues and the line being assembled.
+/// One open file and the line that is read next. An incomplete line is not kept: it is read
+/// again from its start, because the writer may have cut it away and written another.
 #[derive(Debug)]
 struct Reader {
     file: File,
     dev: u64,
     ino: u64,
+    /// Start of the first line that was not emitted, or not to its end.
     offset: u64,
-    partial: Vec<u8>,
-    /// Inside a line that already reached the cap: drop bytes up to its newline.
-    skipping: bool,
+    /// Bytes of that line passed after it was emitted at the cap; 0 when it was not.
+    skipped: u64,
+    /// Bytes of that line found by the last read, its newline missing.
+    pending: usize,
 }
 
 impl Reader {
@@ -78,54 +85,31 @@ impl Reader {
             dev,
             ino,
             offset,
-            partial: Vec::new(),
-            skipping: false,
+            skipped: 0,
+            pending: 0,
         }
     }
 
-    fn reset_line(&mut self) {
-        self.partial.clear();
-        self.skipping = false;
-    }
-
-    /// Split `bytes` into lines, emitting each complete (or capped) one.
-    fn feed(
-        &mut self,
-        stream: Stream,
-        mut bytes: &[u8],
-        emit: &mut impl FnMut(Stream, &[u8]) -> Result<(), Stop>,
-    ) -> Result<(), Stop> {
-        while !bytes.is_empty() {
-            let newline = bytes.iter().position(|byte| *byte == b'\n');
-            let (segment, rest) = match newline {
-                Some(index) => (
-                    bytes.get(..index).unwrap_or_default(),
-                    bytes.get(index.saturating_add(1)..).unwrap_or_default(),
-                ),
-                None => (bytes, &[][..]),
-            };
-            bytes = rest;
-            if !self.skipping {
-                let room = LINE_CAP.saturating_sub(self.partial.len());
-                self.partial
-                    .extend_from_slice(segment.get(..room).unwrap_or(segment));
-                if self.partial.len() >= LINE_CAP && (newline.is_none() || segment.len() > room) {
-                    emit(stream, &self.partial)?;
-                    self.partial.clear();
-                    self.skipping = true;
-                } else if newline.is_some() {
-                    emit(stream, &self.partial)?;
-                    self.partial.clear();
-                }
-            }
-            if newline.is_some() {
-                self.skipping = false;
-            }
+    /// The file is `size` bytes long: start again at the line, or at 0 when the file is cut
+    /// below it.
+    fn shrink_to(&mut self, size: u64) {
+        if size < self.offset {
+            self.offset = 0;
+            self.skipped = 0;
+        } else if size < self.offset.saturating_add(self.skipped) {
+            self.skipped = 0;
         }
-        Ok(())
     }
 
-    /// Read from the offset to the end of the file; true when anything was read.
+    fn read<'a>(&self, path: &Path, chunk: &'a mut [u8]) -> Result<&'a [u8], Stop> {
+        let read = self
+            .file
+            .read_at(chunk, self.offset.saturating_add(self.skipped))
+            .map_err(|error| read_failed(path, &error))?;
+        Ok(chunk.get(..read).unwrap_or_default())
+    }
+
+    /// Emit every complete (or capped) line from the offset on; true when the file grew.
     fn drain(
         &mut self,
         stream: Stream,
@@ -133,31 +117,48 @@ impl Reader {
         chunk: &mut [u8],
         emit: &mut impl FnMut(Stream, &[u8]) -> Result<(), Stop>,
     ) -> Result<bool, Stop> {
-        let mut grew = false;
+        let count = |bytes: usize| u64::try_from(bytes).unwrap_or(0);
+        let before = (self.offset, self.skipped, self.pending);
         loop {
-            let read = self
-                .file
-                .read_at(chunk, self.offset)
-                .map_err(|error| read_failed(path, &error))?;
-            if read == 0 {
-                return Ok(grew);
+            let bytes = self.read(path, chunk)?;
+            self.pending = 0;
+            if self.skipped > 0 {
+                if let Some(end) = bytes.iter().position(|byte| *byte == b'\n') {
+                    self.offset += self.skipped + count(end) + 1;
+                    self.skipped = 0;
+                } else if bytes.is_empty() {
+                    break;
+                } else {
+                    self.skipped += count(bytes.len());
+                }
+            } else if let Some(end) = bytes.iter().rposition(|byte| *byte == b'\n') {
+                for line in bytes.get(..end).unwrap_or_default().split(|b| *b == b'\n') {
+                    emit(stream, line)?;
+                }
+                self.offset += count(end) + 1;
+            } else if let Some((line, [_, ..])) = bytes.split_at_checked(LINE_CAP) {
+                emit(stream, line)?;
+                self.skipped = count(bytes.len());
+            } else {
+                self.pending = bytes.len();
+                break;
             }
-            grew = true;
-            self.offset = self.offset.saturating_add(u64::try_from(read).unwrap_or(0));
-            self.feed(stream, chunk.get(..read).unwrap_or_default(), emit)?;
         }
+        Ok((self.offset, self.skipped, self.pending) != before)
     }
 
     /// Emit the final line of a file that will not be read again, when it has no newline.
     fn finish(
-        &mut self,
+        &self,
         stream: Stream,
+        path: &Path,
+        chunk: &mut [u8],
         emit: &mut impl FnMut(Stream, &[u8]) -> Result<(), Stop>,
     ) -> Result<(), Stop> {
-        if !self.partial.is_empty() && !self.skipping {
-            emit(stream, &self.partial)?;
+        if self.pending > 0 {
+            let bytes = self.read(path, chunk)?;
+            emit(stream, bytes.get(..self.pending).unwrap_or(bytes))?;
         }
-        self.reset_line();
         Ok(())
     }
 }
@@ -250,7 +251,8 @@ impl Tracker {
                 old.quiet_polls.saturating_add(1)
             };
             if old.quiet_polls >= RETIRE_QUIET_POLLS {
-                old.reader.finish(self.stream, emit)?;
+                old.reader
+                    .finish(self.stream, &self.path, &mut self.chunk, emit)?;
             } else {
                 self.retired.push(old);
             }
@@ -312,10 +314,7 @@ impl Tracker {
             .metadata()
             .map(|meta| meta.len())
             .map_err(|error| read_failed(&self.path, &error))?;
-        if size < current.offset {
-            current.offset = 0;
-            current.reset_line();
-        }
+        current.shrink_to(size);
         current.drain(self.stream, &self.path, &mut self.chunk, emit)?;
         Ok(())
     }
@@ -451,6 +450,47 @@ mod tests {
             ["c"],
             "partial dropped, new content from 0"
         );
+    }
+
+    fn cut(path: &Path, len: u64) {
+        let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        file.set_len(len).unwrap();
+    }
+
+    /// A writer whose disk is full takes the part of a record it could write away again.
+    #[test]
+    fn a_partial_line_cut_away_repeats_no_line() {
+        let dir = TempDir::new("follow-cut");
+        let path = dir.path().join("drop.jsonl");
+        append(&path, b"one\ntwo\nAAAA");
+        let mut tracker = tracker(Stream::Drop, &path);
+        assert_eq!(poll(&mut tracker), ["one", "two"]);
+        cut(&path, 8);
+        assert!(poll(&mut tracker).is_empty(), "no line twice");
+        append(&path, b"three\nAAAA");
+        assert_eq!(poll(&mut tracker), ["three"]);
+    }
+
+    /// Cut away and written on within one poll interval, past the point read before.
+    #[test]
+    fn a_partial_line_cut_away_is_not_joined_to_the_next_record() {
+        let dir = TempDir::new("follow-join");
+        let path = dir.path().join("drop.jsonl");
+        append(&path, b"one\nAAAA");
+        let mut tracker = tracker(Stream::Drop, &path);
+        assert_eq!(poll(&mut tracker), ["one"]);
+        cut(&path, 4);
+        append(&path, b"BBBBBBBB\nAAAA");
+        assert_eq!(poll(&mut tracker), ["BBBBBBBB"], "not half of each");
+        // The same just before a rotation; what was cut away is not the last line of the file.
+        cut(&path, 13);
+        append(&path, b"CCCCCCCC\nAAAA");
+        std::fs::rename(&path, dir.path().join("drop.jsonl.1")).unwrap();
+        assert_eq!(poll(&mut tracker), ["CCCCCCCC"]);
+        cut(&dir.path().join("drop.jsonl.1"), 22);
+        for _ in 0..=RETIRE_QUIET_POLLS {
+            assert!(poll(&mut tracker).is_empty());
+        }
     }
 
     #[test]
