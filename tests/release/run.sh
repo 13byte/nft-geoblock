@@ -17,12 +17,13 @@
 #               `keep`).
 #     checksum  an archive that differs from SHA256SUMS, and a SHA256SUMS that does not list
 #               the archive: exit 1 with the reason, and the root is not even created.
+#     help      `--help` prints the help of `admin install` and claims no installation.
 #     machine   a machine no release is built for: exit 2 before anything is downloaded.
 #   Outputs: one line per step on stderr, then one JSON line on stdout
 #     {"suite":"release","ok":bool,"steps":[{"name","ok","detail"}]}. Exit 0 only when every
 #     step holds; the run stops at the first failing step.
 #   Must not: write outside a temporary directory (and target/ when it builds), need root or
-#     a network, install anything on this host (install.sh always runs with --root).
+#     a network, install anything on this host (install.sh runs with --root or --help).
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -233,6 +234,23 @@ if checksum > "${work}/checksum.log" 2>&1; then
 else
     note checksum false "$(tail -n 4 "${work}/checksum.log" | tr '\n' ' ')"
     finish
+fi
+
+# help: the only call without --root, and it installs nothing
+help_step() {
+    local flag
+    for flag in --help -h; do
+        installer "${work}/dist" "${flag}" > "${work}/help.out" 2> "${work}/help.err" || return 1
+        grep -q '^Usage: nft-geoblock admin install' "${work}/help.out" \
+            || { cat "${work}/help.out"; return 1; }
+        ! grep -q 'admin install is done' "${work}/help.err" \
+            || { echo "install.sh ${flag} says that admin install is done"; return 1; }
+    done
+}
+if help_step > "${work}/help.log" 2>&1; then
+    note help true "the help is printed and nothing else is said to have happened"
+else
+    note help false "$(tail -n 4 "${work}/help.log" | tr '\n' ' ')"
 fi
 
 # machine

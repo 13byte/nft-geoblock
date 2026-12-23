@@ -110,10 +110,10 @@ main() {
     if [ "${status}" -eq 126 ]; then
         say "install.sh: ${work}/release/nft-geoblock cannot be executed. When ${work%/*} is mounted noexec, set TMPDIR to a directory that is not and run this again; nothing was installed"
     elif [ "${status}" -eq 0 ]; then
-        # Only what an installation into this host did; a dry run and --root did not.
+        # Only what an installation into this host did; help, a dry run and --root did not.
         for argument in "$@"; do
             case "${argument}" in
-                --dry-run | --root | --root=*) exit 0 ;;
+                --help | -h | --dry-run | --root | --root=*) exit 0 ;;
             esac
         done
         say "admin install is done: it enabled, started and restarted no unit and did not touch the kernel."
