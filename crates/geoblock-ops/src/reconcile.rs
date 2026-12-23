@@ -2,9 +2,10 @@
 //! phase 2 runs the deep element dump without the lock when due.
 //! Inputs: `Ctx`, an `OpLog`, `ReconcileOptions`, `now` (override expiry and `updated_at`;
 //! proof stamps and the deep age use the real clock like the oracle's `time.time()`).
-//! Outputs: `ReconcileReport`; `reconcile_locked` (phase 1 only) for the other writers, with
-//! the policy/override counts of the snapshot phase 1 applied (after expiry), so a caller needs
-//! no second read.
+//! Outputs: `ReconcileReport`; `reconcile_locked` (phase 1 only) for the other writers, which
+//! takes the country index a caller already opened (an apply does not check the file twice) and
+//! gives the policy/override counts of the snapshot phase 1 applied (after expiry), so a caller
+//! needs no second read.
 //! Invariants: phase 1 = expire overrides, recover the publication if needed, desired,
 //! `decide::plan`, the SSH pre-check when it is due, act. The pre-check (`sshguard`, skipped
 //! with `options.allow_lockout`) is due before an apply that enforces a protected set for the
@@ -46,6 +47,7 @@ use crate::report::{
     ApplyMode, ApplyReport, DeepReport, ReconcileOptions, ReconcileReport, Steps, VerifyTier,
     millis,
 };
+use crate::source::OpenIndex;
 use crate::sshguard::SshGuard;
 use crate::steplog::StepDetail;
 
@@ -58,7 +60,7 @@ pub fn reconcile(
 ) -> Result<ReconcileReport, OpsError> {
     let lock = WriterLock::acquire(&ctx.settings, ctx.settings.reconcile_lock_timeout)?;
     let mut store = Store::open(&ctx.settings)?;
-    let mut report = reconcile_locked(ctx, &mut store, &lock, oplog, options, now)?.report;
+    let mut report = reconcile_locked(ctx, &mut store, &lock, oplog, options, None, now)?.report;
     let Some(proof) = record::read_proof(&store) else {
         return Ok(report);
     };
@@ -134,24 +136,26 @@ pub(crate) fn reconcile_locked(
     lock: &WriterLock,
     oplog: &mut OpLog,
     options: ReconcileOptions,
+    index: Option<OpenIndex>,
     now: UtcSecond,
 ) -> Result<Phase1, OpsError> {
     let started = Instant::now();
     let mut steps = Steps::new(oplog);
     let prepared = prepare(ctx, store, lock, &mut steps, now);
-    let (expired, desired) = match prepared {
+    let prepared = match prepared {
         Ok(prepared) => prepared,
         Err(error) => return Err(failed(ctx, store, &mut steps, None, error, now)),
     };
+    let Prepared { expired, desired } = &prepared;
     let expected = desired.expected();
-    match phase1(ctx, store, &mut steps, options, now, expired, &desired) {
+    match phase1(ctx, store, &mut steps, options, index, now, &prepared) {
         Ok(mut apply) => {
             apply.duration_ms = millis(started.elapsed());
             apply.steps = steps.list;
             Ok(Phase1 {
                 report: ReconcileReport {
                     revision: desired.view.revision,
-                    expired_overrides: expired,
+                    expired_overrides: *expired,
                     apply,
                     deep: DeepReport::not_run(),
                 },
@@ -193,6 +197,12 @@ fn failed(
     error
 }
 
+/// What phase 1 starts from: the number of overrides that expired, and the desired state.
+struct Prepared {
+    expired: u64,
+    desired: Desired,
+}
+
 /// Expire overrides, then the desired state (recovering the publication if needed).
 fn prepare(
     ctx: &Ctx,
@@ -200,14 +210,14 @@ fn prepare(
     lock: &WriterLock,
     steps: &mut Steps<'_>,
     now: UtcSecond,
-) -> Result<(u64, Desired), OpsError> {
+) -> Result<Prepared, OpsError> {
     let expired = steps.run(
         "expire",
         || store.delete_expired_overrides(now).map_err(OpsError::from),
         |n| StepDetail::Expired { removed: *n },
     )?;
     let desired = bound_desired(&ctx.settings, store, lock, steps, now)?;
-    Ok((expired, desired))
+    Ok(Prepared { expired, desired })
 }
 
 fn report(mode: ApplyMode, tier: VerifyTier, detail: String, desired: &Desired) -> ApplyReport {
@@ -228,9 +238,9 @@ fn phase1(
     store: &mut Store,
     steps: &mut Steps<'_>,
     options: ReconcileOptions,
+    mut index: Option<OpenIndex>,
     now: UtcSecond,
-    expired: u64,
-    desired: &Desired,
+    Prepared { expired, desired }: &Prepared,
 ) -> Result<ApplyReport, OpsError> {
     let proof = record::read_proof(store);
     let observed = observe();
@@ -302,18 +312,19 @@ fn phase1(
         && !options.allow_lockout
         && first_apply_of_protected(ctx, store, proof.as_ref())
     {
-        steps.run(
+        let guard = steps.run(
             "ssh_check",
             || {
-                let guard = SshGuard::observe(ctx)?;
+                let guard = SshGuard::observe(ctx, desired)?;
                 let enforced = enforced_shape(ctx, store, proof.as_ref(), &desired.catalog, now);
                 guard.check(enforced.as_ref(), &desired.shape)?;
-                Ok(guard.sessions())
+                Ok(guard)
             },
-            |sessions| StepDetail::SshChecked {
-                sessions: *sessions,
+            |guard| StepDetail::SshChecked {
+                sessions: guard.sessions(),
             },
         )?;
+        index = index.or(guard.into_index());
     }
     let (mode, new_proof, detail) = match (repair, proof) {
         (Repair::RefreshGenid, Some(mut proof)) => {
@@ -330,7 +341,7 @@ fn phase1(
             format!("verified quick, policy {short}"),
         ),
         (Repair::FullApply, _) => {
-            let next = apply::full(ctx, desired, steps)?;
+            let next = apply::full(ctx, desired, index, steps)?;
             (
                 ApplyMode::Full,
                 Some(next),
@@ -346,7 +357,7 @@ fn phase1(
                 new_proof.as_ref(),
                 &detail,
                 &desired.policy_hash,
-                expired,
+                *expired,
                 now,
             )
         },

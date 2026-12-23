@@ -104,7 +104,7 @@ pub fn update(
             {
                 // Keep the firewall on the previous, validated dataset; its own failure is
                 // recorded in runtime state and the oplog, the update error is what we report.
-                let _kept = reconcile_locked(ctx, &mut store, &lock, oplog, options, now);
+                let _kept = reconcile_locked(ctx, &mut store, &lock, oplog, options, None, now);
             }
             return Err(error.into());
         }
@@ -128,7 +128,7 @@ pub fn update(
         };
         let lock = held.map_or_else(acquire, Ok)?;
         match (
-            reconcile_locked(ctx, &mut store, &lock, oplog, options, now),
+            reconcile_locked(ctx, &mut store, &lock, oplog, options, None, now),
             published,
         ) {
             (Ok(phase1), _) => Some(phase1.report),

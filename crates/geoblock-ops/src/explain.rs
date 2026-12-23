@@ -1,7 +1,8 @@
 //! Contract: `explain`: what the policy does with a new unicast connection from an address.
 //! Inputs: `Ctx`, address text, `now`. Outputs: `Explanation`.
 //! Invariants: the decision is `geoblock_core::verdict::decide` (the reference model) over the
-//! active dataset and the desired shape, for a packet that is `ct state new`, not from `lo`
+//! active dataset (restricted to the address, `crate::source`: from the country index file, else
+//! from the ranges, with the same answer) and the desired shape, for a packet that is `ct state new`, not from `lo`
 //! and not multicast; `country` is the deciding country, else the first catalog country (by
 //! code) containing the address; `log_prefix` is the prefix of the rule that logs the packet
 //! (`GEOBLOCK-ACCEPT`, `GEOBLOCK-DROP`; the text `counters` reports) and `log_cc` the `cc` of
@@ -19,13 +20,13 @@ use geoblock_core::net::{Addr, parse_addr};
 use geoblock_core::statics::{static_ranges4, static_ranges6};
 use geoblock_core::time::UtcSecond;
 use geoblock_core::verdict::{CtState, Decision, Matched, Packet, decide};
-use geoblock_dataset::{DatasetError, load_active_dataset};
 use geoblock_state::Store;
 use serde::Serialize;
 
 use crate::ctx::Ctx;
 use crate::desired::desired;
 use crate::error::OpsError;
+use crate::source::TableSource;
 
 /// Which rule of the table decides a new connection.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize)]
@@ -55,10 +56,7 @@ pub(crate) fn containing_country(dataset: &DatasetRanges, src: Addr) -> Option<C
     dataset
         .countries
         .iter()
-        .find(|(_, ranges)| match src {
-            Addr::V4(a) => ranges.v4.iter().any(|r| r.contains(a)),
-            Addr::V6(a) => ranges.v6.iter().any(|r| r.contains(a)),
-        })
+        .find(|(_, ranges)| ranges.contains(src))
         .map(|(code, _)| *code)
 }
 
@@ -77,12 +75,9 @@ pub fn explain(ctx: &Ctx, address: &str, now: UtcSecond) -> Result<Explanation, 
     let src = parse_addr(address)?;
     let store = Store::open_read_only(&ctx.settings)?;
     let desired = desired(&ctx.settings, &store, now)?;
-    let dataset = load_active_dataset(&ctx.settings)?;
-    if &dataset.sha256 != desired.dataset_sha256() {
-        return Err(OpsError::from(DatasetError::InvalidBundle(
-            "the active dataset changed while it was read".to_owned(),
-        )));
-    }
+    let settings = &ctx.settings;
+    let source = TableSource::load(settings, &desired, None)?;
+    let dataset = source.restricted_to(settings, &desired, &[src])?;
     let decision = decide(&dataset, &desired.shape, &new_connection(src));
     let (matched, country) = match decision.matched {
         Matched::Protected(code) => (MatchedRule::Protected, Some(code)),

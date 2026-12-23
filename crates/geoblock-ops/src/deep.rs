@@ -173,7 +173,7 @@ fn record(
         force_full: true,
         ..ReconcileOptions::default()
     };
-    if let Err(error) = reconcile_locked(ctx, store, lock, oplog, options, now) {
+    if let Err(error) = reconcile_locked(ctx, store, lock, oplog, options, None, now) {
         // The failed apply recorded its own observation; the drift found above still holds.
         let recorded = record::failure(store, "drift", &detail, &error.to_string(), now);
         oplog.step(

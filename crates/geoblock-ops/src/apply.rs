@@ -35,7 +35,7 @@ use crate::ctx::Ctx;
 use crate::desired::{Desired, count};
 use crate::error::OpsError;
 use crate::report::Steps;
-use crate::source::TableSource;
+use crate::source::{OpenIndex, TableSource};
 use crate::steplog::StepDetail;
 
 /// Read-backs after an apply before giving up on a generation that keeps moving.
@@ -130,11 +130,12 @@ fn kernel_counts() -> Result<BTreeMap<SetName, u32>, OpsError> {
 pub(crate) fn full(
     ctx: &Ctx,
     desired: &Desired,
+    index: Option<OpenIndex>,
     steps: &mut Steps<'_>,
 ) -> Result<NftProof, OpsError> {
     let source = steps.run(
         "load_dataset",
-        || TableSource::load(&ctx.settings, desired),
+        || TableSource::load(&ctx.settings, desired, index),
         |s| StepDetail::DatasetLoaded {
             countries: s.countries(),
             sha256: s.dataset_sha256(),

@@ -1,8 +1,11 @@
 //! Contract: the SSH pre-check of every writer, without a kernel: a policy change, a first
 //! apply and the first apply of other protected countries are refused (`ssh_lockout`) while a
 //! live SSH session comes from a source the new table would drop, nothing is stored or applied
-//! then, and `--allow-lockout` (`allow_lockout`) waives it. `doctor` shows the sessions with
-//! their verdicts, and says so when the dataset they are looked up in is damaged.
+//! then, and `--allow-lockout` (`allow_lockout`) waives it. The answer is the same from the
+//! country index file and from the ranges; the ranges are not read while the index is intact,
+//! and are when it is missing, damaged or cannot stand for them; when neither can be used the
+//! request fails and stores nothing. `doctor` shows the sessions with their verdicts, and says
+//! so when they cannot be looked up.
 //! Inputs: a temporary state directory with a published dataset, a private proc directory
 //! holding the "live sessions" (`geoblock_kernel::sessions::fixture`), `nft` and `sshd`
 //! replaced by `/bin/false`: an apply that is not refused fails at `nft`, so a request that
@@ -21,7 +24,7 @@ mod common;
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use common::{TempDir, now, publish_dataset, state_ctx, write_program};
 use geoblock_core::action::{Action, Verdict};
@@ -33,6 +36,7 @@ use geoblock_ops::{
     Ctx, OpsError, PolicyRequest, ReconcileOptions, Severity, apply_request, doctor, reconcile,
     update,
 };
+use geoblock_state::oplog::OpEvent;
 use geoblock_state::runtime::{ACTIVE_POLICY_HASH, NFT_PROOF, NftProof};
 use geoblock_state::{OpLog, Store};
 
@@ -103,6 +107,11 @@ impl State {
             })
             .collect();
         write_live(proc_dir, &sessions).unwrap();
+    }
+
+    /// The path of a file of the active bundle.
+    fn bundle(&self, file: &str) -> PathBuf {
+        self.ctx.settings.dataset_current.join(file)
     }
 
     fn store(&self) -> Store {
@@ -414,6 +423,135 @@ fn the_first_apply_of_other_protected_countries_is_checked_again() {
 }
 
 #[test]
+fn the_check_gives_one_answer_from_the_index_and_from_the_ranges() {
+    let state = State::new("source", &[]);
+    let (index, ranges) = (
+        state.bundle("country-index.bin"),
+        state.bundle("country-ranges.json"),
+    );
+    let good_index = std::fs::read(&index).unwrap();
+    let good_ranges = std::fs::read(&ranges).unwrap();
+    // Every request is refused (a source in no country is dropped by all of them), so nothing
+    // is stored and no apply writes the index again.
+    let answers = || {
+        let mut answers = Vec::new();
+        for sources in [
+            &[NOWHERE][..],
+            &[NOWHERE, US_SOURCE, JP_SOURCE],
+            &[NOWHERE, KR_SOURCE, "10.1.2.3", HOST, "2001:db8:ffff::9"],
+        ] {
+            state.sessions(sources);
+            for request in [
+                allow("US"),
+                allow("JP"),
+                PolicyRequest::BlockAll { except: vec![] },
+                PolicyRequest::BlockAll {
+                    except: vec![cc("US")],
+                },
+            ] {
+                answers.push(refused(&state.request(&request, false)));
+            }
+            let ssh = doctor(&state.ctx, false, now()).ssh;
+            assert_eq!(ssh.sessions_error, None);
+            let sessions = ssh.sessions.into_iter();
+            answers.push(
+                sessions
+                    .map(|s| (format!("{} {}", s.address, s.verdict.as_nft()), s.country))
+                    .collect(),
+            );
+        }
+        answers
+    };
+    let expected = answers();
+    let locked_out = |source: &str, country| (source.to_owned(), country);
+    assert_eq!(
+        expected[6],
+        [
+            locked_out(NOWHERE, None),
+            locked_out(US_SOURCE, Some(cc("US")))
+        ]
+    );
+    assert_eq!(
+        expected[7],
+        [
+            locked_out(NOWHERE, None),
+            locked_out(US_SOURCE, Some(cc("US"))),
+            locked_out(JP_SOURCE, Some(cc("JP")))
+        ]
+    );
+
+    std::fs::write(&ranges, b"damaged").unwrap();
+    assert_eq!(answers(), expected, "index only");
+    std::fs::write(&ranges, &good_ranges).unwrap();
+    std::fs::write(&index, &good_index[..good_index.len() - 1]).unwrap();
+    assert_eq!(answers(), expected, "damaged index");
+    std::fs::remove_file(&index).unwrap();
+    assert_eq!(answers(), expected, "no index");
+    assert!(!index.exists(), "a refused request writes nothing");
+
+    // Neither can be used: an unanswered check is a refusal.
+    std::fs::write(&ranges, b"damaged").unwrap();
+    state.sessions(&[US_SOURCE]);
+    let result = state.request(&allow("US"), false);
+    assert_eq!(code(&result), "dataset_bundle_invalid");
+    assert!(state.store().snapshot().unwrap().policies.is_empty());
+
+    // With the index the whole command never needs the ranges: the check passes, the policy
+    // is stored and its table compiled.
+    std::fs::write(&index, &good_index).unwrap();
+    assert_eq!(code(&state.request(&allow("US"), false)), PASSED);
+    let log = std::fs::read_to_string(&state.ctx.settings.ops_log_file).unwrap();
+    let steps: Vec<(String, bool)> = log
+        .lines()
+        .map(|line| serde_json::from_str::<OpEvent>(line).unwrap())
+        .filter(|event| ["load_dataset", "compile", "render"].contains(&event.step.as_str()))
+        .map(|event| {
+            (
+                format!("{} {}", event.step, event.detail["source"]),
+                event.ok,
+            )
+        })
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            ("load_dataset \"index\"".to_owned(), true),
+            ("compile null".to_owned(), true),
+            ("render null".to_owned(), true)
+        ]
+    );
+}
+
+#[test]
+fn a_dataset_whose_countries_overlap_is_looked_up_in_its_ranges() {
+    let state = State::new("overlap", &[]);
+    // CN lists a part of US and a part of KR; the index names CN for both.
+    publish_dataset(
+        &state.ctx,
+        &[
+            ("CN", "192.0.2.0/25", "2001:db8:3:8000::/49"),
+            ("KR", "192.0.2.0/24", "2001:db8:1::/48"),
+            ("US", "203.0.113.0/24", "2001:db8:3::/48"),
+            ("DE", "198.18.7.0/24", "2001:db8:2::/48"),
+        ],
+        "fixture",
+        "overlap",
+        now(),
+    );
+    assert!(state.bundle("country-index.bin").exists());
+    state.sessions(&[KR_SOURCE, "2001:db8:3:8000::5"]);
+    // The protected country is asked first, whoever else lists the address.
+    let result = state.request(&PolicyRequest::BlockAll { except: vec![] }, false);
+    assert_eq!(
+        refused(&result),
+        [("2001:db8:3:8000::5".to_owned(), Some(cc("CN")))]
+    );
+    std::fs::write(state.bundle("country-ranges.json"), b"damaged").unwrap();
+    let result = state.request(&allow("US"), false);
+    assert_eq!(code(&result), "dataset_bundle_invalid");
+}
+
+#[test]
 fn doctor_shows_every_session_with_its_verdict() {
     let state = State::new("doctor", &[]);
     state.sessions(&[US_SOURCE, KR_SOURCE, "10.1.2.3"]);
@@ -486,13 +624,14 @@ fn doctor_reports_sessions_it_cannot_look_up_in_a_damaged_dataset() {
     assert_eq!(ssh.sessions.len(), 1);
     assert!(problems.is_empty(), "{problems:?}");
 
-    // The country index is intact, so there is a policy; only the lookup needs the ranges.
-    let ranges = state
-        .ctx
-        .settings
-        .dataset_current
-        .join("country-ranges.json");
-    std::fs::write(&ranges, b"damaged").unwrap();
+    // Damaged ranges next to an intact index: the lookup does not need them.
+    std::fs::write(state.bundle("country-ranges.json"), b"damaged").unwrap();
+    let (ssh, problems) = unknown();
+    assert!(ssh.ok && ssh.sessions.len() == 1, "{ssh:?}");
+    assert!(problems.is_empty(), "{problems:?}");
+
+    // The metadata is intact, so there is a policy; the lookup has nothing left to read.
+    std::fs::write(state.bundle("country-index.bin"), b"damaged").unwrap();
     let (ssh, problems) = unknown();
     assert!(!ssh.ok && ssh.error.is_none(), "{ssh:?}");
     assert!(ssh.sessions.is_empty(), "{ssh:?}");

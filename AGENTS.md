@@ -62,18 +62,20 @@ the oracle.
   directory.
 - One file per dataset bundle that is not part of the bundle's identity:
   `datasets/<sha256>/country-index.bin`, the country index that the log daemon looks sources
-  up in and a full apply compiles the table from (`render` and `check` too), so an apply does
-  not read `country-ranges.json`. It is written at publication, and by an apply that found it
-  missing, damaged or of an older format. Then, and always for a dataset in which an address
-  belongs to two countries or to a country and a private network, an apply reads the ranges
-  and validates the whole bundle; the step `load_dataset` of the operation log names what was
-  read (`source`: `index` or `ranges`). The daemon rebuilds the index in memory from the
-  ranges when the file is absent or damaged. An apply that finds the index intact does not
+  up in, a full apply compiles the table from (`render` and `check` too), and the SSH
+  pre-check and `explain` look addresses up in, so a policy command does not read
+  `country-ranges.json`. A command checks the file once, holds it open and reads the addresses
+  it needs from there; the index is never in its memory as a whole. It is written at
+  publication, and by an apply that found it missing, damaged or of an older format. Then,
+  and always for a dataset in which an address belongs to two countries or to a country and a
+  private network, all of these read the ranges and validate the whole bundle; the step
+  `load_dataset` of the operation log names what was read (`source`: `index` or `ranges`).
+  The daemon rebuilds the index in memory from the ranges when the file is absent or damaged. A command that finds the index intact does not
   notice damaged ranges, so `doctor --deep` validates the whole active bundle and reports
-  damage as `dataset_unavailable`. `explain` and the SSH pre-check do read the ranges: with
-  damaged ones a policy command fails with `dataset_bundle_invalid` and stores nothing while a
-  live SSH session comes from an address outside the private networks, and `doctor` reports
-  that as `ssh_sessions_unknown` (`error`).
+  damage as `dataset_unavailable`. When neither the index nor the ranges can be used, a policy
+  command fails with `dataset_bundle_invalid` and stores nothing while a live SSH session
+  comes from an address outside the private networks, and `doctor` reports that as
+  `ssh_sessions_unknown` (`error`).
 - The installation, written only by `admin install` (`docs/install.md`):
   `/usr/local/nft-geoblock/releases/<sha256>/bin/nft-geoblock`, the link
   `/usr/local/nft-geoblock/current`, the link `/usr/local/bin/nft-geoblock`, the six unit
@@ -105,10 +107,10 @@ not.
 | The management path stays open | every table variant accepts established, loopback and the protected countries, or (rescue) the sshd ports; `geoblock_core::country::ProtectedCountries` cannot be empty and `TablePlan` cannot be built without ranges of every protected country in both families |
 | A protected country can never be blocked | `geoblock_core::country::BlockableCountry` (built only against the configured `ProtectedCountries`), `geoblock_state::store::Mutation` and `PolicyMap`, `geoblock_core::policy::effective` (stored rows are overridden) |
 | A change of the protected countries rebuilds the sets | `geoblock_ops::decide::plan` (`FullReason::Protected`: the proof records the set it was compiled for), the policy hash (`always_allow`) |
-| No change locks out a live SSH session unasked | `geoblock_ops::sshguard` (every policy command inside the store transaction, the first apply of a protected set in `reconcile_locked`); `--allow-lockout` is the only way past; `tests/netns/cli/config.sh` with real sessions |
+| No change locks out a live SSH session unasked | `geoblock_ops::sshguard` (every policy command inside the store transaction, the first apply of a protected set in `reconcile_locked`); it judges by the data the table is compiled from (`geoblock_ops::source`), and a source it cannot look up is a refusal; `--allow-lockout` is the only way past; `crates/geoblock-ops/tests/ssh_guard.rs` (one answer from the index and from the ranges), `tests/netns/cli/config.sh` with real sessions |
 | An upgraded host without a configuration file filters as before, with the exceptions of the row "Same verdict as the Python implementation": Cloudflare's ranges follow the policy, TCP SYNs to ports published with DNAT are judged by country, and a SYN of a blocked source is dropped even when connection tracking would call it established or related | `ProtectedCountries::default()` and `SanityLimits::builtin` (`KR`: the oracle's minimum of ranges, and the address ceiling added in 3.0), `NftProof::protected_field` (a default proof keeps its exact form), the committed vectors and goldens |
 | The kernel holds only the exceptions to the default verdict, and no address changes its verdict for it (addresses outside the dataset included) | `geoblock_core::compile::plan` (one interval set `src<f>` per family: allowed ranges, the protected ones included, under a drop default; blocked ranges without the protected ones under an accept default; merged; the set `always<f>` of the protected countries comes first in `input` as an independent guarantee), the property tests below (every address class, both defaults), `crates/geoblock-core/tests/model_table.rs` |
-| A table compiled from the country index equals the one compiled from the ranges | `geoblock_core::ccindex::TableIndex` (the only input of `compile_index`; made only from an index in which no address has two sources, for a catalog with the same countries and families), `geoblock_ops::source` (the one way `apply`, `render` and `check` get a plan: dataset SHA-256 and metadata must agree, else the ranges; a plan without the desired policy hash is an error), the property test `the_index_gives_the_plan_of_the_ranges_or_none`, `crates/geoblock-ops/tests/views.rs`, `reconcile::a_full_apply_reads_the_index_or_the_ranges` in the `ops` suite |
+| A table compiled from the country index equals the one compiled from the ranges | `geoblock_core::ccindex::IndexFile::open` (the one reader of the format: checksum, length, tokens and interval order before anything is used; a later read that fails or is out of order gives no plan, never a smaller one), `geoblock_core::ccindex::TableIndex` (the only input of `compile_index`; made only from an index in which no address has two sources, for a catalog with the same countries and families), `geoblock_ops::source` (the one way `apply`, `render` and `check` get a plan, and the SSH pre-check and `explain` a lookup: dataset SHA-256 and metadata must agree, else the ranges; a plan without the desired policy hash is an error), the property test `the_index_gives_the_plan_of_the_ranges_or_none`, `crates/geoblock-core/tests/index_file.rs` (every file read as the 5.0.1 reader reads it), `crates/geoblock-ops/tests/views.rs`, `reconcile::a_full_apply_reads_the_index_or_the_ranges` in the `ops` suite |
 | The chain `early` drops nothing `input` would accept for a new connection, and drops every new TCP connection to the host that `input` would; both count, log and limit in the same chain, and a packet passes only one of them | `geoblock_core::compile::render` (one set lookup, in `src<f>`), the property test `compiled_plan_equals_reference_model` (`common::early` against `common::lookup`, `always<f>` against `src<f>`), `crates/geoblock-ops/tests/netns/early.rs` (real packets, both defaults, both families, every counter accounted for) |
 | A packet record carries the verdict of the rule that logged it and the country of its source | `geoblock_ops::logd::record` (verdict from the nflog prefix, `cc` from `geoblock_core::ccindex` of the active dataset), `crates/geoblock-core/tests/log_records.rs` (the 3.0 records as vectors), `logd::records_packets_with_their_country` and `tests/netns/cli/logd.sh` (real packets through the applied table) |
 | Lost log messages are counted, never silent | `geoblock_kernel::nflog` (sequence numbers per group, `ENOBUFS`), `geoblock_ops::logd` (`lost` events), `doctor` (`log_records_lost`) |
@@ -210,7 +212,7 @@ The operator reference is in `docs/`; agents use the same commands with `--json`
 | Effective rules, policy shape, policy hash | `crates/geoblock-core/src/policy/` |
 | Reference verdict model (the specification) | `crates/geoblock-core/src/verdict.rs` |
 | Interval flattening, table plan, nft script text | `crates/geoblock-core/src/compile/` |
-| What a table is compiled from: the country index file or the validated ranges | `crates/geoblock-ops/src/source.rs` |
+| What a table is compiled from and addresses are looked up in: the country index file or the validated ranges | `crates/geoblock-ops/src/source.rs` |
 | Script type and owned-table validation | `crates/geoblock-core/src/script.rs` |
 | Digest of an interval set (compiled plan against kernel dump) | `crates/geoblock-core/src/setdigest.rs` |
 | Packet log record (JSONL), packet facts, country index | `crates/geoblock-core/src/{logline,packet,ccindex}.rs` |

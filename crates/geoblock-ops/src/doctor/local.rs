@@ -114,7 +114,7 @@ pub(super) fn config(ctx: &Ctx) -> ConfigSection {
 pub(super) fn ssh(ctx: &Ctx, desired: Option<&Desired>) -> SshSection {
     // Without a policy there is no verdict to show; the policy section reports why.
     let observed = desired
-        .map(|desired| SshGuard::observe(ctx).map(|guard| guard.verdicts(&desired.shape)))
+        .map(|desired| SshGuard::observe(ctx, desired).map(|guard| guard.verdicts(&desired.shape)))
         .transpose();
     let (sessions, sessions_error) = match observed {
         Ok(sessions) => (sessions.unwrap_or_default(), None),

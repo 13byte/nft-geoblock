@@ -267,7 +267,7 @@ pub fn apply_request(
         Some(desired) if !allow_lockout => {
             let guard = Steps::new(oplog).run(
                 "ssh_check",
-                || SshGuard::observe(ctx),
+                || SshGuard::observe(ctx, desired),
                 |guard| StepDetail::SshChecked {
                     sessions: guard.sessions(),
                 },
@@ -314,7 +314,8 @@ pub fn apply_request(
         allow_lockout: true,
         ..ReconcileOptions::default()
     };
-    let phase1 = match reconcile_locked(ctx, &mut store, &lock, oplog, options, now) {
+    let index = guard.and_then(|(guard, ..)| guard.into_index());
+    let phase1 = match reconcile_locked(ctx, &mut store, &lock, oplog, options, index, now) {
         Ok(phase1) => phase1,
         Err(error) => {
             return Err(OpsError::saved_not_applied(

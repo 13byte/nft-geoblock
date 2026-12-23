@@ -59,8 +59,9 @@ values (client address and port, server address and port) are an established TCP
   changes back.
 - On a host where nothing is applied yet, every source counts as accepted.
 - Never locked out: sessions from a protected country, from the private networks, and
-  loopback sessions (a loopback source or the host's own address). The dataset is loaded
-  only when a source needs a country lookup.
+  loopback sessions (a loopback source or the host's own address). The dataset is consulted
+  only when a source needs a country lookup: its country index file, or its ranges when that
+  file is missing, damaged or cannot stand for them. The answer is the same.
 - The established session itself stays open (established connections are accepted first); what
   the check protects is the next login. The exception is the first apply on a host where nothing
   used connection tracking before: the kernel does not know the open sessions then, and drops
@@ -74,9 +75,11 @@ values (client address and port, server address and port) are an established TCP
 
 `nft-geoblock doctor` lists the sources of the live sessions with the verdict of the current
 policy (`ssh.sessions`) and reports `ssh_session_blocked` for one that could not log in again.
-When a source cannot be looked up because the active dataset is damaged, `ssh.sessions_error`
-holds the cause and the problem is `ssh_sessions_unknown` (severity `error`): until the dataset
-is repaired every policy command without `--allow-lockout` fails for the same reason.
+When a source cannot be looked up because neither the country index file nor the ranges of the
+active dataset can be used, `ssh.sessions_error` holds the cause and the problem is
+`ssh_sessions_unknown` (severity `error`): until the dataset is repaired every policy command
+without `--allow-lockout` fails for the same reason. Damaged ranges next to an intact index
+file are found by `nft-geoblock doctor --deep` (`dataset_unavailable`).
 
 ## SSH ports and the rescue table
 
