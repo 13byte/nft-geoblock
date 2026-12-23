@@ -34,7 +34,8 @@ failed=0
 for name in \
     owned_table_netlink_listing_and_verification \
     apply_and_check_rendered_scripts \
-    foreign_view_is_stable_while_the_owned_table_changes; do
+    foreign_view_is_stable_while_the_owned_table_changes \
+    a_deep_check_does_not_take_a_replaced_table_for_a_mismatch; do
     if unshare --net --mount env GEOBLOCK_NETNS_TESTS=1 "$test_bin" --ignored --exact "$name" --test-threads=1 >"/tmp/ngbk-$name.log" 2>&1; then
         echo "ok   $name"
     else

@@ -11,11 +11,16 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
-use geoblock_core::canon::Sha256Hex;
-use geoblock_core::compile::plan::SetName;
-use geoblock_core::compile::render::{ManagementPorts, render_delete, render_rescue};
+use geoblock_core::canon::{Sha256Hex, sha256_hex};
+use geoblock_core::compile::plan::{SetName, compile};
+use geoblock_core::compile::render::{ManagementPorts, render_delete, render_full, render_rescue};
+use geoblock_core::country::{KR, ProtectedCountries};
+use geoblock_core::dataset::{CountryRanges, DatasetRanges};
 use geoblock_core::net::{Range4, Range6};
+use geoblock_core::rate::LogSettings;
 use geoblock_core::script::LAYOUT_VERSION;
 use geoblock_core::setdigest;
 use geoblock_kernel::verify::{self, Expected, ExpectedSet, KernelState};
@@ -458,4 +463,72 @@ fn foreign_view_is_stable_while_the_owned_table_changes() {
         foreign::view(&programs, false).unwrap().digest,
         first.digest
     );
+}
+
+/// Equal tables are applied until a few dumps had their set replaced under them: such a dump
+/// ends with ENOENT, and the set in force is the expected one all the same.
+#[test]
+#[ignore = "kernel: run through tests/netns/kernel/run.sh"]
+fn a_deep_check_does_not_take_a_replaced_table_for_a_mismatch() {
+    if !enabled() {
+        return;
+    }
+    let programs = Programs::from_map(&BTreeMap::new()).unwrap();
+    let ranges = CountryRanges {
+        v4: (0..20_000_u32)
+            .map(|i| r4(0x2000_0000 + i * 512, 0x2000_00ff + i * 512))
+            .collect(),
+        v6: vec![r6(0x2001_0db8 << 96, (0x2001_0db9 << 96) - 1)],
+    };
+    let dataset = DatasetRanges {
+        sha256: sha256_hex(b"replaced"),
+        countries: BTreeMap::from([(KR, ranges)]),
+    };
+    let protected = ProtectedCountries::default();
+    let logging = LogSettings::default();
+    let plan = compile(&dataset, &BTreeMap::new(), &protected, logging).unwrap();
+    let script = render_full(&plan).unwrap();
+    let expected = [ExpectedSet {
+        name: SetName::Always4,
+        digest: plan.set_digests().always4,
+    }];
+    nft::apply(&programs, &script).unwrap();
+    let mut retries = 0;
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while retries < 3 {
+        assert!(
+            Instant::now() < deadline,
+            "{retries} applies fell into a dump"
+        );
+        // The next apply starts after the last check has ended: one replacement per check. The
+        // checks run side by side, so that one of them is likely to be reading then.
+        let applied = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let result = nft::apply(&programs, &script);
+                applied.store(true, Ordering::Relaxed);
+                result.unwrap();
+            });
+            let checks = [(); 4].map(|()| {
+                scope.spawn(|| {
+                    let mut retries = 0;
+                    while !applied.load(Ordering::Relaxed) {
+                        let deep = verify::deep(&expected).unwrap();
+                        assert!(deep.matches, "a mismatch of an equal set");
+                        retries += deep.interrupted_retries;
+                    }
+                    retries
+                })
+            });
+            retries += checks
+                .map(|check| check.join().unwrap())
+                .iter()
+                .sum::<u32>();
+        });
+    }
+    // Missing while the generation rests: a mismatch at once.
+    sh("nft delete table inet geoblock");
+    let deep = verify::deep(&expected).unwrap();
+    assert_eq!(deep.mismatched, [SetName::Always4]);
+    assert_eq!(deep.interrupted_retries, 0);
 }

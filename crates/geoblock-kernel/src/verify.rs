@@ -13,7 +13,8 @@
 //! `DEEP_ATTEMPTS` dumps per set. A set whose elements are not a valid interval set
 //! (`SetInvalid`: a catch-all element, an element that carries data, inconsistent intervals) has no
 //! digest and is a mismatch, like a missing set, retried like any mismatch when its dump was
-//! interrupted; a reply that cannot be decoded at all (`OutputParse`: overrun, unexpected
+//! interrupted. A set that is missing although the generation id moved while it was dumped was
+//! replaced under the dump (an apply replaces the whole table): that dump counts as interrupted; a reply that cannot be decoded at all (`OutputParse`: overrun, unexpected
 //! message, truncated attributes) is an error, like any other failure to read the kernel.
 //! Must not: write the kernel; take locks (the caller decides); treat a missing or invalid set
 //! as healthy, or fail the whole deep check because one set holds invalid elements.
@@ -285,8 +286,9 @@ pub fn shallow(
 }
 
 /// One dump of a set: its normalised digest (`None` when the set is missing or its intervals
-/// overlap) and whether the kernel flagged the dump as interrupted.
+/// overlap) and whether the ruleset changed during the dump.
 fn observe(set: &ExpectedSet) -> Result<(Option<SetDigest>, bool), KernelError> {
+    let before = netlink::genid()?;
     let dumped = match set.name.family() {
         Family::V4 => netlink::dump_set4(OWNED_TABLE_NAME, set.name.as_str()).map(|dump| {
             let digest = setdigest::normalize4(dump.ranges)
@@ -301,18 +303,21 @@ fn observe(set: &ExpectedSet) -> Result<(Option<SetDigest>, bool), KernelError> 
             (digest, dump.interrupted)
         }),
     };
-    observation(dumped)
+    observation(dumped, || Ok(netlink::genid()? != before))
 }
 
 /// A missing set and a set whose elements are invalid (e.g. a catch-all element) both observe
-/// no digest, so the set is a mismatch (an invalid set keeps its dump's interrupted flag); any
-/// other failure, an undecodable reply included, means the kernel cannot be read (pure).
+/// no digest, so the set is a mismatch. An invalid set keeps its dump's interrupted flag; a
+/// missing one was interrupted when `moved` says that the generation is another one than before
+/// the dump (the kernel ends a dump whose set is replaced with ENOENT). Any other failure, an
+/// undecodable reply included, means the kernel cannot be read.
 pub(crate) fn observation(
     dumped: Result<(Option<SetDigest>, bool), KernelError>,
+    moved: impl FnOnce() -> Result<bool, KernelError>,
 ) -> Result<(Option<SetDigest>, bool), KernelError> {
     match dumped {
         Ok(observation) => Ok(observation),
-        Err(KernelError::SetMissing { .. }) => Ok((None, false)),
+        Err(KernelError::SetMissing { .. }) => Ok((None, moved()?)),
         Err(KernelError::SetInvalid { interrupted, .. }) => Ok((None, interrupted)),
         Err(error) => Err(error),
     }
@@ -554,13 +559,14 @@ mod tests {
             count: 1,
             sha256: sha('a'),
         };
+        let still = || Ok(false);
         let invalid = |interrupted| {
-            observation(Err(KernelError::SetInvalid {
+            let error = KernelError::SetInvalid {
                 set: "src4".into(),
                 detail: "catch-all element in an interval set".into(),
                 interrupted,
-            }))
-            .unwrap()
+            };
+            observation(Err(error), still).unwrap()
         };
         let complete = invalid(false);
         assert_eq!(complete, (None, false));
@@ -571,17 +577,29 @@ mod tests {
         let torn = invalid(true);
         assert_eq!(torn, (None, true));
         assert_eq!(decide(&want, torn.0.as_ref(), torn.1, 1), Step::Retry);
-        let undecodable = observation(Err(KernelError::parse("netlink reply", "netlink overrun")));
+        let undecodable = observation(
+            Err(KernelError::parse("netlink reply", "netlink overrun")),
+            still,
+        );
         assert_eq!(undecodable.unwrap_err().code(), Code::OutputParse);
-        let missing = observation(Err(KernelError::SetMissing {
-            table: "geoblock".into(),
-            set: "src4".into(),
-        }));
-        assert_eq!(missing.unwrap(), (None, false));
-        let unreadable = observation(Err(KernelError::Netlink {
-            errno: 105,
-            context: "dump".into(),
-        }));
+        let missing = |moved| {
+            let error = KernelError::SetMissing {
+                table: "geoblock".into(),
+                set: "src4".into(),
+            };
+            observation(Err(error), || Ok(moved)).unwrap()
+        };
+        assert_eq!(missing(false), (None, false));
+        assert_eq!(decide(&want, None, missing(false).1, 1), Step::Mismatch);
+        assert_eq!(missing(true), (None, true));
+        assert_eq!(decide(&want, None, missing(true).1, 1), Step::Retry);
+        let unreadable = observation(
+            Err(KernelError::Netlink {
+                errno: 105,
+                context: "dump".into(),
+            }),
+            still,
+        );
         assert_eq!(unreadable.unwrap_err().code(), Code::Netlink);
     }
 }
