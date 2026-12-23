@@ -9,6 +9,7 @@ enabled by hand, after the [first run](../README.md#first-run).
   - When: boot, before the network is up.
   - Runs `admin boot-restore`: restores the policy, or the
     [rescue table](ssh.md#ssh-ports-and-the-rescue-table).
+  - Creates `/run/sshd` when it is missing, because `sshd -T` needs it, and never removes it.
 - **`nft-geoblock-reconcile.timer`**
   - When: about every minute (up to 40 s later), the first time 5 minutes after boot.
   - Runs `reconcile`: expires temporary rules, verifies the table, applies what is needed.

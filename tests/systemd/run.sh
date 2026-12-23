@@ -20,8 +20,10 @@
 #     a copy of the binary; then, for nft-geoblock.service, nft-geoblock-reconcile.service and
 #     nft-geoblock-update.service, start one transient unit (`systemd-run --wait --pipe`) that
 #     carries every [Service] directive of the unit file except Type=, ExecStart=,
-#     RemainAfterExit=, StandardOutput=, StandardError=, SyslogIdentifier= and LogsDirectory*=
-#     (the log directory is a bind mount here), and runs the unit's own ExecStart command.
+#     RemainAfterExit=, StandardOutput=, StandardError=, SyslogIdentifier=, LogsDirectory*=
+#     (the log directory is a bind mount here) and RuntimeDirectory*= (it would create
+#     /run/sshd on this host; tests/install/boot-rescue.sh covers it), and runs the unit's own
+#     ExecStart command.
 #     Added to each: PrivateNetwork=yes, so the kernel the command writes is a new, empty
 #     network namespace that ends with the unit; BindPaths= that put the private state at
 #     /var/lib/nft-geoblock and /var/log/nft-geoblock and the binary at
@@ -134,7 +136,8 @@ unit_properties() {
         key="${line%%=*}" value="${line#*=}"
         case "${key}" in
             Type | RemainAfterExit | StandardOutput | StandardError | SyslogIdentifier | \
-                LogsDirectory | LogsDirectoryMode) ;;
+                LogsDirectory | LogsDirectoryMode | RuntimeDirectory | RuntimeDirectoryMode | \
+                RuntimeDirectoryPreserve) ;;
             ExecStart) read -r -a argv <<< "${value}" ;;
             *) props+=(-p "${key}=${value}") ;;
         esac

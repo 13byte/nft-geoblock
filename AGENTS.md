@@ -60,6 +60,10 @@ the oracle.
   capability `CAP_NET_ADMIN` (to bind the nflog group), `IPAddressDeny=any`, and no write
   access to the state directory: it only reads the active dataset and writes the log
   directory.
+- `/run/sshd`, an empty directory (root:root 0755) that the boot unit creates when it is
+  missing and never removes (`RuntimeDirectory=sshd`, `RuntimeDirectoryPreserve=yes`). It is
+  sshd's own: `sshd -T`, which names the ports of the rescue table, fails without it, and on
+  Debian 12 and Ubuntu only `ssh.service` creates it, after this unit.
 - One file per dataset bundle that is not part of the bundle's identity:
   `datasets/<sha256>/country-index.bin`, the country index that the log daemon looks sources
   up in, a full apply compiles the table from (`render` and `check` too), and the SSH
@@ -231,7 +235,7 @@ The operator reference is in `docs/`; agents use the same commands with `--json`
 | Tier decision (pure), apply, reconcile, boot, update, doctor | `crates/geoblock-ops/src/` |
 | Arguments, envelope, exit codes, commands, log reading and following, schema | `crates/nft-geoblock/src/` |
 | Namespace suites | `tests/netns/` |
-| Units and the configuration template | `config/` (unit sandbox and limits tested by `tests/systemd/run.sh`, the log daemon's unit among them; that they keep the directives stated above by the unit tests of `geoblock_ops::install`; timeouts by `geoblock_ops::unit_limits`; the install, upgrade from 3.0 and first run of the README and `docs/install.md` on a fresh host by `tests/install/run.sh`) |
+| Units and the configuration template | `config/` (unit sandbox and limits tested by `tests/systemd/run.sh`, the log daemon's unit among them; that they keep the directives stated above by the unit tests of `geoblock_ops::install`; timeouts by `geoblock_ops::unit_limits`; the install, upgrade from 3.0 and first run of the README and `docs/install.md` on a fresh host by `tests/install/run.sh`; the boot unit without a usable state on Debian and Ubuntu by `tests/install/boot-rescue.sh`) |
 | Documents for the operator | `README.md` (the short form; released versions name its sections "Build", "First run", "Upgrading from 3.0" and "Configuration", which therefore keep their titles), `docs/{install,configuration,units,logs,ssh}.md` (the reference), `docs/cli-schema.md` (generated); the release archive carries them all, and `tests/release/run.sh` fails on a link that leaves it |
 
 Dependency direction: `geoblock-core` <- `geoblock-state` <- `geoblock-dataset`; `geoblock-core` <- `geoblock-kernel`;
@@ -276,6 +280,12 @@ all four <- `geoblock-ops` <- `nft-geoblock`. `geoblock-core` does no I/O; `geob
   throw-away network namespace with a private state directory, so it is safe on a host that
   runs the tool; it is not part of `scripts/check.sh` (root and systemd). A longer timeout in
   the code needs a longer `TimeoutStartSec` (`cargo test -p geoblock-ops unit_limits`).
+- A change to `nft-geoblock.service`, to the rescue table's boot path or to how the sshd ports
+  are read (`geoblock_kernel::sshd`): run `tests/install/boot-rescue.sh --binary <static
+  binary>` as root. It boots Debian 12 and 13 and Ubuntu 22.04 and 24.04 in containers (own
+  network namespace, not privileged) without a dataset, and expects the rescue table each time and an
+  sshd that a stop and a start of the unit leave alone. It is not part of `scripts/check.sh`
+  (root, Docker and a network).
 - A change to the install, upgrade, first-run or removal steps (the README,
   `docs/install.md`), to `admin install`, to a unit's `[Unit]` or `[Install]` section, to the
   log daemon or the configuration template: run `tests/install/run.sh` as root.

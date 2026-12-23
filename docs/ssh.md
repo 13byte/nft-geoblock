@@ -127,5 +127,9 @@ then `doctor` fails with `invalid_config` like every other command. `nft-geobloc
 (the timer runs it about every minute) replaces the rescue table with the policy once the cause
 is fixed.
 
+`sshd -T` fails without the directory `/run/sshd`, which on Debian 12 and Ubuntu only
+`ssh.service` creates, after this unit. The boot unit therefore creates it when it is missing
+(empty, root:root 0755), and leaves it in place when it stops.
+
 When the sshd ports cannot be determined, boot installs nothing and fails, leaving the host
 unfiltered rather than unreachable.
