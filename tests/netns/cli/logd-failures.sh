@@ -12,8 +12,9 @@
 #     killed in a write: a cut last line does not swallow the first record of the next run;
 #     stopped with a signal: SIGTERM and SIGINT end the daemon with exit 0 and an `end` event;
 #       a daemon that was held up until the kernel discarded packets reports the loss before it
-#       ends, and ends without working through the packets that still wait; a second signal
-#       ends a daemon that hangs in its last event.
+#       ends, and ends without working through the packets that still wait; one that waits
+#       for a compression before it can rotate writes its records and ends, and the next start
+#       compresses the file; a second signal ends a daemon that hangs in its last event.
 #   Every step waits for its event (a record in a file, an event of the operation log), never
 #   for a time to pass; packets of the group are recorded in the order they were logged, so an
 #   access record shows that everything logged before it was dealt with.
@@ -193,6 +194,32 @@ check logd-sigterm-reports-the-loss "$(lines '"step":"lost"' "${ops}") lost even
 few_records() { [[ "$(wc -l < "${drop}")" -lt 1000 ]]; }
 check logd-sigterm-leaves-the-backlog "$(wc -l < "${drop}") records of ${sent}" few_records
 finished sigterm
+
+# The third rotation waits for the compression the second one began, which hangs on a FIFO
+# without a reader.
+export GEOBLOCK_LOG_MAX_BYTES=4096
+start
+mkfifo "${drop}.2.gz.tmp"
+send 198.18.36.9 400
+waits_for_the_compression() {
+    [[ -f "${drop}.2" ]] || return 1
+    case "$(cut -d' ' -f1 "/proc/${logd_pid}/syscall")" in
+        202 | 98) return 0 ;; # futex: x86_64, aarch64
+        *) return 1 ;;
+    esac
+}
+eventually "the daemon to wait for the compression" waits_for_the_compression
+before="$(stat -c %s "${drop}")"
+finish TERM
+check logd-sigterm-does-not-wait-for-a-compression "exit ${status}, $(tail -n 1 "${ops}")" clean_end
+batch_is_written() { [[ "$(stat -c %s "${drop}")" -gt "${before}" ]] && read_back 198.18.36.9; }
+check logd-sigterm-writes-the-batch-it-has "${before} bytes before, $(stat -c %s "${drop}") after" batch_is_written
+start
+made_up_for() { [[ ! -e "${drop}.2" && ! -e "${drop}.2.gz.tmp" ]] && gzip -t "${drop}.2.gz" 2> /dev/null; }
+eventually "the next start to compress the file" made_up_for
+finish TERM
+unset GEOBLOCK_LOG_MAX_BYTES
+finished sigterm-while-compressing
 
 start
 exec 8>> "${ops}"

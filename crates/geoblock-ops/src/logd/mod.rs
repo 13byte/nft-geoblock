@@ -1,7 +1,8 @@
 //! Contract: `logd`, the log daemon: receive the packets of the table's `log group N` rules
 //! over nflog and write them to `access.jsonl` and `drop.jsonl`.
 //! Inputs: `Ctx` (log directory, dataset paths, the nflog group, the rotation settings), a
-//! `stop` predicate asked after every datagram, and about once a second when none arrives.
+//! `stop` predicate asked after every datagram, about once a second when none arrives, and
+//! while a rotation waits for a compression.
 //! Outputs: the two packet logs (record schema: `geoblock_core::logline`; rotation:
 //! `files`); events of command `logd` in the operation log: `listen` (group, socket buffer),
 //! `index` whenever a country index is taken into use (its dataset SHA-256, where it came from,
@@ -183,6 +184,7 @@ fn unreported(now: &Tally, reported: &Tally) -> Option<LogdDetail<'static>> {
 
 struct Daemon<'a> {
     ctx: &'a Ctx,
+    stop: &'a dyn Fn() -> bool,
     oplog: OpLog,
     access: LogFile,
     drop: LogFile,
@@ -198,7 +200,7 @@ impl Daemon<'_> {
             (&mut self.access, &mut batch.access),
             (&mut self.drop, &mut batch.drop),
         ] {
-            if !bytes.is_empty() && file.append(bytes).is_err() {
+            if !bytes.is_empty() && file.append(bytes, self.stop).is_err() {
                 self.recorder.tally.write_errors =
                     self.recorder.tally.write_errors.saturating_add(1);
             }
@@ -270,6 +272,7 @@ pub fn logd(ctx: &Ctx, stop: &dyn Fn() -> bool) -> Result<LogdReport, OpsError> 
     oplog.step("listen", true, Duration::ZERO, &listening);
     let mut daemon = Daemon {
         ctx,
+        stop,
         oplog,
         access,
         drop,
@@ -316,9 +319,6 @@ pub fn logd(ctx: &Ctx, stop: &dyn Fn() -> bool) -> Result<LogdReport, OpsError> 
             break None;
         }
     };
-    // The end of the process ends a compression; the next start takes it up again.
-    daemon.access.leave_compression();
-    daemon.drop.leave_compression();
     daemon.report_losses(true);
     match failure {
         Some(error) => {
@@ -388,6 +388,7 @@ mod tests {
         let rotation = ctx.settings.log_rotation;
         let mut daemon = Daemon {
             ctx: &ctx,
+            stop: &|| false,
             oplog: OpLog::start(&ctx.settings, LOGD_COMMAND),
             access: LogFile::open(&ctx.settings.access_log_file, rotation).unwrap(),
             drop: LogFile::open(&ctx.settings.drop_log_file, rotation).unwrap(),

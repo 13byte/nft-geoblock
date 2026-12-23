@@ -14,13 +14,15 @@
 //!   last whole record, and a file that does not end in a newline (the daemon was killed in a
 //!   write) gets one before the next record, so a fragment never swallows that record;
 //! - rotation is renames only (`.N` to `.N+1` below the first free number, else the oldest is
-//!   removed first, then `<file>` to `<file>.1`), so the receive loop is not held up and a
-//!   rotation that failed half way costs no further generation when it is tried again; the
-//!   path must still name the open file, else that file is reopened and nothing moves;
-//! - `<file>.2` is compressed by a background thread, which is joined before the next rotation
-//!   and at drop, unless `leave_compression` was called; an uncompressed
-//!   `<file>.N` with N above 1 (a crash, a compression that failed for want of room) is
-//!   compressed after the next rotation or at the next open, which also removes a `*.gz.tmp`;
+//!   removed first, then `<file>` to `<file>.1`), so the receive loop is held up only by
+//!   the compression the previous rotation began, and a rotation that failed half way costs no
+//!   further generation when it is tried again; the path must still name the open file, else that file is reopened and nothing moves;
+//! - `<file>.2` is compressed by a background thread, which the next rotation waits for,
+//!   but only until `stop` returns true: the batch then goes to the file as it is, past the
+//!   limit, and the rotation is left to the next start; nothing waits for the thread when the
+//!   value is dropped; an uncompressed `<file>.N` with N above 1 (a crash, a stop, a
+//!   compression that failed for want of room) is compressed after the next rotation or at the
+//!   next open, which also removes a `*.gz.tmp`;
 //! - generations beyond `keep` (a lowered setting, files of the 3.0 logrotate configuration)
 //!   are removed at open;
 //! - `check` reopens the file when the path no longer names the open one (deleted or replaced
@@ -34,7 +36,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::thread::JoinHandle;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::time::Duration;
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
@@ -43,6 +46,8 @@ use geoblock_state::settings::LogRotation;
 
 /// Mode of a packet log file.
 const FILE_MODE: u32 = 0o640;
+/// How often `stop` is asked while a rotation waits for a compression.
+const STOP_POLL: Duration = Duration::from_millis(100);
 
 pub(crate) struct LogFile {
     path: PathBuf,
@@ -52,7 +57,8 @@ pub(crate) struct LogFile {
     /// The file does not end in a newline: the next record needs one before it.
     torn: bool,
     rotation: LogRotation,
-    compressor: Option<JoinHandle<()>>,
+    /// Disconnected when the compression that was begun last has ended.
+    compressor: Option<Receiver<()>>,
 }
 
 fn generation(path: &Path, number: u32, gz: bool) -> PathBuf {
@@ -187,26 +193,30 @@ impl LogFile {
             .filter(|plain| plain.is_file())
             .collect();
         if !pending.is_empty() {
-            self.compressor = std::thread::Builder::new()
+            let (running, ended) = mpsc::channel();
+            // Without a thread the closure is dropped, and `running` with it.
+            let _ = std::thread::Builder::new()
                 .name("logd-compress".to_owned())
                 .spawn(move || {
+                    let _running = running;
                     for plain in pending {
                         let _ = compress(&plain);
                     }
-                })
-                .ok();
+                });
+            self.compressor = Some(ended);
         }
     }
 
-    fn join_compressor(&mut self) {
-        if let Some(handle) = self.compressor.take() {
-            let _ = handle.join();
+    /// Wait for a compression under way; false when `stop` returned true first.
+    fn compressed(&mut self, stop: &dyn Fn() -> bool) -> bool {
+        while let Some(ended) = &self.compressor {
+            match ended.recv_timeout(STOP_POLL) {
+                Err(RecvTimeoutError::Timeout) if stop() => return false,
+                Err(RecvTimeoutError::Timeout) => {}
+                Ok(()) | Err(RecvTimeoutError::Disconnected) => self.compressor = None,
+            }
         }
-    }
-
-    /// Do not wait for a compression under way when the value is dropped.
-    pub(crate) fn leave_compression(&mut self) {
-        self.compressor = None;
+        true
     }
 
     fn reopen(&mut self) -> io::Result<()> {
@@ -216,8 +226,10 @@ impl LogFile {
         Ok(())
     }
 
-    fn rotate(&mut self) -> io::Result<()> {
-        self.join_compressor();
+    fn rotate(&mut self, stop: &dyn Fn() -> bool) -> io::Result<()> {
+        if !self.compressed(stop) {
+            return Ok(());
+        }
         let keep = self.rotation.keep.max(1);
         let free = (1..=keep).find(|number| {
             [false, true]
@@ -249,14 +261,15 @@ impl LogFile {
     }
 
     /// Append `bytes` (whole record lines), rotating first when they would not fit. The bytes
-    /// are written even when the rotation failed; the first error is returned.
-    pub(crate) fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
+    /// are written even when the rotation failed, or was given up because `stop` returned true;
+    /// the first error is returned.
+    pub(crate) fn append(&mut self, bytes: &[u8], stop: &dyn Fn() -> bool) -> io::Result<()> {
         let length = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
         let mut rotated = Ok(());
         if self.full(length) {
             rotated = self.check();
             if rotated.is_ok() && self.full(length) {
-                rotated = self.rotate();
+                rotated = self.rotate(stop);
             }
         }
         if self.torn {
@@ -324,12 +337,6 @@ impl LogFile {
     }
 }
 
-impl Drop for LogFile {
-    fn drop(&mut self) {
-        self.join_compressor();
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -342,6 +349,9 @@ mod tests {
     use geoblock_state::settings::LogRotation;
 
     use super::{LogFile, generation_of};
+
+    /// Not stopped.
+    const GO: &dyn Fn() -> bool = &|| false;
 
     struct Dir(PathBuf);
 
@@ -392,9 +402,9 @@ mod tests {
             0o640
         );
         for batch in ["aaaaaa\n", "bbbbbb\n", "cccccc\n", "dddddd\n", "eeeeee\n"] {
-            log.append(batch.as_bytes()).unwrap();
+            log.append(batch.as_bytes(), GO).unwrap();
         }
-        drop(log);
+        assert!(log.compressed(GO));
         assert_eq!(
             dir.names(),
             [
@@ -426,10 +436,10 @@ mod tests {
         let dir = Dir::new("split");
         let path = dir.0.join("access.jsonl");
         let mut log = LogFile::open(&path, rotation(8, 1)).unwrap();
-        log.append(b"123456789012\n").unwrap();
+        log.append(b"123456789012\n", GO).unwrap();
         assert_eq!(dir.names(), ["access.jsonl"]);
-        log.append(b"x\n").unwrap();
-        drop(log);
+        log.append(b"x\n", GO).unwrap();
+        assert!(log.compressed(GO));
         assert_eq!(dir.names(), ["access.jsonl", "access.jsonl.1"]);
         assert_eq!(fs::read_to_string(&path).unwrap(), "x\n");
         assert_eq!(
@@ -446,13 +456,13 @@ mod tests {
         let path = dir.0.join("drop.jsonl");
         let mut log = LogFile::open(&path, rotation(10, 3)).unwrap();
         for batch in ["aaaaaaaa\n", "bbbbbbbb\n", "cccccccc\n", "dddddddd\n"] {
-            log.append(batch.as_bytes()).unwrap();
+            log.append(batch.as_bytes(), GO).unwrap();
         }
         fs::remove_file(&path).unwrap();
         for _ in 0..4 {
-            log.append(b"e\n").unwrap();
+            log.append(b"e\n", GO).unwrap();
         }
-        drop(log);
+        assert!(log.compressed(GO));
         assert_eq!(
             dir.names(),
             [
@@ -478,13 +488,13 @@ mod tests {
         let path = dir.0.join("drop.jsonl");
         let mut log = LogFile::open(&path, rotation(10, 3)).unwrap();
         for batch in ["aaaaaaaa\n", "bbbbbbbb\n", "cccccccc\n", "dddddddd\n"] {
-            log.append(batch.as_bytes()).unwrap();
+            log.append(batch.as_bytes(), GO).unwrap();
         }
         fs::remove_file(&path).unwrap();
         for _ in 0..5 {
-            log.rotate().unwrap_err();
+            log.rotate(GO).unwrap_err();
         }
-        drop(log);
+        assert!(log.compressed(GO));
         assert_eq!(dir.names(), ["drop.jsonl.2", "drop.jsonl.3.gz"]);
         assert_eq!(gunzip(&dir.0.join("drop.jsonl.3.gz")), "bbbbbbbb\n");
     }
@@ -503,7 +513,8 @@ mod tests {
         fs::write(dir.0.join("drop.jsonl.bak"), "keep").unwrap();
         fs::write(dir.0.join("drop.jsonlx.2"), "keep").unwrap();
         fs::write(dir.0.join("access.jsonl.2"), "keep").unwrap();
-        drop(LogFile::open(&path, rotation(1 << 20, 3)).unwrap());
+        let mut log = LogFile::open(&path, rotation(1 << 20, 3)).unwrap();
+        assert!(log.compressed(GO));
         assert_eq!(
             dir.names(),
             [
@@ -525,19 +536,19 @@ mod tests {
         let path = dir.0.join("drop.jsonl");
         fs::write(&path, "old\n").unwrap();
         let mut log = LogFile::open(&path, rotation(1 << 20, 2)).unwrap();
-        log.append(b"new\n").unwrap();
+        log.append(b"new\n", GO).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "old\nnew\n");
         log.check().unwrap();
         fs::remove_file(&path).unwrap();
-        log.append(b"lost\n").unwrap();
+        log.append(b"lost\n", GO).unwrap();
         log.check().unwrap();
-        log.append(b"again\n").unwrap();
+        log.append(b"again\n", GO).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "again\n");
         // Replaced from outside (a foreign rotation): the new file is taken up.
         fs::rename(&path, dir.0.join("moved")).unwrap();
         fs::write(&path, "").unwrap();
         log.check().unwrap();
-        log.append(b"after\n").unwrap();
+        log.append(b"after\n", GO).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "after\n");
     }
 
@@ -547,9 +558,9 @@ mod tests {
         let dir = Dir::new("truncated");
         let path = dir.0.join("drop.jsonl");
         let mut log = LogFile::open(&path, rotation(10, 2)).unwrap();
-        log.append(b"aaaaaaa\n").unwrap();
+        log.append(b"aaaaaaa\n", GO).unwrap();
         fs::write(&path, "").unwrap();
-        log.append(b"bbbbbbb\n").unwrap();
+        log.append(b"bbbbbbb\n", GO).unwrap();
         assert_eq!(dir.names(), ["drop.jsonl"], "an empty file was rotated");
         assert_eq!(fs::read_to_string(&path).unwrap(), "bbbbbbb\n");
         // Found by the regular check as well, long before the file would be full.
@@ -566,8 +577,8 @@ mod tests {
         let path = dir.0.join("drop.jsonl");
         fs::write(&path, "whole\nto").unwrap();
         let mut log = LogFile::open(&path, rotation(1 << 20, 2)).unwrap();
-        log.append(b"next\n").unwrap();
-        log.append(b"last\n").unwrap();
+        log.append(b"next\n", GO).unwrap();
+        log.append(b"last\n", GO).unwrap();
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
             "whole\nto\nnext\nlast\n"
@@ -585,13 +596,13 @@ mod tests {
         let obstacle = dir.0.join("drop.jsonl.2.gz.tmp");
         fs::create_dir(&obstacle).unwrap();
         for batch in ["aaaaaa\n", "bbbbbb\n", "cccccc\n"] {
-            log.append(batch.as_bytes()).unwrap();
+            log.append(batch.as_bytes(), GO).unwrap();
         }
-        log.join_compressor();
+        assert!(log.compressed(GO));
         assert!(dir.0.join("drop.jsonl.2").exists());
         fs::remove_dir(&obstacle).unwrap();
-        log.append(b"dddddd\n").unwrap();
-        drop(log);
+        log.append(b"dddddd\n", GO).unwrap();
+        assert!(log.compressed(GO));
         assert_eq!(
             dir.names(),
             [
@@ -619,9 +630,47 @@ mod tests {
         fs::set_permissions(&logs, fs::Permissions::from_mode(0o700)).unwrap();
         fs::remove_file(&path).unwrap();
         log.check().unwrap();
-        log.append(b"x\n").unwrap();
+        log.append(b"x\n", GO).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "x\n");
         assert_eq!(mode(&logs), 0o700);
+    }
+
+    /// A compression can take long: a daemon told to stop writes what it has and leaves the
+    /// rotation to the next start.
+    #[test]
+    fn a_stop_ends_the_wait_for_a_compression_and_keeps_the_batch() {
+        let dir = Dir::new("stop");
+        let path = dir.0.join("drop.jsonl");
+        let mut log = LogFile::open(&path, rotation(10, 4)).unwrap();
+        log.append(b"aaaaaa\n", GO).unwrap();
+        log.append(b"bbbbbb\n", GO).unwrap();
+        // The next compression hangs: nobody reads from the FIFO it writes to.
+        let fifo = dir.0.join("drop.jsonl.2.gz.tmp");
+        let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+        assert!(made.unwrap().success());
+        log.append(b"cccccc\n", GO).unwrap();
+        log.append(b"dddddd\n", &|| true).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "cccccc\ndddddd\n");
+        assert_eq!(
+            fs::read_to_string(dir.0.join("drop.jsonl.2")).unwrap(),
+            "aaaaaa\n"
+        );
+        // Its thread ends with an error once somebody does (a FIFO cannot be synced).
+        std::io::copy(&mut fs::File::open(&fifo).unwrap(), &mut std::io::sink()).unwrap();
+        assert!(log.compressed(GO));
+        let mut log = LogFile::open(&path, rotation(10, 4)).unwrap();
+        log.append(b"eeeeee\n", GO).unwrap();
+        assert!(log.compressed(GO));
+        assert_eq!(
+            dir.names(),
+            [
+                "drop.jsonl",
+                "drop.jsonl.1",
+                "drop.jsonl.2.gz",
+                "drop.jsonl.3.gz"
+            ]
+        );
+        assert_eq!(gunzip(&dir.0.join("drop.jsonl.3.gz")), "aaaaaa\n");
     }
 
     #[test]
