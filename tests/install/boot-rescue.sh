@@ -24,6 +24,7 @@
 #                 directory with the same mode and content, ssh.service the same process, and
 #                 sshd answers new connections after each of the two;
 #     absent      a boot without the state directory: as no-dataset;
+#     local-port  a boot with `Match LocalPort` in sshd_config and no dataset: as no-dataset.
 #   Outputs: one line per check on stderr, then one JSON line on stdout
 #     {"suite":"boot-rescue","ok":bool,"checks":[{"image","check","ok","detail"}]}. Exit 0 only
 #     when every check holds; 2 for a wrong use; 6 when not root or Docker is missing.
@@ -184,6 +185,10 @@ DOCKERFILE
     box rm -r /var/lib/nft-geoblock
     reboot
     rescued absent
+    box nft-geoblock admin migrate-db --json > /dev/null
+    box sh -c 'printf "Match LocalPort 2222\n    X11Forwarding no\n" >> /etc/ssh/sshd_config'
+    reboot
+    rescued local-port
     remove_box
 done
 joined="$(IFS=,; printf '%s' "${checks[*]}")"

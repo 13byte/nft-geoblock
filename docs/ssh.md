@@ -84,7 +84,8 @@ file are found by `nft-geoblock doctor --deep` (`dataset_unavailable`).
 ## SSH ports and the rescue table
 
 The tool never configures a management port. It asks sshd: the effective ports are the `port`
-and `listenaddress` lines of `sshd -T`.
+and `listenaddress` lines of `sshd -T` (run with `-C` naming a connection, because OpenSSH
+refuses a configuration with `Match LocalPort` without it).
 
 In normal operation SSH needs no special rule: a source is accepted or dropped by its country
 on every port, and the protected countries are always accepted. The ports matter at boot.
