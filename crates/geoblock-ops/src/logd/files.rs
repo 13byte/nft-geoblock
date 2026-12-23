@@ -14,9 +14,11 @@
 //! - rotation is renames only (`.N` to `.N+1` below the first free number, else the oldest is
 //!   removed first, then `<file>` to `<file>.1`), so the receive loop is not held up and a
 //!   rotation that failed half way costs no further generation when it is tried again; the
-//!   path must still name the open file, else that file is reopened and nothing moves; `<file>.2` is compressed by a background thread, which
-//!   is joined before the next rotation and at drop; a crash leaves at worst an uncompressed
-//!   `<file>.N` or a `*.gz.tmp`, both dealt with at the next open;
+//!   path must still name the open file, else that file is reopened and nothing moves;
+//! - `<file>.2` is compressed by a background thread, which is joined before the next rotation
+//!   and at drop; an uncompressed `<file>.N` with N above 1 (a crash, a compression that failed
+//!   for want of room) is compressed after the next rotation or at the next open, which also
+//!   removes a `*.gz.tmp`;
 //! - generations beyond `keep` (a lowered setting, files of the 3.0 logrotate configuration)
 //!   are removed at open;
 //! - `check` reopens the file when the path no longer names the open one (deleted or replaced
@@ -158,7 +160,6 @@ impl LogFile {
         ) else {
             return;
         };
-        let mut pending = Vec::new();
         for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
             let name = entry.file_name();
             let Some(name) = name.to_str() else { continue };
@@ -168,10 +169,17 @@ impl LogFile {
             let path = entry.path();
             if name.ends_with(".tmp") || number == 0 || number > self.rotation.keep {
                 let _ = fs::remove_file(&path);
-            } else if number >= 2 && !name.ends_with(".gz") {
-                pending.push(path);
             }
         }
+        self.compress_older();
+    }
+
+    /// Compress every generation above 1 that is not compressed yet, in the background.
+    fn compress_older(&mut self) {
+        let pending: Vec<PathBuf> = (2..=self.rotation.keep)
+            .map(|number| generation(&self.path, number, false))
+            .filter(|plain| plain.is_file())
+            .collect();
         if !pending.is_empty() {
             self.compressor = std::thread::Builder::new()
                 .name("logd-compress".to_owned())
@@ -220,15 +228,7 @@ impl LogFile {
         }
         fs::rename(&self.path, generation(&self.path, 1, false))?;
         self.reopen()?;
-        let second = generation(&self.path, 2, false);
-        if keep >= 2 && second.exists() {
-            self.compressor = std::thread::Builder::new()
-                .name("logd-compress".to_owned())
-                .spawn(move || {
-                    let _ = compress(&second);
-                })
-                .ok();
-        }
+        self.compress_older();
         Ok(())
     }
 
@@ -562,6 +562,35 @@ mod tests {
             "whole\nto\nnext\nlast\n"
         );
         assert_eq!(log.size, 19);
+    }
+
+    /// A compression that failed (a full disk) is made up for once there is room again.
+    #[test]
+    fn a_failed_compression_is_made_up_for_at_the_next_rotation() {
+        let dir = Dir::new("uncompressed");
+        let path = dir.0.join("drop.jsonl");
+        let mut log = LogFile::open(&path, rotation(10, 4)).unwrap();
+        // No partial archive can be written while this is in the way.
+        let obstacle = dir.0.join("drop.jsonl.2.gz.tmp");
+        fs::create_dir(&obstacle).unwrap();
+        for batch in ["aaaaaa\n", "bbbbbb\n", "cccccc\n"] {
+            log.append(batch.as_bytes()).unwrap();
+        }
+        log.join_compressor();
+        assert!(dir.0.join("drop.jsonl.2").exists());
+        fs::remove_dir(&obstacle).unwrap();
+        log.append(b"dddddd\n").unwrap();
+        drop(log);
+        assert_eq!(
+            dir.names(),
+            [
+                "drop.jsonl",
+                "drop.jsonl.1",
+                "drop.jsonl.2.gz",
+                "drop.jsonl.3.gz"
+            ]
+        );
+        assert_eq!(gunzip(&dir.0.join("drop.jsonl.3.gz")), "aaaaaa\n");
     }
 
     #[test]
