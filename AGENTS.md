@@ -175,6 +175,21 @@ vectors (`crates/*/tests/vectors`), tested everywhere. They are fixed data: a ve
 only by hand, together with a deliberate change of the format it pins, with the reason in the
 commit.
 
+## Benchmark
+
+`tests/bench/run.sh` (root) measures packet rates and the cost of an apply for one or more
+binaries under the same conditions, in private namespaces:
+
+```
+tests/bench/run.sh --dataset <bundle directory> --binary old=<path> --binary new=<path>
+```
+
+The bundle must be a full-size one (`country-ranges.json` and `dataset-meta.json`), for example
+what `nft-geoblock update` publishes in a private state directory. The conditions, the cases and
+what the numbers mean are in the header of `tests/bench/bench.py`. It uses five CPUs and wants
+an otherwise idle machine. It belongs to no check: a number depends on the machine, so only two
+binaries measured in one run compare.
+
 ## Never on a live host
 
 - No `nft`, `iptables`, `ip6tables`, `ipset` writes by hand, and none from tests.
@@ -241,7 +256,7 @@ The operator reference is in `docs/`; agents use the same commands with `--json`
 | Release archive, installer script, release workflow | `scripts/package-release.sh`, `install.sh`, `.github/workflows/release.yml`; tested by `tests/release/run.sh` |
 | Tier decision (pure), apply, reconcile, boot, update, doctor | `crates/geoblock-ops/src/` |
 | Arguments, envelope, exit codes, commands, log reading and following, schema | `crates/nft-geoblock/src/` |
-| Namespace suites | `tests/netns/` |
+| Namespace suites; the benchmark | `tests/netns/`; `tests/bench/` |
 | Units and the configuration template | `config/` (unit sandbox and limits tested by `tests/systemd/run.sh`, the log daemon's unit among them; that they keep the directives stated above by the unit tests of `geoblock_ops::install`; timeouts by `geoblock_ops::unit_limits`; the install, upgrade from 3.0 and first run of the README and `docs/install.md` on a fresh host by `tests/install/run.sh`; the boot unit without a usable state on Debian and Ubuntu by `tests/install/boot-rescue.sh`) |
 | Documents for the operator | `README.md` (the short form; released versions name its sections "Build", "First run", "Upgrading from 3.0" and "Configuration", which therefore keep their titles), `docs/{install,configuration,units,logs,ssh}.md` (the reference), `docs/cli-schema.md` (generated); the release archive carries them all, and `tests/release/run.sh` fails on a link that leaves it |
 
