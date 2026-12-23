@@ -15,7 +15,7 @@
 //! damaged one, the active one or what a killed removal left, which is then removed under the
 //! staging name); validate; write the journal; switch `dataset-current` to the RELATIVE target by
 //! atomic rename; validate through the pointer; `replace_countries`; prove the catalog; clear the
-//! journal. Any failure in that window restores pointer and catalog (writing the catalog only
+//! journal. Any failure in that window restores pointer and catalog (writing each only
 //! when it changed, so that a full disk does not stop the rollback), proves both, clears the
 //! journal and removes a bundle this call created once it is detached; if any proof fails the
 //! journal and the bundle stay for `recover_publication`. The bundle's country index
@@ -336,9 +336,14 @@ fn rollback(
 ) -> DatasetError {
     let mut diagnostics: Vec<String> = Vec::new();
     let pointer = &settings.dataset_current;
-    if let Err(rollback_error) = checkpoint(Step::RollbackPointer)
-        .and_then(|()| restore_pointer(pointer, baseline.prior_link.as_deref()))
-    {
+    if let Err(rollback_error) = checkpoint(Step::RollbackPointer).and_then(|()| {
+        // A pointer that never moved is not written again: a new link takes an inode, and a full
+        // disk may have none.
+        if pointer_matches(pointer, baseline.prior_link.as_deref()) {
+            return Ok(());
+        }
+        restore_pointer(pointer, baseline.prior_link.as_deref())
+    }) {
         diagnostics.push(format!("pointer restoration raised: {rollback_error}"));
     }
     if let Err(rollback_error) = checkpoint(Step::RollbackCatalog).and_then(|()| {

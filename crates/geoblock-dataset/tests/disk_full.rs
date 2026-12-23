@@ -1,9 +1,9 @@
-//! Contract: publication on a file system without free space.
+//! Contract: publication on a file system without free space or free inodes.
 //! Inputs: `GEOBLOCK_DISK_FULL_TESTS=1` and a small private tmpfs as `TMPDIR`
 //! (`tests/netns/ops/disk_full.sh`). Outputs: assertions on what a publication or an index
 //! write that ran out of space leaves behind.
 //! Invariants: every test is `#[ignore]`d and refuses to fill any file system larger than
-//! 16 MiB.
+//! 16 MiB or with more than 1024 inodes.
 //! Must not: write outside `TMPDIR`.
 #![allow(clippy::expect_used, clippy::panic)]
 
@@ -60,13 +60,20 @@ fn put(
     )
 }
 
-fn available() -> u64 {
+/// The private tmpfs; any other file system is refused.
+fn tmpfs() -> rustix::fs::StatVfs {
     let stat = rustix::fs::statvfs(std::env::temp_dir()).expect("statvfs");
     assert!(
         std::env::var("GEOBLOCK_DISK_FULL_TESTS").as_deref() == Ok("1")
-            && stat.f_blocks * stat.f_frsize <= 16 << 20,
+            && stat.f_blocks * stat.f_frsize <= 16 << 20
+            && stat.f_files <= 1024,
         "run tests/netns/ops/disk_full.sh"
     );
+    stat
+}
+
+fn available() -> u64 {
+    let stat = tmpfs();
     stat.f_bavail * stat.f_frsize
 }
 
@@ -85,6 +92,27 @@ impl Ballast {
 impl Drop for Ballast {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Takes all inodes but `free`; dropping the value gives them back.
+struct Crowd(PathBuf);
+
+impl Crowd {
+    fn leaving(free: u64) -> Self {
+        let crowd = Self(std::env::temp_dir().join("crowd"));
+        std::fs::create_dir(&crowd.0).expect("crowd");
+        for index in free..tmpfs().f_ffree {
+            std::fs::write(crowd.0.join(index.to_string()), "").expect("crowd");
+        }
+        assert_eq!(tmpfs().f_ffree, free);
+        crowd
+    }
+}
+
+impl Drop for Crowd {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
@@ -180,6 +208,51 @@ fn a_publication_without_space_is_rolled_back_and_removes_its_bundle() {
             put(&mut state, &lock, &new).expect("with space again");
         }
     }
+}
+
+/// The same without inodes: a pointer that never moved needs no new link to be put back.
+#[test]
+#[ignore = "needs a private tmpfs: tests/netns/ops/disk_full.sh"]
+fn a_publication_without_inodes_is_rolled_back_and_removes_its_bundle() {
+    let (old, new) = (dataset("US", 100), dataset("JP", 200));
+    let mut failures = Vec::new();
+    for prior in [true, false] {
+        // One inode each: the staging directory, its two files, the index, the journal, the
+        // new pointer.
+        for free in 0..6 {
+            let mut state = Fixture::new("rollback-inodes");
+            let settings = state.settings.clone();
+            let lock = state.lock.take().expect("lock");
+            std::fs::create_dir_all(&settings.datasets_dir).expect("datasets");
+            if prior {
+                put(&mut state, &lock, &old).expect("old");
+            }
+            let label = format!("prior={prior}, free={free}");
+            let content = |state: &Fixture| {
+                (
+                    names(&state.dir),
+                    names(&settings.datasets_dir),
+                    std::fs::read_link(&settings.dataset_current).ok(),
+                )
+            };
+            let kept = content(&state);
+            let crowd = Crowd::leaving(free);
+            let error = put(&mut state, &lock, &new).expect_err(&label);
+            let rolled_back = matches!(
+                error,
+                DatasetError::PublicationFailed {
+                    rolled_back: true,
+                    ..
+                }
+            );
+            if !rolled_back || content(&state) != kept || tmpfs().f_ffree != free {
+                failures.push(format!("{label}: {error}"));
+            }
+            drop(crowd);
+            put(&mut state, &lock, &new).expect("with inodes again");
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 /// The index an apply writes on the way ("best effort") takes no space when it fails.

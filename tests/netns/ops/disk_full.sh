@@ -14,5 +14,5 @@ require_private_mountns
 bin="$(realpath -e -- "$1")"
 work="$(mktemp -d /tmp/geoblock-disk-full.XXXXXX)"
 trap 'umount "${work}" 2>/dev/null || true; rmdir "${work}"' EXIT
-mount -t tmpfs -o mode=0700,size=8m ngbt-disk-full "${work}"
+mount -t tmpfs -o mode=0700,size=8m,nr_inodes=256 ngbt-disk-full "${work}"
 TMPDIR="${work}" GEOBLOCK_DISK_FULL_TESTS=1 "${bin}" --include-ignored --test-threads=1
