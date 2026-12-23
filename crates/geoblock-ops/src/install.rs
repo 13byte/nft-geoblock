@@ -19,7 +19,8 @@
 //! anything but a regular file (a masked unit, a directory) fails the command with nothing
 //! changed; where a link belongs, a directory does (a `current` directory is an installation
 //! copied there by hand: the message says how to make it a release), while another link or
-//! a file is replaced. A directory whose links lead out of the root fails the command too.
+//! a file is replaced. A directory that is a link to nowhere, or out of the root, fails the
+//! command too.
 //! A file or link is replaced by a rename of a complete, synced temporary in the same
 //! directory, so a reader sees the old or the new one, never a part;
 //! the release directory is named by the content of its binary; a configuration file that
@@ -255,33 +256,35 @@ fn by_hand(current: &Path) -> String {
     )
 }
 
-/// Refuse `path` when the links of its directories lead out of `root`: an absolute link in the
-/// tree of an image is meant inside the image, but is followed from here.
-fn stays_below(root: &Path, path: &Path) -> Result<(), OpsError> {
+/// Refuse `path` when its directories cannot be created or entered as they are: a link among
+/// them leads nowhere, or out of `root` (an absolute link in the tree of an image is meant
+/// inside the image, but is followed from here).
+fn check_directories(root: &Path, path: &Path) -> Result<(), OpsError> {
     let resolve = |dir: &Path| match fs::canonicalize(dir) {
         Ok(real) => Ok(Some(real)),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
         Err(error) => Err(refused(dir, &format!("cannot be examined ({error})"))),
     };
-    // Without the root there is no link below it either.
-    let Some(real_root) = resolve(root)? else {
-        return Ok(());
-    };
+    let real_root = resolve(root)?;
     for dir in path.ancestors().skip(1) {
         let Some(real) = resolve(dir)? else {
+            if fs::symlink_metadata(dir).is_ok() {
+                return Err(refused(dir, "is a link that leads nowhere"));
+            }
             continue;
         };
-        if real.starts_with(&real_root) {
-            return Ok(());
-        }
-        return Err(refused(
-            dir,
-            &format!(
-                "leads to {}, outside the root {}; make the link a relative one",
-                real.display(),
-                root.display()
-            ),
-        ));
+        // Without the root there is no link below it either.
+        return match real_root {
+            Some(real_root) if !real.starts_with(&real_root) => Err(refused(
+                dir,
+                &format!(
+                    "leads to {}, outside the root {}; make the link a relative one",
+                    real.display(),
+                    root.display()
+                ),
+            )),
+            _ => Ok(()),
+        };
     }
     Ok(())
 }
@@ -434,7 +437,7 @@ fn plan<'a>(root: &Path, binary: &'a [u8], release: &Sha256Hex) -> Result<Vec<It
     targets
         .into_iter()
         .map(|(path, slot, payload)| {
-            stays_below(root, &path)?;
+            check_directories(root, &path)?;
             let action = action(&path, slot, &payload)?;
             Ok(Item {
                 slot,

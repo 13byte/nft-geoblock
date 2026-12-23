@@ -93,8 +93,8 @@ How it writes:
 - Running the command again changes nothing: each path is reported `unchanged`, the
   configuration file `keep`.
 - A path that holds something it cannot replace (a unit masked with `systemctl mask`, a
-  directory where a file or a link belongs) fails the command with `install_failed` before
-  anything is written. Another link, or a file where a link belongs, is replaced.
+  directory where a file or a link belongs, a link to nowhere where a directory belongs) fails
+  the command with `install_failed` before anything is written. Another link, or a file where a link belongs, is replaced.
 
 Options:
 

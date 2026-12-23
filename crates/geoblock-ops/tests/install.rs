@@ -496,3 +496,14 @@ fn a_root_with_a_link_that_stays_below_it_is_installed_to() {
     host.staged(false).unwrap();
     assert!(host.path("var/usrlocal/nft-geoblock/current").exists());
 }
+
+#[test]
+fn a_directory_link_that_leads_nowhere_is_refused_before_anything_is_written() {
+    let host = host("dangling");
+    std::fs::create_dir_all(host.path("etc")).unwrap();
+    std::os::unix::fs::symlink("missing", host.path("etc/nft-geoblock")).unwrap();
+    let before = tree(&host.root);
+    let error = host.staged(false).unwrap_err();
+    assert_eq!(error.code().as_str(), "install_failed");
+    assert_eq!(tree(&host.root), before, "{error}");
+}
