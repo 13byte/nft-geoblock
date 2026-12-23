@@ -4,7 +4,8 @@
 //! Outputs: the new `NftProof` (not yet stored; the caller records it with the runtime keys).
 //! Steps (one oplog event each): `load_dataset` (`source` says from what: the country index
 //! file, or the ranges when the file cannot be used, see `crate::source`), `index` (only after
-//! the ranges were loaded), `compile`, `render`, `nft_apply`, `verify`.
+//! the ranges were loaded), `compile`, `render` (the plan encoded as one netlink message),
+//! `nft_apply` (that message sent to the kernel; `bytes` of both is its size), `verify`.
 //! Invariants: the generation id is read AFTER the apply and BEFORE the listing, and again
 //! after the listing and the element counts; the proof is built only when both reads are equal
 //! (nothing committed while its listing and counts were read), else the read-back is repeated
@@ -12,19 +13,21 @@
 //! a later change can only make the proof look stale, never fresh. The listing must carry the
 //! desired dataset, layout and policy markers in both families and no rescue marker; the
 //! proof records the log settings the table was rendered with and the protected countries it
-//! was compiled for; a failed `nft -f` leaves the previous table (nft transactions are
-//! atomic); every failure returns the error. The `index` step makes sure the active bundle
-//! has its country index file (the next apply and the log daemon read it); it never fails the
+//! was compiled for; a refused replace leaves the previous table (the message is one kernel
+//! transaction); every failure returns the error. Each stage frees what the next one does not
+//! need: the source before the encoding, the plan before the message is sent (the digests of
+//! its sets are kept for the proof), the message before the read-back. The `index` step makes
+//! sure the active bundle has its country index file (the next apply and the log daemon read it); it never fails the
 //! apply: without the file the next apply loads the ranges again and the daemon builds the
 //! index itself.
-//! Must not: write the database; apply anything but an `NftScript` from `geoblock-core`.
+//! Must not: write the database; change the kernel in another way than `nft::replace`.
 
 use std::collections::BTreeMap;
 
 use geoblock_core::compile::plan::SetName;
-use geoblock_core::compile::render::render_full;
-use geoblock_core::script::{LAYOUT_VERSION, NftScript};
+use geoblock_core::script::{LAYOUT_VERSION, ScriptKind};
 use geoblock_dataset::ensure_active_index_from;
+use geoblock_kernel::netlink::TableBatch;
 use geoblock_kernel::nft::{self, OwnedListing};
 use geoblock_kernel::verify::{Expected, KernelState};
 use geoblock_kernel::{netlink, netns};
@@ -46,18 +49,6 @@ struct AppliedTable {
     genid: u32,
     listing: OwnedListing,
     counts: BTreeMap<SetName, u32>,
-}
-
-fn apply_script(ctx: &Ctx, script: &NftScript, steps: &mut Steps<'_>) -> Result<(), OpsError> {
-    let bytes = count(script.as_str().len());
-    steps.run(
-        "nft_apply",
-        || nft::apply(&ctx.programs, script).map_err(OpsError::from),
-        |()| StepDetail::Applied {
-            bytes,
-            kind: script.kind().as_str(),
-        },
-    )
 }
 
 /// Generation id, the listing (its markers must describe `expected`), the set counts, then
@@ -159,15 +150,26 @@ pub(crate) fn full(
         },
     )?;
     drop(source);
-    let script = steps.run(
+    let (batch, elements) = steps.run(
         "render",
-        || render_full(&plan).map_err(OpsError::from),
-        |s| StepDetail::Rendered {
-            bytes: s.as_str().len(),
+        move || {
+            let digests = plan.set_digests();
+            let elements: BTreeMap<_, _> = digests.iter().map(|(n, d)| (n, d.clone())).collect();
+            Ok((TableBatch::new(&plan)?, elements))
+        },
+        |(batch, _)| StepDetail::Rendered {
+            bytes: batch.size(),
         },
     )?;
-    apply_script(ctx, &script, steps)?;
-    drop(script);
+    let bytes = count(batch.size());
+    steps.run(
+        "nft_apply",
+        || nft::replace(&ctx.programs, batch).map_err(OpsError::from),
+        |()| StepDetail::Applied {
+            bytes,
+            kind: ScriptKind::Full.as_str(),
+        },
+    )?;
     let expected = desired.expected();
     steps.run(
         "verify",
@@ -181,11 +183,7 @@ pub(crate) fn full(
                 dataset_sha256: desired.dataset_sha256().clone(),
                 policy_hash: desired.policy_hash.clone(),
                 fingerprint: table.listing.fingerprint,
-                elements: plan
-                    .set_digests()
-                    .iter()
-                    .map(|(name, digest)| (name, digest.clone()))
-                    .collect(),
+                elements,
                 kernel_counts: table.counts,
                 deep_at: None,
                 layout: LAYOUT_VERSION,

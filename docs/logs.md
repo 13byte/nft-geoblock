@@ -81,6 +81,9 @@ depends on the step: `StepDetail` in `crates/geoblock-ops/src/steplog.rs`, `Logd
 `logd/mod.rs` beside it for the log daemon, `start` and `end` in
 `crates/geoblock-state/src/oplog.rs`). Logging never fails a command.
 
+`bytes` of the steps `render` and `nft_apply` is the size of the netlink message that carries
+the whole table to the kernel. Up to 5.0.1 it was the size of the script given to `nft`.
+
 ## Reading them
 
 `nft-geoblock logs [--stream drop|access|ops|update|all] [--lines N] [--follow]` reads this

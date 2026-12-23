@@ -5,7 +5,8 @@
 //! (`Serialize` reports) or `OpsError`.
 //! Inputs: `Ctx` (settings + program paths), an `OpLog` for writers, `now`.
 //! Invariants: writers take the writer lock themselves; the kernel is written only through
-//! `geoblock_kernel::nft::apply` with scripts rendered by `geoblock-core`.
+//! `geoblock_kernel::nft::replace` (the full table) and `geoblock_kernel::nft::apply` (the rescue
+//! table, a script rendered by `geoblock-core`).
 //! Must not: parse arguments, print, or exit the process.
 
 #![forbid(unsafe_code)]

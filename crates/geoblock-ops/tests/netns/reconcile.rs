@@ -1,10 +1,11 @@
 //! Contract: reconcile tiers, policy changes, expiry, drift drills, dataset change, a
-//! failing nft, what a full apply compiles the table from (the country index file, or the
+//! kernel that refuses the apply, what a full apply compiles the table from (the country index file, or the
 //! ranges when the file is missing, damaged or cannot stand for them), that the SSH
 //! pre-check judges live sessions by the table in the kernel, and that a deep repair is not
 //! held back by one, driven through the public `geoblock-ops` API in a private namespace.
 //! Invariants: every step leaves the foreign view byte-identical; verdicts are proven with
-//! real TCP connections from the peer namespace; nft writes are counted through the shim.
+//! real TCP connections from the peer namespace; full applies are counted from the operation log,
+//! and no `nft` process ever writes (`nft` calls are logged by the shim).
 
 use geoblock_core::canon::Sha256Hex;
 use geoblock_core::country::{CountryCode, ProtectedCountries};
@@ -24,7 +25,7 @@ use geoblock_state::oplog::OpEvent;
 use geoblock_state::runtime::{FIREWALL_DETAIL, FIREWALL_STATUS, LAST_ERROR};
 use geoblock_state::{Store, clock};
 
-use crate::support::{Env, HOST4, HOST6, Hook, at, enabled, listen, reachable, repo, sh};
+use crate::support::{Env, HOST4, HOST6, at, enabled, listen, reachable, repo, sh};
 
 pub const DATASET_A: [(&str, &[&str]); 6] = [
     ("AU", &["203.0.113.0/24", "2001:db8:60::/48"]),
@@ -63,11 +64,12 @@ fn request(
     result
 }
 
+/// Full applies since the last call; none of them ran an `nft` that writes.
 fn writes(env: &Env) -> usize {
-    env.take_nft_calls()
-        .iter()
-        .filter(|c| c.split(' ').any(|a| a == "-f"))
-        .count()
+    let calls = env.take_nft_calls();
+    let writing = calls.iter().filter(|c| c.split(' ').any(|a| a == "-f"));
+    assert_eq!(writing.count(), 0, "{calls:?}");
+    env.take_applies()
 }
 
 fn fingerprint(ctx: &Ctx) -> Sha256Hex {
@@ -167,7 +169,7 @@ fn tiers_drills_and_failures() {
     }
 
     // Second reconcile: quick tier, no nft call at all.
-    let _ = env.take_nft_calls();
+    let _ = writes(&env);
     let quick = run(&env, ReconcileOptions::default(), t0);
     assert_tier(&quick, VerifyTier::Quick, ApplyMode::None);
     assert!(!quick.deep.ran);
@@ -199,7 +201,7 @@ fn tiers_drills_and_failures() {
     assert!(!reachable("198.18.80.10"));
     let t = t0 + 120;
     same_foreign(ctx, &foreign);
-    let _ = env.take_nft_calls();
+    let _ = writes(&env);
 
     // Drift drills (allowed now: KR, JP, US; the default is drop).
     let handle = sh(
@@ -235,7 +237,7 @@ fn tiers_drills_and_failures() {
     healthy(&env, t);
     same_foreign(ctx, &foreign);
     let _ = run(&env, ReconcileOptions::default(), t); // deep stamp of the last full apply
-    let _ = env.take_nft_calls();
+    let _ = writes(&env);
 
     // Element swapped keeping the count (JP's range out, blocked AU's in): invisible to the
     // shallow tier, found by --deep.
@@ -267,9 +269,9 @@ fn tiers_drills_and_failures() {
     // The same mismatch with a failing repair: the drift record stays, status is not healthy.
     owned("delete element inet geoblock src4 '{ 198.18.64.0/24 }'");
     owned("add element inet geoblock src4 '{ 203.0.113.0/24 }'");
-    env.set_nft_failing(true);
+    env.refuse_applies(true);
     let unrepaired = run(&env, forced_deep(), t);
-    env.set_nft_failing(false);
+    env.refuse_applies(false);
     assert_eq!(unrepaired.deep.matches, Some(false), "{unrepaired:#?}");
     assert!(!unrepaired.deep.repaired, "{unrepaired:#?}");
     assert!(unrepaired.deep.error_code.is_some(), "{unrepaired:#?}");
@@ -287,31 +289,32 @@ fn tiers_drills_and_failures() {
         last_error
             .as_ref()
             .and_then(serde_json::Value::as_str)
-            .is_some_and(|text| text.contains("shim: forced failure")),
+            .is_some_and(|text| text.contains("(chain early) failed: errno 7")),
         "{last_error:?}"
     );
     drop(store);
     let unproven = status(&env.ctx, at(t)).unwrap();
     assert!(!unproven.healthy, "{unproven:#?}");
     assert_eq!(unproven.kernel.state, KernelState::Unknown, "{unproven:#?}");
-    let _ = env.take_nft_calls();
+    let _ = writes(&env);
     let healed = run(&env, ReconcileOptions::default(), t);
     assert_tier(&healed, VerifyTier::None, ApplyMode::Full);
     assert!(!reachable("203.0.113.10"));
     healthy(&env, t);
 
-    // A repair that does not hold (something swaps the element again after every apply):
-    // drift is recorded and the run fails as unhealthy instead of reporting success.
+    // A repair that does not hold (something swaps the element again whenever the applied table
+    // is listed; before the apply there is nothing left to swap): drift is recorded and the run
+    // fails as unhealthy instead of reporting success.
     let swap = format!(
         "{nft} -f - <<'X'\ndelete element inet geoblock src4 {{ 198.18.64.0/24 }}\nadd element inet geoblock src4 {{ 203.0.113.0/24 }}\nX\n",
         nft = env.real_nft
     );
     sh(&swap);
-    env.hook(Hook::AfterApply, &swap);
+    env.hook(&swap);
     let mut log = env.oplog("reconcile");
     let unverified = reconcile(&env.ctx, &mut log, forced_deep(), at(t));
     log.finish(unverified.is_ok(), None);
-    env.unhook(Hook::AfterApply);
+    env.unhook();
     let error = unverified.unwrap_err();
     assert_eq!(error.code(), Code::DeepRepairUnverified, "{error}");
     assert_eq!(error.code().class(), ErrorClass::Unhealthy);
@@ -333,7 +336,7 @@ fn tiers_drills_and_failures() {
     );
     drop(store);
     assert!(!status(&env.ctx, at(t)).unwrap().healthy);
-    let _ = env.take_nft_calls();
+    let _ = writes(&env);
     let restored = run(&env, ReconcileOptions::default(), t);
     assert_tier(&restored, VerifyTier::None, ApplyMode::Full);
     assert_eq!(restored.deep.matches, Some(true), "{restored:#?}");
@@ -342,7 +345,7 @@ fn tiers_drills_and_failures() {
 
     // A foreign generation change (table added and removed): shallow, no write.
     sh("nft add table ip ngbt_tmp && nft delete table ip ngbt_tmp");
-    let _ = env.take_nft_calls();
+    let _ = writes(&env);
     let moved = run(&env, ReconcileOptions::default(), t);
     assert_tier(&moved, VerifyTier::Shallow, ApplyMode::None);
     assert_eq!(writes(&env), 0);
@@ -411,9 +414,9 @@ fn tiers_drills_and_failures() {
     healthy(&env, t);
     same_foreign(ctx, &foreign);
 
-    // A failing nft: saved, not applied; the previous table stays; last_error is recorded.
+    // A refused apply: saved, not applied; the previous table stays; last_error is recorded.
     let before = fingerprint(ctx);
-    env.set_nft_failing(true);
+    env.refuse_applies(true);
     let block = PolicyRequest::Block {
         country: cc("US"),
         duration: None,
@@ -436,7 +439,7 @@ fn tiers_drills_and_failures() {
         .runtime_get(FIREWALL_STATUS)
         .unwrap();
     assert_eq!(recorded, Some(serde_json::json!("drift")));
-    env.set_nft_failing(false);
+    env.refuse_applies(false);
     let healed = run(&env, ReconcileOptions::default(), t);
     assert_tier(&healed, VerifyTier::None, ApplyMode::Full);
     assert!(!reachable("198.18.32.10"));
@@ -460,7 +463,7 @@ fn tiers_drills_and_failures() {
     let mut rust_sorted = rust;
     rust_sorted.sort();
     assert_eq!(python.trim(), rust_sorted.join(","));
-    eprintln!("ok: tiers, drills, expiry, dataset change, failing nft, independent readback");
+    eprintln!("ok: tiers, drills, expiry, dataset change, refused apply, independent readback");
     let _ = std::fs::remove_dir_all(&env.dir);
 }
 
@@ -495,7 +498,7 @@ fn interleaved_commits() {
     let foreign = foreign_view(ctx, false).unwrap();
     let first = run(&env, ReconcileOptions::default(), t);
     assert_tier(&first, VerifyTier::None, ApplyMode::Full);
-    let _ = env.take_nft_calls();
+    let _ = writes(&env);
     let commit = |name: &str| {
         format!(
             "{nft} add table ip {name}\n{nft} delete table ip {name}\n",
@@ -514,12 +517,10 @@ fn interleaved_commits() {
     );
     assert_eq!(writes(&env), 1);
 
-    // Another commit lands right before the apply (the shim commits to a foreign table first,
-    // once): the replace is one transaction of its own, verified by its read-back.
-    env.hook(
-        Hook::BeforeApply,
-        &format!("{}rm -f \"$0\"\n", commit("ngbt_interleaved")),
-    );
+    // Another commit lands right before the apply (the shim commits to a foreign table, once,
+    // at the listing that precedes the transaction): the replace is one transaction of its own,
+    // verified by its read-back.
+    env.hook(&format!("{}rm -f \"$0\"\n", commit("ngbt_interleaved")));
     let interleaved = request(&env, allow("DE", None), t).unwrap();
     assert_eq!(
         (interleaved.apply.tier, interleaved.apply.mode),
@@ -532,13 +533,13 @@ fn interleaved_commits() {
 
     // The generation keeps moving while the applied table is read back: no proof is written.
     let before = proof(ctx);
-    env.hook(Hook::OnOwnedList, &commit("ngbt_listing"));
+    env.hook(&commit("ngbt_listing"));
     let force = ReconcileOptions {
         force_full: true,
         ..ReconcileOptions::default()
     };
     let error = reconcile_result(&env, force, t).unwrap_err();
-    env.unhook(Hook::OnOwnedList);
+    env.unhook();
     assert_eq!(error.code(), Code::KernelUnhealthy, "{error}");
     assert!(error.to_string().contains("generation moved"), "{error}");
     assert_eq!(
@@ -547,12 +548,15 @@ fn interleaved_commits() {
         "a moving generation must not leave a proof"
     );
 
-    // It moves once: the read-back is repeated and the proof holds the stable generation, so
-    // the next run trusts the quick tier.
-    env.hook(
-        Hook::OnOwnedList,
-        &format!("{}rm -f \"$0\"\n", commit("ngbt_listing")),
-    );
+    // It moves once, at the second listing (the first is the one before the apply): the
+    // read-back is repeated and the proof holds the stable generation, so the next run trusts
+    // the quick tier.
+    let seen = env.dir.join("listed");
+    env.hook(&format!(
+        "if [[ -e {seen} ]]; then\n{commit}rm -f \"$0\"\nelse touch {seen}; fi\n",
+        seen = seen.display(),
+        commit = commit("ngbt_listing"),
+    ));
     let settled = reconcile_result(&env, force, t).unwrap();
     assert_tier(&settled, VerifyTier::None, ApplyMode::Full);
     let quick = run(&env, ReconcileOptions::default(), t);
@@ -627,9 +631,9 @@ fn a_full_apply_reads_the_index_or_the_ranges() {
     assert!(reachable("198.18.16.10") && !reachable("198.18.32.10"));
     healthy(&env, t);
 
-    // Neither can be used: the apply fails before nft and the table stays.
+    // Neither can be used: the apply fails before the kernel is asked and the table stays.
     std::fs::write(&index, b"damaged").unwrap();
-    let _ = env.take_nft_calls();
+    let _ = writes(&env);
     let error = reconcile_result(&env, force, t).unwrap_err();
     assert_eq!(
         error.code(),
@@ -693,14 +697,11 @@ fn a_report_taken_during_an_apply_shows_drift_only_when_there_is_one() {
     // Runs `change` while `report`, which has read the proof, waits for its first listing of the
     // owned table.
     let during = |report: &(dyn Fn() -> Seen + Sync), change: &dyn Fn()| -> Seen {
-        env.hook(
-            Hook::OnOwnedList,
-            &format!(
-                "rm -f \"$0\"; touch {}; cat {}\n",
-                inside.display(),
-                go.display()
-            ),
-        );
+        env.hook(&format!(
+            "rm -f \"$0\"; touch {}; cat {}\n",
+            inside.display(),
+            go.display()
+        ));
         std::thread::scope(|scope| {
             let report = scope.spawn(report);
             crate::support::eventually("the listing of the report", || inside.exists());
@@ -795,8 +796,8 @@ fn a_session_is_judged_by_the_table_in_the_kernel() {
     let _ = env.take_nft_calls();
     request(&env, allow("JP", None), t + 120).unwrap();
     let calls = env.take_nft_calls();
-    let first_apply = calls.iter().position(|call| call == "-f -");
-    assert_eq!(first_apply, Some(0), "{calls:?}");
+    // An apply lists the table twice; the check would have asked for the set elements as well.
+    assert_eq!(calls, ["-s -t list table inet geoblock"; 2]);
     let _ = std::fs::remove_dir_all(&env.dir);
 }
 

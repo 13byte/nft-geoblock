@@ -40,15 +40,18 @@ fn log_settings_that_cannot_be_applied_are_reported() {
     assert_eq!(kernel_problems(&env.ctx), []);
     assert_eq!(kernel_problems(&ctx), pending(Severity::Warning));
 
-    env.set_nft_failing(true);
+    env.refuse_applies(true);
     let error = reconcile(&ctx, &mut log, options, clock::now()).unwrap_err();
-    assert!(error.to_string().contains("forced failure"), "{error}");
+    assert!(
+        error.to_string().contains("replace of table inet geoblock"),
+        "{error}"
+    );
     let report = doctor(&ctx, false, clock::now());
     assert_eq!(report.kernel.settings_match_desired, Some(false));
     assert!(!report.ok);
     assert_eq!(kernel_problems(&ctx), pending(Severity::Error));
 
-    env.set_nft_failing(false);
+    env.refuse_applies(false);
     reconcile(&ctx, &mut log, options, clock::now()).unwrap();
     log.finish(true, None);
     assert_eq!(kernel_problems(&ctx), []);

@@ -106,8 +106,10 @@ not.
 
 | Invariant | Enforced by |
 |---|---|
-| Writes name only `inet geoblock` | `geoblock_core::script::NftScript` (only constructor validates the text; `geoblock_kernel::nft::apply` accepts nothing else) |
-| No intermediate kernel state | every change is one `nft -f` transaction (`geoblock_core::compile::render`) |
+| Writes name only `inet geoblock` | the full table: `geoblock_kernel::netlink::TableBatch` (only constructor; the one function that starts a message writes the family and the table name from constants, and has no parameter for them; the unit test `every_message_names_only_the_owned_table` decodes every message; `geoblock_kernel::nft::replace` accepts nothing else). The rescue table: `geoblock_core::script::NftScript` (only constructor validates the text; `geoblock_kernel::nft::apply` accepts nothing else) |
+| No intermediate kernel state | every change is one kernel transaction: a full table one netlink message in one `sendmsg` (`geoblock_kernel::netlink`), the rescue table one `nft -f` (`geoblock_core::compile::render`); a refused one leaves the previous table (`a_refused_replace_keeps_the_table_and_names_the_object` in the `kernel` suite) |
+| The table an apply puts into the kernel is the one `render` and `check` show | `a_native_replace_equals_the_rendered_script` in the `kernel` suite: for both defaults, every log limit and sets that are empty, in several messages or reach either end of the address space, the table sent natively and the one `nft -f` makes of `render_full` have the same `nft -s`, `nft -j` and `nft --debug=netlink` listings, elements and rule handles included |
+| A kernel that `nft` cannot read back is not written | `geoblock_kernel::nft::replace` (lists the owned table before it sends anything), `a_refused_replace_keeps_the_table_and_names_the_object` in the `kernel` suite, `crates/geoblock-ops/tests/ssh_guard.rs`. This also keeps every test and `tests/systemd/run.sh --online-update`, which replace `nft` by a program that refuses, from writing the kernel they run on |
 | The management path stays open | every table variant accepts established, loopback and the protected countries, or (rescue) the sshd ports; `geoblock_core::country::ProtectedCountries` cannot be empty and `TablePlan` cannot be built without ranges of every protected country in both families |
 | A protected country can never be blocked | `geoblock_core::country::BlockableCountry` (built only against the configured `ProtectedCountries`), `geoblock_state::store::Mutation` and `PolicyMap`, `geoblock_core::policy::effective` (stored rows are overridden) |
 | A change of the protected countries rebuilds the sets | `geoblock_ops::decide::plan` (`FullReason::Protected`: the proof records the set it was compiled for), the policy hash (`always_allow`) |
@@ -144,8 +146,9 @@ Everything that changes a kernel runs inside `unshare --net --mount` (through
 is not in the host network namespace (exit 6 otherwise). `scripts/netns-test.sh` runs all of
 them:
 
-- `kernel`: netlink dumps, fingerprints, verification, the foreign view while the owned table
-  changes.
+- `kernel`: netlink dumps, fingerprints, verification, the native replace against `nft -f` of
+  the rendered script and against a kernel that refuses it, the foreign view while the owned
+  table changes.
 - `ops`: apply tiers, drift drills, applies from the country index and from the ranges, rescue,
   state compatibility (a second reader of the database, `tests/netns/ops/state_reader.py`), and
   the log daemon against the applied table (records with their country, a new dataset's index,
@@ -205,9 +208,9 @@ The operator reference is in `docs/`; agents use the same commands with `--json`
   `docs/configuration.md`. Units and the dataset: `docs/units.md`. The log files, the packet
   record schema and `nft-geoblock logs`: `docs/logs.md`. The SSH pre-check and the rescue
   table: `docs/ssh.md`.
-- Kernel layout (version 3) and transactions: the contracts of `geoblock_core::compile::plan`
-  and `geoblock_core::compile::render`; verification tiers: `geoblock_ops::{decide,reconcile,
-  deep,apply}`; why the verdicts equal the Python rule list: `geoblock_core::verdict` and
+- Kernel layout (version 3) and transactions: the contracts of `geoblock_core::compile::plan`,
+  `geoblock_core::compile::render` and `geoblock_kernel::netlink`; verification tiers:
+  `geoblock_ops::{decide,reconcile,deep,apply}`; why the verdicts equal the Python rule list: `geoblock_core::verdict` and
   `crates/geoblock-core/tests/model_table.rs`.
 
 ## Where each concern lives
@@ -218,6 +221,7 @@ The operator reference is in `docs/`; agents use the same commands with `--json`
 | Effective rules, policy shape, policy hash | `crates/geoblock-core/src/policy/` |
 | Reference verdict model (the specification) | `crates/geoblock-core/src/verdict.rs` |
 | Interval flattening, table plan, nft script text | `crates/geoblock-core/src/compile/` |
+| The full table as one netlink transaction (encoder, expressions, rules, sending it) | `crates/geoblock-kernel/src/netlink/{encode,expr,batch,commit}.rs` |
 | What a table is compiled from and addresses are looked up in: the country index file or the validated ranges | `crates/geoblock-ops/src/source.rs` |
 | Script type and owned-table validation | `crates/geoblock-core/src/script.rs` |
 | Digest of an interval set (compiled plan against kernel dump) | `crates/geoblock-core/src/setdigest.rs` |
@@ -228,7 +232,7 @@ The operator reference is in `docs/`; agents use the same commands with `--json`
 | Live SSH sessions; the SSH pre-check | `crates/geoblock-kernel/src/sessions.rs`; `crates/geoblock-ops/src/sshguard.rs`, `crates/geoblock-ops/src/inforce.rs`; tests read sessions from a private `GEOBLOCK_PROC_DIR` (`geoblock_kernel::sessions::fixture`; `Settings::for_var_dir` sets it) |
 | SQLite store, writer lock, operation log | `crates/geoblock-state/src/{store,lock,oplog}.rs` |
 | Dataset bundles, publication journal, fetch, MMDB conversion, the country index file | `crates/geoblock-dataset/src/` |
-| Running nft, netlink reads, verification, foreign view | `crates/geoblock-kernel/src/{nft,verify,foreign}.rs`, `crates/geoblock-kernel/src/netlink/` |
+| Running nft, netlink, verification, foreign view | `crates/geoblock-kernel/src/{nft,verify,foreign}.rs`, `crates/geoblock-kernel/src/netlink/` |
 | nflog listener (nfnetlink_log over a netlink socket, wire format, interface names) | `crates/geoblock-kernel/src/nflog/` |
 | Log daemon (records, files and rotation, loss accounting) | `crates/geoblock-ops/src/logd/` |
 | Removal of the 3.0 log pipeline's files | `crates/geoblock-ops/src/legacy.rs` |
@@ -259,6 +263,10 @@ all four <- `geoblock-ops` <- `nft-geoblock`. `geoblock-core` does no I/O; `geob
 - A new error: add a variant to that crate's error enum and to its `Code` enum (`as_str` text,
   `ALL`); the compiler then asks for its class in `geoblock_ops::Code::class`. The schema test
   and `docs/cli-schema.md` (`scripts/check-docs.sh --write`) pick it up.
+- A change to a rule, a set or a chain is made twice: in the text (`compile/render.rs`, what
+  `render` and `check` show) and in the netlink form (`netlink/batch.rs` and `expr.rs`, what an
+  apply sends). `nft --debug=netlink -c -f` in a private namespace prints the expressions nft
+  makes of a rule; the `kernel` suite fails while the two differ.
 - A change to rule text or layout: bump `LAYOUT_VERSION` in `geoblock_core::script`, also when
   only rule text changes: `geoblock_ops::decide::plan` trusts a proof of the same layout, so
   without the bump a running host keeps its old table until a reboot or another change forces a

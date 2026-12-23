@@ -1,15 +1,16 @@
 //! Contract: helpers of the geoblock-ops namespace suite.
 //! Inputs: `GEOBLOCK_NETNS_TESTS=1`, root, a private network namespace prepared by
 //! `tests/netns/ops/scenario.sh` (fake host + peer namespace + foreign objects).
-//! Outputs: per-test state directories under /tmp with shims (`nft` that logs every call,
-//! fails `-f` while a flag file exists and runs the installed hooks: a bash script before an
-//! apply, after a successful apply, or before a listing of the owned table, each with its
-//! output discarded and without being logged; `sshd` that prints fixed ports), published
-//! datasets, TCP reachability probes from the peer namespace, a bounded poll, a private proc
+//! Outputs: per-test state directories under /tmp with shims (`nft` that logs every call and
+//! runs the installed hook, a bash script, before a listing of the owned table (a full apply
+//! lists it right before it sends its transaction and again to verify), with its output
+//! discarded and without being logged; `sshd` that prints fixed ports), a kernel that refuses
+//! full applies, the count of full applies from the operation log, published datasets, TCP reachability probes from the peer namespace, a bounded poll, a private proc
 //! directory (`<dir>/proc`, absent until a test writes live SSH sessions into it).
 //! Invariants: nothing kernel-changing runs before `enabled()` proved a private namespace.
 //! Must not: write outside /tmp; run in the host namespace.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
@@ -65,28 +66,14 @@ pub struct Env {
     pub dir: PathBuf,
     pub ctx: Ctx,
     pub nft_log: PathBuf,
-    pub fail_flag: PathBuf,
+    /// Full applies counted by `take_applies` so far.
+    counted: Cell<usize>,
     /// The real `nft`, for hook scripts (their commits are not logged).
     pub real_nft: String,
 }
 
-/// When the `nft` shim runs a hook script.
-#[derive(Clone, Copy, Debug)]
-pub enum Hook {
-    BeforeApply,
-    AfterApply,
-    OnOwnedList,
-}
-
-impl Hook {
-    fn file(self) -> &'static str {
-        match self {
-            Hook::BeforeApply => "hook-before-apply",
-            Hook::AfterApply => "hook-after-apply",
-            Hook::OnOwnedList => "hook-on-list",
-        }
-    }
-}
+/// The hook script of the `nft` shim, in the directory of the test.
+const HOOK: &str = "hook-on-list";
 
 impl Env {
     pub fn new(name: &str) -> Env {
@@ -97,19 +84,14 @@ impl Env {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("bin")).unwrap();
         let nft_log = dir.join("nft-calls.log");
-        let fail_flag = dir.join("nft-fail");
         let real_nft = sh("command -v nft").trim().to_owned();
         let nft = dir.join("bin/nft");
         std::fs::write(
             &nft,
             format!(
-                "#!/bin/bash\nprintf '%s\\n' \"$*\" >> {log}\napply=0\nfor a in \"$@\"; do [[ $a == -f ]] && apply=1; done\nif (( apply )); then\n  [[ -e {flag} ]] && {{ echo 'shim: forced failure' >&2; exit 1; }}\n  [[ -e {dir}/{before} ]] && bash {dir}/{before} </dev/null >/dev/null\n  if [[ -e {dir}/{after} ]]; then\n    {real_nft} \"$@\" || exit\n    exec bash {dir}/{after} </dev/null >/dev/null\n  fi\nelif [[ \"$*\" == *'list table inet geoblock'* && -e {dir}/{list} ]]; then\n  bash {dir}/{list} </dev/null >/dev/null\nfi\nexec {real_nft} \"$@\"\n",
+                "#!/bin/bash\nprintf '%s\\n' \"$*\" >> {log}\nif [[ \"$*\" == *'list table inet geoblock'* && -e {hook} ]]; then\n  bash {hook} </dev/null >/dev/null\nfi\nexec {real_nft} \"$@\"\n",
                 log = nft_log.display(),
-                flag = fail_flag.display(),
-                dir = dir.display(),
-                before = Hook::BeforeApply.file(),
-                after = Hook::AfterApply.file(),
-                list = Hook::OnOwnedList.file(),
+                hook = dir.join(HOOK).display(),
             ),
         )
         .unwrap();
@@ -137,18 +119,19 @@ impl Env {
             dir,
             ctx,
             nft_log,
-            fail_flag,
+            counted: Cell::new(0),
             real_nft,
         }
     }
 
-    /// Installs `script` (bash) as `hook`; a script that removes `$0` runs once.
-    pub fn hook(&self, hook: Hook, script: &str) {
-        std::fs::write(self.dir.join(hook.file()), script).unwrap();
+    /// Runs `script` (bash) before every listing of the owned table; one that removes `$0` runs
+    /// once.
+    pub fn hook(&self, script: &str) {
+        std::fs::write(self.dir.join(HOOK), script).unwrap();
     }
 
-    pub fn unhook(&self, hook: Hook) {
-        let _ = std::fs::remove_file(self.dir.join(hook.file()));
+    pub fn unhook(&self) {
+        let _ = std::fs::remove_file(self.dir.join(HOOK));
     }
 
     pub fn oplog(&self, command: &str) -> OpLog {
@@ -162,12 +145,20 @@ impl Env {
         text.lines().map(str::to_owned).collect()
     }
 
-    pub fn set_nft_failing(&self, failing: bool) {
-        if failing {
-            std::fs::write(&self.fail_flag, b"1").unwrap();
-        } else {
-            let _ = std::fs::remove_file(&self.fail_flag);
-        }
+    /// Full applies tried (events `nft_apply` of the operation log) since the last call.
+    pub fn take_applies(&self) -> usize {
+        let text = std::fs::read_to_string(&self.ctx.settings.ops_log_file).unwrap_or_default();
+        let total = text.matches("\"step\":\"nft_apply\"").count();
+        total - self.counted.replace(total)
+    }
+
+    /// Makes the kernel refuse full applies, or accept them again (`tests/netns/lib.sh`).
+    pub fn refuse_applies(&self, refuse: bool) {
+        let action = if refuse { "refuse" } else { "accept" };
+        sh(&format!(
+            "source {}/tests/netns/lib.sh\nngbt_{action}_apply",
+            repo().display()
+        ));
     }
 
     /// Publish a dataset through `geoblock_dataset::publish` (takes and releases the writer lock).

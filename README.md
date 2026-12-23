@@ -66,8 +66,8 @@ systemctl enable --now nft-geoblock.service nft-geoblock-logd.service \
 - **No lock-out by accident:** a change that would drop new connections from the source of a
   live SSH session is refused before anything is stored or applied (see
   [The SSH pre-check](#the-ssh-pre-check)).
-- **No intermediate state:** every change is one `nft -f` transaction. A timer re-verifies
-  the table every minute and repairs drift.
+- **No intermediate state:** every change is one kernel transaction. A timer re-verifies the
+  table every minute and repairs drift.
 - **The kernel holds only the exceptions:** when most countries are blocked, the allowed
   ranges; when most are allowed, the blocked ones. Everything else, addresses no country
   lists included, falls through to the default verdict.

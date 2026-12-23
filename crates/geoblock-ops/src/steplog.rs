@@ -31,7 +31,8 @@ pub(crate) enum StepDetail<'a> {
         error: String,
         error_code: &'static str,
     },
-    /// `nft_apply`: the script handed to nft.
+    /// `nft_apply`: the size of the netlink message sent to the kernel (up to 5.0.1: of the
+    /// script handed to nft).
     Applied { bytes: u64, kind: &'static str },
     /// `load_dataset`; `source` is what was read, `index` (the country index file) or
     /// `ranges`.
@@ -48,7 +49,7 @@ pub(crate) enum StepDetail<'a> {
     /// `index` (only after the ranges were loaded): whether the country index file of the
     /// active bundle had to be written.
     IndexEnsured { written: bool },
-    /// `render`.
+    /// `render`: the size of the same message.
     Rendered { bytes: usize },
     /// `verify` after a full apply.
     FullVerified {
