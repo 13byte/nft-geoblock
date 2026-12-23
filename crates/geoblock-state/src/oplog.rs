@@ -172,7 +172,10 @@ fn open_append(path: &Path) -> std::io::Result<File> {
 /// Create `dir` `0750` when it is missing (missing ancestors `0700`, as before); only a directory
 /// created here gets its mode set, so the umask cannot narrow it and an existing one is left
 /// alone.
-fn create_log_dir(dir: &Path) -> std::io::Result<()> {
+///
+/// # Errors
+/// The first directory that could not be created.
+pub fn create_log_dir(dir: &Path) -> std::io::Result<()> {
     if std::fs::symlink_metadata(dir).is_ok() {
         return Ok(());
     }

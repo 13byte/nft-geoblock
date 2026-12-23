@@ -8,6 +8,8 @@
 //! - a record batch is never split across two files: the file is rotated before a batch that
 //!   would take it past the limit (an empty file is never rotated, so a batch larger than the
 //!   limit is still written);
+//! - a missing log directory is created `0750`, at open and at `check` (its mode is never changed
+//!   when it exists);
 //! - a line is never cut for good: a write that fails half way (a full disk) is cut back to its
 //!   last whole record, and a file that does not end in a newline (the daemon was killed in a
 //!   write) gets one before the next record, so a fragment never swallows that record;
@@ -36,6 +38,7 @@ use std::thread::JoinHandle;
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
+use geoblock_state::oplog::create_log_dir;
 use geoblock_state::settings::LogRotation;
 
 /// Mode of a packet log file.
@@ -88,6 +91,9 @@ fn torn(file: &File, size: u64) -> bool {
 }
 
 fn open_append(path: &Path) -> io::Result<(File, u64, (u64, u64))> {
+    if let Some(dir) = path.parent() {
+        create_log_dir(dir)?;
+    }
     let file = OpenOptions::new()
         .read(true)
         .append(true)
@@ -591,6 +597,26 @@ mod tests {
             ]
         );
         assert_eq!(gunzip(&dir.0.join("drop.jsonl.3.gz")), "aaaaaa\n");
+    }
+
+    /// The operation log may lie elsewhere, so nothing else creates the directory.
+    #[test]
+    fn a_missing_log_directory_is_created() {
+        let dir = Dir::new("missing");
+        let logs = dir.0.join("logs");
+        let path = logs.join("drop.jsonl");
+        let mut log = LogFile::open(&path, rotation(1 << 20, 2)).unwrap();
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&logs), 0o750);
+        // Removed while the daemon runs, too; an existing directory keeps its mode.
+        fs::remove_dir_all(&logs).unwrap();
+        log.check().unwrap();
+        fs::set_permissions(&logs, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::remove_file(&path).unwrap();
+        log.check().unwrap();
+        log.append(b"x\n").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "x\n");
+        assert_eq!(mode(&logs), 0o700);
     }
 
     #[test]
