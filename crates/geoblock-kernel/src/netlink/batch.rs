@@ -7,12 +7,18 @@
 //! their handles), proven by the namespace test `a_native_replace_equals_the_rendered_script`;
 //! `render` and `check` show that text, so a change of a rule is made in both places.
 //! `TableBatch::new` is the only constructor and `Encoder::message` writes the name of the
-//! table: nothing here names one. Elements are encoded straight from the ranges of the plan, in
-//! ascending order, into one buffer sized before the first byte is written.
+//! table: nothing here names one. Elements are encoded straight from the ranges of the plan into
+//! one buffer sized before the first byte is written.
+//! The intervals of a set go out in level order: the middle one, the middles of both halves, and
+//! so on, the start and the end of each next to each other. The kernel inserts them one by one
+//! into a search tree, which then grows balanced; any other order costs it more. No listing and
+//! no lookup depends on the order.
 //! No listing shows the user data nft gives to a table and a set. Of these the byte order of a
 //! set's key is sent as nft sends it; the version of nft that made the table and the `typeof`
 //! form of a key are not.
 //! Must not: do I/O; hold the ranges longer than `new` runs.
+
+use std::collections::VecDeque;
 
 use geoblock_core::action::Verdict;
 use geoblock_core::canon::Sha256Hex;
@@ -131,6 +137,28 @@ fn capacity(plan: &TablePlan) -> usize {
     FIXED + elements + elements / 256
 }
 
+/// The numbers below `count` in level order: the middle one, then the middles of what is left and
+/// right of it, and so on. The queue holds the parts of one level.
+fn level_order(count: usize) -> impl Iterator<Item = usize> {
+    let mut parts = VecDeque::with_capacity(count / 2 + 1);
+    parts.push_back(0..count);
+    core::iter::from_fn(move || {
+        while let Some(part) = parts.pop_front() {
+            if part.is_empty() {
+                continue;
+            }
+            let middle = part.start + part.len() / 2;
+            for half in [part.start..middle, middle + 1..part.end] {
+                if !half.is_empty() {
+                    parts.push_back(half);
+                }
+            }
+            return Some(middle);
+        }
+        None
+    })
+}
+
 fn acc_set(family: Family) -> String {
     format!("acc{}", family.digit())
 }
@@ -220,8 +248,8 @@ impl Table {
                 SetName::Always4 | SetName::Full4 | SetName::Near4 | SetName::Src4 => &[],
             };
             self.interval_set(id, name);
-            self.intervals(name, ranges4.iter().map(|r| v4(r.first(), r.last())));
-            self.intervals(name, ranges6.iter().map(|r| v6(r.first(), r.last())));
+            self.intervals(name, ranges4, |r| v4(r.first(), r.last()));
+            self.intervals(name, ranges6, |r| v6(r.first(), r.last()));
         }
     }
 
@@ -275,18 +303,20 @@ impl Table {
         });
     }
 
-    /// Fills `set` with `intervals` (ascending, disjoint, not touching). Like nft, a set whose
-    /// first interval does not start at the lowest address begins with an interval end there.
-    fn intervals<const N: usize>(
+    /// Fills `set` with the intervals `encode` makes of `ranges` (ascending, disjoint, not
+    /// touching), in level order (see the module contract). Like nft, a set whose first interval
+    /// does not start at the lowest address begins with an interval end there.
+    fn intervals<R, const N: usize>(
         &mut self,
         set: SetName,
-        intervals: impl Iterator<Item = Element<N>>,
+        ranges: &[R],
+        encode: impl Fn(&R) -> Element<N>,
     ) {
-        let mut intervals = intervals.peekable();
-        let below = match intervals.peek() {
-            Some(Element::Interval(first, _)) if *first != [0; N] => Some(Element::End([0; N])),
+        let below = match ranges.first().map(&encode) {
+            Some(Element::Interval(first, _)) if first != [0; N] => Some(Element::End([0; N])),
             _ => None,
         };
+        let intervals = level_order(ranges.len()).filter_map(|at| ranges.get(at).map(&encode));
         self.elements(set, below.into_iter().chain(intervals));
     }
 
@@ -574,6 +604,18 @@ mod tests {
     }
 
     #[test]
+    fn level_order_starts_in_the_middle_and_leaves_nothing_out() {
+        let order = |count| level_order(count).collect::<Vec<_>>();
+        assert_eq!(order(7), [3, 1, 5, 0, 2, 4, 6]);
+        assert_eq!(order(6), [3, 1, 5, 0, 2, 4]);
+        for count in 0..200 {
+            let mut all = order(count);
+            all.sort_unstable();
+            assert_eq!(all, (0..count).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
     fn element_messages_stay_below_64_kib_and_hold_every_range() {
         let plan = plan(5_000, Action::Block, LogSettings::default());
         let batch = TableBatch::new(&plan).unwrap();
@@ -600,8 +642,15 @@ mod tests {
         // The highest range of each set has no end element.
         let keys = |name: &str| counts[&format!("{name}\0")].1.clone();
         for name in SetName::ALL {
-            let keys = keys(name.as_str());
-            assert!(keys.is_sorted(), "{name}");
+            let mut keys = keys(name.as_str());
+            if !name.holds_networks() {
+                // The end at zero, then the middle interval, which ends where it says.
+                assert_eq!(keys[2], keys[1] + 1, "{name}");
+                assert!(keys[3] < keys[1] && keys[5] > keys[1], "{name}");
+            }
+            keys.sort_unstable();
+            keys.dedup();
+            assert_eq!(keys.len(), counts[&format!("{name}\0")].1.len(), "{name}");
             assert_eq!(keys[0] == 0, !name.holds_networks(), "{name}");
         }
         // The /16 networks of the addresses, of the top interval (0xf000..=0xffff) and of the

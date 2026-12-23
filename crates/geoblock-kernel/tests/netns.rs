@@ -815,8 +815,9 @@ fn datasets() -> Vec<(&'static str, Vec<Row<'static>>)> {
 
 /// Everything `nft` can say about the owned table: the listing with elements, the JSON listing
 /// (handles included, except the table's own: the kernel counts every table ever made) and the
-/// expressions and elements as netlink delivers them. The kernel delivers those of the hash sets
-/// `full4` and `near4` in an order of its own for every set it makes: they are sorted here.
+/// expressions and elements as netlink delivers them. The kernel delivers those of an interval set
+/// by address, whatever order they were inserted in, and those of the hash sets `full4` and
+/// `near4` in an order of its own for every set it makes: the latter are sorted here.
 fn readings() -> [String; 3] {
     let raw = sh("nft --debug=netlink list table inet geoblock");
     let mut lines: Vec<&str> = raw.split_inclusive('\n').collect();
