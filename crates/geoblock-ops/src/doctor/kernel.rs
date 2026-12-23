@@ -1,6 +1,6 @@
 //! Contract: the doctor kernel section: shallow state against the stored proof (else the
-//! desired identity), recorded vs observed fingerprint, generation and counts, proof age, the
-//! recorded `last_error`, and with `deep` the element dump of the proof's sets, or an error when
+//! desired identity), recorded vs observed fingerprint, generation and counts, proof age,
+//! whether the proved table has the desired policy, layout and log settings, the recorded `last_error`, and with `deep` the element dump of the proof's sets, or an error when
 //! there is no proof or it is of another table layout (whose digests describe other sets).
 //! Inputs: `Ctx`, the proof, the desired state, the recorded last error, `deep`.
 //! Outputs: `KernelSection`.
@@ -79,6 +79,8 @@ pub(super) fn kernel(
         policy_matches_desired: proof.zip(desired).map(|(p, d)| {
             p.policy_hash == d.policy_hash && &p.dataset_sha256 == d.dataset_sha256()
         }),
+        settings_match_desired: proof
+            .map(|p| p.layout == LAYOUT_VERSION && p.logging == ctx.settings.logging.identity()),
         last_error,
         deep: deep.then(|| deep_summary(proof)),
     }

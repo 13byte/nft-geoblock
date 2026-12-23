@@ -745,6 +745,7 @@ fn doctor_report() -> geoblock_ops::DoctorReport {
             proof_age_seconds: Some(60.5),
             deep_at: None,
             policy_matches_desired: Some(true),
+            settings_match_desired: Some(true),
             last_error: Some("kernel firewall is drift: fingerprint differs".into()),
             deep: None,
         },

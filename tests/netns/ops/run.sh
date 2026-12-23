@@ -46,6 +46,7 @@ for name in \
     boot::rescue_when_absent_and_untouched_when_present \
     boot::a_first_boot_is_not_forced_past_a_live_session \
     boot::a_boot_without_a_configuration_installs_the_rescue_table_only \
+    health::log_settings_that_cannot_be_applied_are_reported \
     logd::records_packets_with_their_country \
     early::a_blocked_connection_is_dropped_before_connection_tracking; do
     started=$(date +%s)
