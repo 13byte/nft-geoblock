@@ -17,7 +17,8 @@
 //! - generations beyond `keep` (a lowered setting, files of the 3.0 logrotate configuration)
 //!   are removed at open;
 //! - `check` reopens the file when the path no longer names the open one (deleted or replaced
-//!   from outside), so records never go to an unlinked file for long.
+//!   from outside), so records never go to an unlinked file for long, and takes over the size of
+//!   a file truncated from outside, so an emptied file is not rotated early.
 //!
 //! Must not: follow a rename by another program as its own rotation; write outside the
 //! directory of the file.
@@ -231,14 +232,14 @@ impl LogFile {
         rotated
     }
 
-    /// Reopen the file when the path no longer names the open one.
+    /// Reopen the file when the path no longer names the open one, else take over its size.
     pub(crate) fn check(&mut self) -> io::Result<()> {
-        let current = fs::metadata(&self.path)
-            .ok()
-            .map(|meta| (meta.dev(), meta.ino()));
-        if current != Some(self.identity) {
-            let (file, size, identity) = open_append(&self.path)?;
-            (self.file, self.size, self.identity) = (file, size, identity);
+        match fs::metadata(&self.path) {
+            Ok(meta) if (meta.dev(), meta.ino()) == self.identity => self.size = meta.len(),
+            _ => {
+                let (file, size, identity) = open_append(&self.path)?;
+                (self.file, self.size, self.identity) = (file, size, identity);
+            }
         }
         Ok(())
     }
@@ -459,6 +460,23 @@ mod tests {
         log.check().unwrap();
         log.append(b"after\n").unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "after\n");
+    }
+
+    /// An operator empties the live file to free space: an empty file is never rotated.
+    #[test]
+    fn a_file_truncated_from_outside_is_not_rotated_early() {
+        let dir = Dir::new("truncated");
+        let path = dir.0.join("drop.jsonl");
+        let mut log = LogFile::open(&path, rotation(10, 2)).unwrap();
+        log.append(b"aaaaaaa\n").unwrap();
+        fs::write(&path, "").unwrap();
+        log.append(b"bbbbbbb\n").unwrap();
+        assert_eq!(dir.names(), ["drop.jsonl"], "an empty file was rotated");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "bbbbbbb\n");
+        // Found by the regular check as well, long before the file would be full.
+        fs::write(&path, "").unwrap();
+        log.check().unwrap();
+        assert_eq!(log.size, 0);
     }
 
     #[test]
