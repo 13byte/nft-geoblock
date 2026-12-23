@@ -11,11 +11,15 @@
 //! default) holds the address. That reading holds for every layout in `JUDGED_LAYOUTS`: 5.0.1
 //! wrote layout 3, and the first command after an upgrade finds its table. What layout 4 added
 //! decides nothing of its own (an address outside `near4` is in no other set, one in a network of
-//! `full4` is in `src4`), so it is not asked. The stored policy is not consulted, because it may differ from
-//! the table: a temporary rule has expired, a dataset was published without an apply, an apply
-//! failed. When the kernel cannot be read, or its table is of any other layout, whose sets may
-//! mean something else, the sessions not judged by then count as accepted, and the refusal says
-//! why; the kernel is not asked again.
+//! `full4` is in `src4`), so it is not asked. The stored policy is not consulted, because it may
+//! differ from the table: a temporary rule has expired, a dataset was published without an
+//! apply, an apply failed. That a session is shut out already counts only when there was a
+//! table before the first question and the same one, with the same chains, rules and sets by
+//! their handles, is there after the last: nft answers for a table that went away in between as
+//! for an address it does not hold. (An edit of elements, or one undone in between, is not
+//! noticed; the kernel did drop the source then.) When the table changed, the kernel cannot be
+//! read, or its table is of any other layout, whose sets may mean something else, every session
+//! counts as accepted, and the refusal says why.
 //! Must not: write anything, or take a session for shut out already without the kernel's word.
 
 use geoblock_core::action::Verdict;
@@ -77,34 +81,48 @@ impl InForce {
     }
 }
 
+/// The table with its handles (`nft::list_owned_handles`).
+fn handles(ctx: &Ctx) -> Result<Option<String>, String> {
+    nft::list_owned_handles(&ctx.programs).map_err(|error| error.to_string())
+}
+
+/// Whether the kernel accepts each of `sessions` now, or why it cannot be told.
+fn accepted(ctx: &Ctx, sessions: &[LockedOutSession]) -> Result<Vec<bool>, String> {
+    let Some(before) = handles(ctx)? else {
+        return Ok(vec![true; sessions.len()]);
+    };
+    let in_force = observe(ctx)?;
+    let accepted = sessions
+        .iter()
+        .map(|session| in_force.accepts(ctx, &session.address))
+        .collect::<Result<Vec<bool>, String>>()?;
+    if accepted.contains(&false) && handles(ctx)?.as_ref() != Some(&before) {
+        return Err("it changed while it was read".to_owned());
+    }
+    Ok(accepted)
+}
+
 /// Refuse the change when it shuts out one of `dropped`, the sessions the next table drops (see
 /// the module contract).
 ///
 /// # Errors
-/// `SshLockout` with the sessions the kernel accepts so far, or may accept.
+/// `SshLockout` with the sessions the kernel accepts so far, or with all of them when that cannot
+/// be told.
 pub(crate) fn check(ctx: &Ctx, dropped: Vec<LockedOutSession>) -> Result<(), OpsError> {
     if dropped.is_empty() {
         return Ok(());
     }
-    let mut table = observe(ctx);
-    let mut sessions = Vec::new();
-    for session in dropped {
-        let accepted = match &table {
-            Ok(in_force) => in_force.accepts(ctx, &session.address),
-            Err(_) => Ok(true),
-        };
-        match accepted {
-            Ok(false) => continue,
-            Ok(true) => {}
-            Err(cause) => table = Err(cause),
+    let (sessions, unread) = match accepted(ctx, &dropped) {
+        Ok(accepted) => {
+            let mut accepted = accepted.into_iter();
+            let mut sessions = dropped;
+            sessions.retain(|_| accepted.next() != Some(false));
+            (sessions, None)
         }
-        sessions.push(session);
-    }
+        Err(cause) => (dropped, Some(cause)),
+    };
     if sessions.is_empty() {
         return Ok(());
     }
-    Err(OpsError::SshLockout {
-        sessions,
-        unread: table.err(),
-    })
+    Err(OpsError::SshLockout { sessions, unread })
 }

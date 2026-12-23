@@ -5,8 +5,9 @@
 //! table and for checks; raw `nft` output.
 //! Outputs: replace/apply/check results, the stateless owned listing and its fingerprint, rule
 //! counters, the table list, the input-hook base chains with nft's numeric priorities, and the
-//! markers and the default verdicts parsed from a listing (pure), and whether a set of the
-//! owned table holds an address.
+//! markers and the default verdicts parsed from a listing (pure), whether a set of the
+//! owned table holds an address, and the listing with handles that tells whether the table
+//! stayed the same meanwhile.
 //! Invariants: every write is a `TableBatch` (`replace`, no program involved) or an `NftScript`
 //! through `nft -f -` (`apply`), one transaction each. `replace` first asks `nft` for its
 //! version: without an `nft` that runs nothing is written, so a refusing one (`GEOBLOCK_NFT`, as
@@ -220,10 +221,26 @@ pub fn list_owned(programs: &Programs) -> Result<Option<OwnedListing>, KernelErr
     Ok(Some(OwnedListing { text, fingerprint }))
 }
 
-/// Whether the element set `set` of the owned table holds `address` (`nft get element`).
+/// The listing of `list_owned` with the handles of the table and of everything in it, `None`
+/// without a table. A table, chain, rule or set that is made again gets another handle, so two
+/// equal listings are of one table that was not replaced, with the same content except for its
+/// elements. An edit that was undone in between does not show.
 ///
 /// # Errors
-/// Any `nft` failure, a missing table or set included.
+/// As `list_owned`.
+pub fn list_owned_handles(programs: &Programs) -> Result<Option<String>, KernelError> {
+    read_owned(programs, &["-a", "-s", "-t"])?
+        .map(|output| Ok(stable_listing(&utf8(output.stdout, "nft listing")?)))
+        .transpose()
+}
+
+/// Whether the element set `set` of the owned table holds `address` (`nft get element`).
+/// `false` is certain only when the table was there all the time: nft has the same words for a
+/// table that went away after it read its cache. A caller that relies on it compares
+/// `list_owned_handles` from before and after.
+///
+/// # Errors
+/// Any other `nft` failure, a table or set missing from the start included.
 pub fn owned_set_holds(
     programs: &Programs,
     set: SetName,
@@ -253,8 +270,9 @@ pub fn owned_set_holds(
     ))
 }
 
-/// True when `nft get element` failed because the kernel has no such element. A missing table
-/// or set is found by nft itself, which words it without the first half.
+/// True when the kernel answered `nft get element` with ENOENT: no such element, or a table or
+/// set that went away under nft. One that was missing before is found by nft itself, which words
+/// it without the first half.
 fn reports_absent_element(stderr: &[u8]) -> bool {
     String::from_utf8_lossy(stderr).contains("Could not process rule: No such file or directory")
 }

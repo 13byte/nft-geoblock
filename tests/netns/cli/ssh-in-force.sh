@@ -15,11 +15,15 @@
 #     unknown  the same with a table of a layout this version does not know;
 #     unlisted, unasked  the same with an nft that runs but cannot list the table, or cannot look
 #              an element up: the refusal says that the table in force could not be read;
+#     vanished, remade  the same with a table that is deleted, or deleted and made again, between
+#              the listing and the answer to the element lookup, which then reads "no such
+#              element" for a source the table holds;
 #     dataset  a dataset published without an apply that moves the source into a blocked country;
 #     absent   the table is gone (deleted by hand, a boot that installed nothing);
 #     rescue   the rescue table is in force and accepts the sshd port from every source.
 #     Then `block US --allow-lockout` is applied and an unrelated command is not refused: a
-#     source the table in force drops holds nothing back; and one that was stored while the
+#     source the table in force drops holds nothing back, also while the table logs connections
+#     and other tables change (busy); and one that was stored while the
 #     kernel refused the apply (ngbt_refuse_apply) is not in force, so the next command is refused.
 #   Outputs: result lines on stdout and in $2, closed by `scenario-complete:ssh-in-force` (ok
 #     only when the foreign view never changed); exit 0 only when every result line of this
@@ -156,6 +160,27 @@ for broken in unlisted:list unasked:get; do
     unset GEOBLOCK_NFT
 done
 
+# vanished, remade: nft words an element that is absent and a table that went away after it read
+# its cache alike (nft 1.1.7, stopped before the request); the shim makes the second happen.
+for moving in vanished: "remade:nft -f ${netns}/fixtures/table-5.0.1.nft"; do
+    shim="${state}/bin/nft-${moving%%:*}"
+    cat > "${shim}" <<EOF
+#!/usr/bin/env bash
+# Contract: test shim for nft: the table goes away before \`get\` is answered, the rest works.
+[[ " \$* " == *" get "* ]] || exec $(command -v nft) "\$@"
+nft delete table inet geoblock
+${moving#*:}
+printf 'Error: Could not process rule: No such file or directory\n%s\n' "\$*" >&2
+exit 1
+EOF
+    chmod 0755 "${shim}"
+    export GEOBLOCK_NFT="${shim}"
+    held "${moving%%:*}" "${us}" allow BR
+    chk "${unread}" "'it changed while it was read' in d['error']['message']"
+    unset GEOBLOCK_NFT
+    nft -f "${netns}/fixtures/table-5.0.1.nft"
+done
+
 # dataset: every country but BR is allowed; the source is in no country, then BR's.
 nowhere=198.18.65.5
 x dataset-setup 0 ngbr allow-all
@@ -186,6 +211,34 @@ x deliberate-block 0 ngbr block US --allow-lockout
 chk "${ok_env}"
 x deliberate-later-change 0 ngbr allow BR
 chk "${ok_env}"
+# busy: with an accept log rate every logged connection adds an element to the table.
+kr=198.18.16.5
+export GEOBLOCK_ACCEPT_LOG_RATE=1/minute
+x busy-setup 0 ngbr reconcile
+chk "${ok_env}"
+shim="${state}/bin/nft-busy"
+cat > "${shim}" <<EOF
+#!/usr/bin/env bash
+# Contract: test shim for nft: before \`get\` the table logs a connection and another table comes
+#   and goes; nft then answers itself.
+if [[ " \$* " == *" get "* ]]; then
+    ip netns exec ${NGBT_PEER_NS} python3 -c 'import socket
+socket.create_connection(("${NGBT_HOST4}", 22), 1.0, ("${kr}", 0))'
+    nft list set inet geoblock acc4 | grep -c "${kr}" >> "${state}/busy"
+    nft add table ip ngbt_busy
+    nft delete table ip ngbt_busy
+fi
+exec $(command -v nft) "\$@"
+EOF
+chmod 0755 "${shim}"
+export GEOBLOCK_NFT="${shim}"
+x busy-later-change 0 ngbr allow CN
+chk "${ok_env}"
+unset GEOBLOCK_NFT GEOBLOCK_ACCEPT_LOG_RATE
+name=busy-logged want=0 got=0
+grep -qx "[1-9][0-9]*" "${state}/busy" || got=1
+printf '{}' > "${out}"
+chk
 x stored-setup 0 ngbr allow US
 chk "${ok_env}"
 x stored-only-block 5 ngbt_while_applies_are_refused "${bin}" block US --allow-lockout --json

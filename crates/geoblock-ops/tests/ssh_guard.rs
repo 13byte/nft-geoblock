@@ -30,6 +30,7 @@ use common::{TempDir, now, publish_dataset, state_ctx, write_program};
 use geoblock_core::action::{Action, Verdict};
 use geoblock_core::canon::Sha256Hex;
 use geoblock_core::country::CountryCode;
+use geoblock_core::script::LAYOUT_VERSION;
 use geoblock_kernel::sessions::SshSession;
 use geoblock_kernel::sessions::fixture::write_live;
 use geoblock_ops::{
@@ -284,6 +285,87 @@ fn a_change_is_refused_only_when_it_is_what_shuts_the_session_out() {
     assert_eq!(code(&state.request(&allow("DE"), true)), PASSED);
     assert_eq!(code(&state.request(&allow("US"), false)), PASSED);
     assert_eq!(code(&state.request(&block("JP"), false)), PASSED);
+}
+
+/// An `nft` whose table has the handle in the file `table` (no file: no table), drops by default
+/// and holds no address: `get element` runs the file `during`, then answers as nft 1.1.7 does for
+/// an absent element, which is also its answer for any address when the table goes away after
+/// nft has read its cache (seen by stopping it before the request). The file `handles` runs
+/// after a listing with handles.
+const TABLE_NFT: &str = r##"#!/bin/sh
+cd "${0%/*}" || exit 1
+case "$*" in
+*"list table inet geoblock")
+    [ -e broken ] && { echo "Error: broken" >&2; exit 1; }
+    [ -e table ] || { . ./handles; printf 'Error: No such file or directory\nlist table inet geoblock\n' >&2; exit 1; }
+    case " $* " in *" -a "*) echo "# handle $(cat table)" ;; esac
+    cat listing
+    case " $* " in *" -a "*) . ./handles ;; esac ;;
+"get element inet geoblock "*)
+    . ./during
+    printf 'Error: Could not process rule: No such file or directory\n%s\n' "$*" >&2
+    exit 1 ;;
+*) exit 1 ;;
+esac
+"##;
+
+#[test]
+fn an_absent_element_counts_only_in_a_table_that_stayed() {
+    let dir = TempDir::new("ssh-guard-moving-nft");
+    let nft = dir.0.join("nft");
+    write_program(&nft, TABLE_NFT);
+    let file = |name: &str, text: &str| std::fs::write(dir.0.join(name), text).unwrap();
+    let hash = "b".repeat(64);
+    file(
+        "listing",
+        &format!(
+            "\t\tcounter drop comment \"nft-geoblock:policy={hash} family=4\"\n\
+             \t\tcounter drop comment \"nft-geoblock:policy={hash} family=6\"\n\
+             \t\taccept comment \"nft-geoblock:dataset={hash} layout={LAYOUT_VERSION}\"\n"
+        ),
+    );
+    let state = State::new("moving", &[("GEOBLOCK_NFT", &nft.display().to_string())]);
+    state.sessions(&[US_SOURCE, JP_SOURCE]);
+    let shut_out = [
+        (US_SOURCE.to_owned(), Some(cc("US"))),
+        (JP_SOURCE.to_owned(), Some(cc("JP"))),
+    ];
+
+    // Both are dropped already, by a table that is the same before and after: nothing to refuse.
+    file("table", "7");
+    file("handles", ":\n");
+    file("during", ":\n");
+    assert_eq!(code(&state.request(&allow("DE"), false)), PASSED);
+
+    // Without the table both are accepted; made again it is another one, whatever it holds; and
+    // one that cannot be listed any more proves nothing.
+    let before = state.store().snapshot().unwrap();
+    for (during, cause) in [
+        ("rm table\n", "it changed while it was read"),
+        ("echo 8 > table\n", "it changed while it was read"),
+        ("touch broken\n", "Error: broken"),
+    ] {
+        file("table", "7");
+        file("during", during);
+        let result = state.request(&block("DE"), false);
+        assert_eq!(refused(&result), shut_out, "{during}");
+        let text = result.unwrap_err().to_string();
+        assert!(
+            text.contains("The table in force could not be read") && text.contains(cause),
+            "{text}"
+        );
+        assert_eq!(state.store().snapshot().unwrap(), before);
+    }
+
+    // No table, then one that is there for the listing only: none before and none after is not
+    // a table that stayed.
+    std::fs::remove_file(dir.0.join("broken")).unwrap();
+    std::fs::remove_file(dir.0.join("table")).unwrap();
+    file("handles", "echo 9 > table\n");
+    file("during", "rm table\necho : > handles\n");
+    let result = state.request(&block("DE"), false);
+    assert_eq!(refused(&result), shut_out);
+    assert_eq!(state.store().snapshot().unwrap(), before);
 }
 
 #[test]

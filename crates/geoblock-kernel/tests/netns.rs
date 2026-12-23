@@ -402,8 +402,13 @@ fn apply_and_check_rendered_scripts() {
         verify::shallow(&programs, &expected, None, None).state,
         KernelState::Rescue
     );
-    // Applying the same full replace again is idempotent for the listing.
+    // Applying the same full replace again is idempotent for the listing; the handles tell that
+    // it is another table.
+    let handles = nft::list_owned_handles(&programs).unwrap();
+    assert!(handles.is_some());
+    assert_eq!(nft::list_owned_handles(&programs).unwrap(), handles);
     nft::apply(&programs, &rescue).unwrap();
+    assert_ne!(nft::list_owned_handles(&programs).unwrap(), handles);
     assert_eq!(
         nft::list_owned(&programs).unwrap().unwrap().fingerprint,
         listing.fingerprint
@@ -411,6 +416,7 @@ fn apply_and_check_rendered_scripts() {
 
     nft::apply(&programs, &delete).unwrap();
     assert_eq!(nft::list_owned(&programs).unwrap(), None);
+    assert_eq!(nft::list_owned_handles(&programs).unwrap(), None);
     // Deleting an absent table fails with nft's message, never the script body.
     match nft::apply(&programs, &delete).unwrap_err() {
         KernelError::ProgramFailed {
