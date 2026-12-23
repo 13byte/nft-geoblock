@@ -1,6 +1,7 @@
 //! Contract: every state path and knob of the tool, resolved once from `GEOBLOCK_*` variables
 //! (program paths are resolved by `geoblock-kernel` from the same map). The configuration file
 //! is not read here: `config` lowers it into the same variables, below the environment's.
+//! An empty path variable counts as unset.
 //! Inputs: a map of variable names to values (`from_map`, pure).
 //! Outputs: `Settings` with public fields; defaults and derivations follow the oracle's
 //! `settings.py`, `locking.py`, `policy.py` and `main.py` (a derived default follows the
@@ -181,12 +182,15 @@ pub struct Settings {
     pub proc_dir: PathBuf,
 }
 
+/// The path `name` holds; an unset or empty variable is `default`.
 fn path_or(
     env: &BTreeMap<String, String>,
     name: &str,
     default: impl FnOnce() -> PathBuf,
 ) -> PathBuf {
-    env.get(name).map_or_else(default, PathBuf::from)
+    env.get(name)
+        .filter(|path| !path.is_empty())
+        .map_or_else(default, PathBuf::from)
 }
 
 /// The text of the process variable `name`; one that is not UTF-8 is `InvalidSetting`.
@@ -471,6 +475,15 @@ mod tests {
         assert_eq!(settings.access_log_file, path("/tmp/v/logs/access.jsonl"));
         assert_eq!(settings.ops_log_file, path("/tmp/v/logs/ops.jsonl"));
         assert_eq!(settings.update_log_file, path("/tmp/v/logs/update.jsonl"));
+    }
+
+    #[test]
+    fn an_empty_path_variable_is_as_good_as_unset() {
+        for key in crate::config::rescue_keys() {
+            let settings = Settings::from_map(&map(&[(key.var, "")])).unwrap();
+            let unset = Settings::from_map(&map(&[])).unwrap();
+            assert_eq!(settings, unset, "{}", key.var);
+        }
     }
 
     #[test]

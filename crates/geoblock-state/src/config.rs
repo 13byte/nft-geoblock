@@ -3,11 +3,11 @@
 //! Outputs: `Loaded` (where the file is, whether it exists, its settings lowered into variable
 //! names and values) and `Loaded::variables`, the map `Settings::from_map` and
 //! `geoblock_kernel::Programs::from_map` resolve from: built-in default < file < environment
-//! (`overrides`: an empty program variable counts as unset);
+//! (`overrides`: an empty variable of a path or a program counts as unset);
 //! `rescue_variables`, for the boot rescue only, after `load` or what is resolved from it failed.
 //! Location: `GEOBLOCK_CONFIG` when set (the file must then exist); else
 //! `/etc/nft-geoblock/config.toml` when the state directory is the default one (`GEOBLOCK_VAR_DIR`
-//! unset or `/var/lib/nft-geoblock`), else `<GEOBLOCK_VAR_DIR>/config.toml`, so pointing only the
+//! unset, empty or `/var/lib/nft-geoblock`), else `<GEOBLOCK_VAR_DIR>/config.toml`, so pointing only the
 //! state directory elsewhere (a test, a harness, a second instance) never reads the host's
 //! `/etc`. Without `GEOBLOCK_CONFIG` an absent file means "every default".
 //! Invariants: parsing is strict: an unknown table or key, a value of the wrong type, an
@@ -211,13 +211,10 @@ pub fn rescue_keys() -> impl Iterator<Item = &'static Key> {
 }
 
 /// Whether the process variable `var` with `value` overrides the file: an empty one names no
-/// program, so it counts as unset.
+/// path and no program, so it counts as unset.
 #[must_use]
 pub fn overrides(var: &str, value: &str) -> bool {
-    !value.is_empty()
-        || !KEYS
-            .iter()
-            .any(|key| key.table == "programs" && key.var == var)
+    !value.is_empty() || !rescue_keys().any(|key| key.var == var)
 }
 
 /// The two sanity keys of `code` with their variables: `dataset.sanity.<CC>.min_ipv4_ranges`
@@ -515,7 +512,8 @@ pub fn locate(env: &BTreeMap<String, String>) -> (PathBuf, bool) {
     if let Some(path) = env.get(CONFIG_VAR).filter(|path| !path.is_empty()) {
         return (PathBuf::from(path), true);
     }
-    let path = match env.get("GEOBLOCK_VAR_DIR").map(PathBuf::from) {
+    let var_dir = env.get("GEOBLOCK_VAR_DIR").filter(|path| !path.is_empty());
+    let path = match var_dir.map(Path::new) {
         Some(var_dir) if var_dir != Path::new(DEFAULT_VAR_DIR) => var_dir.join(CONFIG_FILE_NAME),
         _ => PathBuf::from(DEFAULT_CONFIG_PATH),
     };
@@ -1039,7 +1037,8 @@ systemctl = "/opt/bin/systemctl"
             ]),
             (PathBuf::from("/c.toml"), true)
         );
-        assert_eq!(path(&[("GEOBLOCK_CONFIG", "")]), (etc, false));
+        assert_eq!(path(&[("GEOBLOCK_CONFIG", "")]), (etc.clone(), false));
+        assert_eq!(path(&[("GEOBLOCK_VAR_DIR", "")]), (etc, false));
     }
 
     #[test]

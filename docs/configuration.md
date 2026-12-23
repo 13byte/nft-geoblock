@@ -17,8 +17,8 @@ A setting is resolved in this order, the later one winning:
 1. the built-in default,
 2. the configuration file `/etc/nft-geoblock/config.toml` (TOML; `config/config.toml` is a
    template with the common keys and their defaults),
-3. the `GEOBLOCK_*` environment variable of the setting. An empty variable of a program path
-   counts as unset.
+3. the `GEOBLOCK_*` environment variable of the setting. An empty variable of a path or a
+   program counts as unset.
 
 `nft-geoblock config` prints every effective value with its source (`default`, `file` or
 `env`); it needs no root. `nft-geoblock doctor` reports the file that was read and the

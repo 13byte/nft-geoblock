@@ -117,7 +117,7 @@ impl Ctx {
         for key in config::rescue_keys() {
             let Some(value) = raw(key.var) else { continue };
             match variable_text(key.var, value) {
-                // As good as unset, so the file's program stays the configured one.
+                // As good as unset, so the file's path or program stays the configured one.
                 Ok(text) if !overrides(key.var, &text) => {}
                 Ok(text) => {
                     variables.insert(key.var.to_owned(), text);

@@ -338,6 +338,31 @@ mod tests {
             (&json!("unlimited"), Source::Env)
         );
 
+        // An empty variable of a path or a program leaves the value and the source of the file.
+        write_config(
+            &dir.join("config.toml"),
+            "[paths]\nlog_dir = \"/srv/logs\"\n[programs]\nnft = \"/bin/false\"\n",
+        );
+        let empty = report(&env(&[
+            ("GEOBLOCK_VAR_DIR", &var),
+            ("GEOBLOCK_LOG_DIR", ""),
+            ("GEOBLOCK_LOCK_DIR", ""),
+            ("GEOBLOCK_NFT", ""),
+        ]))
+        .unwrap();
+        assert_eq!(
+            find(&empty, "paths.log_dir"),
+            (&json!("/srv/logs"), Source::File)
+        );
+        assert_eq!(
+            find(&empty, "paths.lock_dir"),
+            (&json!(format!("{var}/locks")), Source::Default)
+        );
+        assert_eq!(
+            find(&empty, "programs.nft"),
+            (&json!("/bin/false"), Source::File)
+        );
+
         // A broken file is the error of every command, with the file and the key.
         write_config(&dir.join("config.toml"), "protected_countries = [\"us\"]\n");
         let error = report(&env(&[("GEOBLOCK_VAR_DIR", &var)])).unwrap_err();
