@@ -168,3 +168,13 @@ ngbt_refuse_apply() {
 ngbt_accept_apply() {
     nft delete table ip ngbt_full
 }
+
+# ngbt_while_applies_are_refused <command...>: its exit status; the kernel accepts applies again
+# afterwards.
+ngbt_while_applies_are_refused() {
+    local status=0
+    ngbt_refuse_apply
+    "$@" || status=$?
+    ngbt_accept_apply
+    return "${status}"
+}

@@ -129,15 +129,8 @@ printf '{"check":"lock-busy-block-wait-seconds","ok":%s,"exit":0,"want_exit":0,"
     | tee -a "${results}"
 
 # A kernel that refuses the apply.
-refused() {
-    local status=0
-    ngbt_refuse_apply
-    "$@" || status=$?
-    ngbt_accept_apply
-    return "${status}"
-}
 nft -s list table inet geoblock > "${state}/table-before.nft"
-x block-AU-apply-fails 5 refused "${bin}" block AU --json
+x block-AU-apply-fails 5 ngbt_while_applies_are_refused "${bin}" block AU --json
 chk "$(err_env saved_not_applied 5)" '"chain early" in __import__("json").dumps(d["error"])'
 nft -s list table inet geoblock > "${state}/table-after.nft"
 printf '{"check":"failed-apply-keeps-table","ok":%s,"exit":0,"want_exit":0,"failed":[]}\n' \

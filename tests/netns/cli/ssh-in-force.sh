@@ -14,8 +14,8 @@
 #     absent   the table is gone (deleted by hand, a boot that installed nothing);
 #     rescue   the rescue table is in force and accepts the sshd port from every source.
 #     Then `block US --allow-lockout` is applied and an unrelated command is not refused: a
-#     source the table in force drops holds nothing back; and one that was stored while nft
-#     failed is not in force, so the next command is refused.
+#     source the table in force drops holds nothing back; and one that was stored while the
+#     kernel refused the apply (ngbt_refuse_apply) is not in force, so the next command is refused.
 #   Outputs: result lines on stdout and in $2, closed by `scenario-complete:ssh-in-force` (ok
 #     only when the foreign view never changed); exit 0 only when every result line of this
 #     scenario is ok, else 1.
@@ -161,11 +161,7 @@ x deliberate-later-change 0 ngbr allow BR
 chk "${ok_env}"
 x stored-setup 0 ngbr allow US
 chk "${ok_env}"
-printf '#!/usr/bin/env bash\n# Contract: test shim for nft: every apply fails, reads work.\n[[ "$*" == *"-f -"* ]] && exit 1\nexec %s "$@"\n' \
-    "$(command -v nft)" > "${state}/bin/nft-no-apply"
-chmod 0755 "${state}/bin/nft-no-apply"
-x stored-only-block 5 env GEOBLOCK_NFT="${state}/bin/nft-no-apply" "${bin}" block US \
-    --allow-lockout --json
+x stored-only-block 5 ngbt_while_applies_are_refused "${bin}" block US --allow-lockout --json
 chk 'd["ok"] is False and d["error"]["code"] == "saved_not_applied"'
 held stored "${us}" allow JP
 
