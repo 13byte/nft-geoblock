@@ -8,8 +8,10 @@
 //! - a record batch is never split across two files: the file is rotated before a batch that
 //!   would take it past the limit (an empty file is never rotated, so a batch larger than the
 //!   limit is still written);
-//! - rotation is renames only (`.N` to `.N+1`, the oldest removed, `<file>` to `<file>.1`), so
-//!   the receive loop is not held up; `<file>.2` is compressed by a background thread, which
+//! - rotation is renames only (`.N` to `.N+1` below the first free number, else the oldest is
+//!   removed first, then `<file>` to `<file>.1`), so the receive loop is not held up and a
+//!   rotation that failed half way costs no further generation when it is tried again; the
+//!   path must still name the open file, else that file is reopened and nothing moves; `<file>.2` is compressed by a background thread, which
 //!   is joined before the next rotation and at drop; a crash leaves at worst an uncompressed
 //!   `<file>.N` or a `*.gz.tmp`, both dealt with at the next open;
 //! - generations beyond `keep` (a lowered setting, files of the 3.0 logrotate configuration)
@@ -62,6 +64,11 @@ fn ignore_missing(result: io::Result<()>) -> io::Result<()> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         other => other,
     }
+}
+
+/// True when nothing (not even a dangling link) is at `path`.
+fn absent(path: &Path) -> bool {
+    matches!(fs::symlink_metadata(path), Err(error) if error.kind() == io::ErrorKind::NotFound)
 }
 
 fn open_append(path: &Path) -> io::Result<(File, u64, (u64, u64))> {
@@ -170,10 +177,17 @@ impl LogFile {
     fn rotate(&mut self) -> io::Result<()> {
         self.join_compressor();
         let keep = self.rotation.keep.max(1);
-        for gz in [false, true] {
-            ignore_missing(fs::remove_file(generation(&self.path, keep, gz)))?;
+        let free = (1..=keep).find(|number| {
+            [false, true]
+                .into_iter()
+                .all(|gz| absent(&generation(&self.path, *number, gz)))
+        });
+        if free.is_none() {
+            for gz in [false, true] {
+                ignore_missing(fs::remove_file(generation(&self.path, keep, gz)))?;
+            }
         }
-        for number in (1..keep).rev() {
+        for number in (1..free.unwrap_or(keep)).rev() {
             for gz in [false, true] {
                 ignore_missing(fs::rename(
                     generation(&self.path, number, gz),
@@ -196,16 +210,22 @@ impl LogFile {
         Ok(())
     }
 
+    /// True when `length` more bytes would take the file past the limit.
+    fn full(&self, length: u64) -> bool {
+        self.size > 0 && self.size.saturating_add(length) > self.rotation.max_bytes
+    }
+
     /// Append `bytes` (whole record lines), rotating first when they would not fit. The bytes
     /// are written even when the rotation failed; the first error is returned.
     pub(crate) fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
         let length = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-        let rotated = if self.size > 0 && self.size.saturating_add(length) > self.rotation.max_bytes
-        {
-            self.rotate()
-        } else {
-            Ok(())
-        };
+        let mut rotated = Ok(());
+        if self.full(length) {
+            rotated = self.check();
+            if rotated.is_ok() && self.full(length) {
+                rotated = self.rotate();
+            }
+        }
         self.file.write_all(bytes)?;
         self.size = self.size.saturating_add(length);
         rotated
@@ -336,6 +356,57 @@ mod tests {
             fs::read_to_string(dir.0.join("access.jsonl.1")).unwrap(),
             "123456789012\n"
         );
+    }
+
+    /// The live file was removed from outside just before it was full: the batches until the
+    /// next `check` must not push the older generations out one by one.
+    #[test]
+    fn a_vanished_live_file_costs_no_older_generation() {
+        let dir = Dir::new("vanished");
+        let path = dir.0.join("drop.jsonl");
+        let mut log = LogFile::open(&path, rotation(10, 3)).unwrap();
+        for batch in ["aaaaaaaa\n", "bbbbbbbb\n", "cccccccc\n", "dddddddd\n"] {
+            log.append(batch.as_bytes()).unwrap();
+        }
+        fs::remove_file(&path).unwrap();
+        for _ in 0..4 {
+            log.append(b"e\n").unwrap();
+        }
+        drop(log);
+        assert_eq!(
+            dir.names(),
+            [
+                "drop.jsonl",
+                "drop.jsonl.1",
+                "drop.jsonl.2.gz",
+                "drop.jsonl.3.gz"
+            ]
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), "e\ne\ne\ne\n");
+        assert_eq!(
+            fs::read_to_string(dir.0.join("drop.jsonl.1")).unwrap(),
+            "cccccccc\n"
+        );
+        assert_eq!(gunzip(&dir.0.join("drop.jsonl.3.gz")), "aaaaaaaa\n");
+    }
+
+    /// A rotation that fails at its last steps is tried again with every batch: only the first
+    /// try may cost the oldest generation.
+    #[test]
+    fn a_rotation_that_keeps_failing_removes_one_generation_at_most() {
+        let dir = Dir::new("failing");
+        let path = dir.0.join("drop.jsonl");
+        let mut log = LogFile::open(&path, rotation(10, 3)).unwrap();
+        for batch in ["aaaaaaaa\n", "bbbbbbbb\n", "cccccccc\n", "dddddddd\n"] {
+            log.append(batch.as_bytes()).unwrap();
+        }
+        fs::remove_file(&path).unwrap();
+        for _ in 0..5 {
+            log.rotate().unwrap_err();
+        }
+        drop(log);
+        assert_eq!(dir.names(), ["drop.jsonl.2", "drop.jsonl.3.gz"]);
+        assert_eq!(gunzip(&dir.0.join("drop.jsonl.3.gz")), "bbbbbbbb\n");
     }
 
     #[test]
