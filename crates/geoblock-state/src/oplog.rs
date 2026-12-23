@@ -276,6 +276,12 @@ impl OpLog {
         self.write(name, ok, duration, detail);
     }
 
+    /// How many lines could not be written so far.
+    #[must_use]
+    pub fn write_errors(&self) -> u64 {
+        self.write_errors
+    }
+
     /// Write the `end` line (duration since `start`, detail `error_code`) and return the number
     /// of lines that could not be written.
     pub fn finish(mut self, ok: bool, error_code: Option<&str>) -> u64 {

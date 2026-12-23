@@ -7,7 +7,8 @@
 //! `index` whenever a country index is taken into use (its dataset SHA-256, where it came from,
 //! interval counts; `ok:false` with the error when the active dataset gives none), `lost`
 //! (`ok:false`, at most every `LOST_REPORT_INTERVAL`, only when something was lost since the
-//! last one: packets by sequence gap, overrun signals, failed writes, malformed datagrams);
+//! last one: packets by sequence gap, overrun signals, failed writes, malformed datagrams; an
+//! event that could not be written, as on the same full disk, is tried again until it is);
 //! `LogdReport` when `stop` ends the run.
 //! Invariants:
 //! - one datagram is one write per stream, so a line is never interleaved or cut by this
@@ -195,8 +196,13 @@ impl Daemon<'_> {
         }
         let now = self.recorder.tally;
         if let Some(detail) = unreported(&now, &self.reported) {
+            let unwritten = self.oplog.write_errors();
             self.oplog
                 .step("lost", false, self.reported_at.elapsed(), &detail);
+            if self.oplog.write_errors() > unwritten {
+                // The losses stay unreported and are tried again with the next call.
+                return;
+            }
         }
         self.reported = now;
         self.reported_at = Instant::now();
@@ -313,7 +319,76 @@ pub fn logd(ctx: &Ctx, stop: &dyn Fn() -> bool) -> Result<LogdReport, OpsError> 
 
 #[cfg(test)]
 mod tests {
-    use super::{LogdDetail, Tally, unreported};
+    use std::collections::BTreeMap;
+    use std::time::Instant;
+
+    use geoblock_state::OpLog;
+    use geoblock_state::oplog::{OpEvent, read_tail};
+
+    use super::{
+        ActiveIndex, Daemon, LOGD_COMMAND, LogFile, LogdDetail, Recorder, Tally, unreported,
+    };
+    use crate::ctx::Ctx;
+
+    struct Dir(std::path::PathBuf);
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A private state directory, its logs in `<dir>/logs`.
+    fn state(name: &str) -> (Dir, Ctx) {
+        let dir = std::env::temp_dir().join(format!("geoblock-logd-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let env = BTreeMap::from([
+            ("GEOBLOCK_VAR_DIR".to_owned(), dir.display().to_string()),
+            ("GEOBLOCK_KR_MIN_IPV4_THRESHOLD".to_owned(), "1".to_owned()),
+        ]);
+        (Dir(dir), Ctx::from_map(&env).unwrap())
+    }
+
+    fn events(ctx: &Ctx, step: &str) -> Vec<OpEvent> {
+        read_tail(&ctx.settings, 100)
+            .unwrap()
+            .into_iter()
+            .filter(|event| event.step == step)
+            .collect()
+    }
+
+    /// The packet logs and the operation log share a disk: when it is full the `lost` event
+    /// cannot be written either, and follows once there is room.
+    #[test]
+    fn a_loss_that_could_not_be_logged_is_reported_later() {
+        let (_dir, ctx) = state("lost-later");
+        let rotation = ctx.settings.log_rotation;
+        let mut daemon = Daemon {
+            ctx: &ctx,
+            oplog: OpLog::start(&ctx.settings, LOGD_COMMAND),
+            access: LogFile::open(&ctx.settings.access_log_file, rotation).unwrap(),
+            drop: LogFile::open(&ctx.settings.drop_log_file, rotation).unwrap(),
+            index: ActiveIndex::default(),
+            recorder: Recorder::default(),
+            reported: Tally::default(),
+            reported_at: Instant::now(),
+        };
+        // Nothing can be appended to the operation log for a while.
+        let ops = &ctx.settings.ops_log_file;
+        std::fs::remove_file(ops).unwrap();
+        std::fs::create_dir(ops).unwrap();
+        daemon.recorder.tally.write_errors = 3;
+        daemon.recorder.tally.lost = 40;
+        daemon.report_losses(true);
+        std::fs::remove_dir(ops).unwrap();
+        daemon.report_losses(true);
+        daemon.report_losses(true);
+        let lost = events(&ctx, "lost");
+        assert_eq!(lost.len(), 1, "reported once, when it could be: {lost:?}");
+        assert_eq!(lost[0].detail["lost"], 40);
+        assert_eq!(lost[0].detail["write_errors"], 3);
+    }
 
     #[test]
     fn only_new_losses_are_reported() {
