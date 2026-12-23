@@ -143,7 +143,7 @@ unit_properties() {
         esac
     done < <(awk '/^\[/ {section = $0} section == "[Service]" && /^[A-Za-z]+=/ {print}' "${file}")
     # The state directory is writable only for a unit that asks for it (ReadWritePaths=).
-    if grep -q '^ReadWritePaths=/var/lib/nft-geoblock$' "${file}"; then
+    if grep -q '^ReadWritePaths=-/var/lib/nft-geoblock$' "${file}"; then
         props+=(-p "BindPaths=${state}/var:/var/lib/nft-geoblock ${state}/log:/var/log/nft-geoblock"
             -p "BindReadOnlyPaths=${work}/bin:/usr/local/nft-geoblock/current/bin")
     else

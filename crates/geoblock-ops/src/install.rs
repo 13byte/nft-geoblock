@@ -749,7 +749,7 @@ mod tests {
                 BOOT | RECONCILE | UPDATE => {
                     is("MemoryMax", &["2G"]);
                     is("CapabilityBoundingSet", &["CAP_NET_ADMIN CAP_NET_RAW"]);
-                    is("ReadWritePaths", &["/var/lib/nft-geoblock"]);
+                    is("ReadWritePaths", &["-/var/lib/nft-geoblock"]);
                     assert_eq!(filter[2..], ["@chown"], "{name}");
                 }
                 LOG_DAEMON_UNIT => {

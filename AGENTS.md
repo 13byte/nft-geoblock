@@ -283,7 +283,7 @@ all four <- `geoblock-ops` <- `nft-geoblock`. `geoblock-core` does no I/O; `geob
 - A change to `nft-geoblock.service`, to the rescue table's boot path or to how the sshd ports
   are read (`geoblock_kernel::sshd`): run `tests/install/boot-rescue.sh --binary <static
   binary>` as root. It boots Debian 12 and 13 and Ubuntu 22.04 and 24.04 in containers (own
-  network namespace, not privileged) without a dataset, and expects the rescue table each time and an
+  network namespace, not privileged) without a dataset and without the state directory, and expects the rescue table each time and an
   sshd that a stop and a start of the unit leave alone. It is not part of `scripts/check.sh`
   (root, Docker and a network).
 - A change to the install, upgrade, first-run or removal steps (the README,

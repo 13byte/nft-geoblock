@@ -17,9 +17,13 @@
 #     no-dataset  a boot with a database and no dataset: the unit is active and the rescue table
 #                 opens port 22. /run/sshd does not exist yet at that point on Debian 12 and
 #                 Ubuntu, and `sshd -T` fails without it;
+#     state-lost  the state directory is deleted while the boot unit is active: the reconcile and
+#                 update units still run their command, which names the missing directory in its
+#                 error (systemd does not fail to set the unit up);
 #     sshd-kept   the unit is stopped and started while sshd runs: /run/sshd is the same
 #                 directory with the same mode and content, ssh.service the same process, and
 #                 sshd answers new connections after each of the two;
+#     absent      a boot without the state directory: as no-dataset;
 #   Outputs: one line per check on stderr, then one JSON line on stdout
 #     {"suite":"boot-rescue","ok":bool,"checks":[{"image","check","ok","detail"}]}. Exit 0 only
 #     when every check holds; 2 for a wrong use; 6 when not root or Docker is missing.
@@ -117,6 +121,18 @@ sshd_kept() {
     done
     echo "unchanged: ${before}"
 }
+state_lost() {
+    local unit status
+    box rm -r /var/lib/nft-geoblock
+    for unit in reconcile update; do
+        box systemctl start "nft-geoblock-${unit}.service" > /dev/null 2>&1 || true
+        status="$(box systemctl show "nft-geoblock-${unit}.service" -p ExecMainStatus --value)"
+        box journalctl -b -o cat -u "nft-geoblock-${unit}.service" --no-pager |
+            grep -q "\"command\":\"${unit}\",\"ok\":false.*/var/lib/nft-geoblock" \
+            || { echo "${unit}: exit ${status}, the command did not run"; return 1; }
+    done
+    echo "both commands ran and named the missing directory"
+}
 # judged <check> <function>: a check whose text is its detail.
 judged() {
     local text
@@ -162,7 +178,12 @@ DOCKERFILE
     box nft-geoblock admin migrate-db --json > /dev/null
     reboot
     rescued no-dataset
+    judged state-lost state_lost
+    box nft-geoblock admin migrate-db --json > /dev/null
     judged sshd-kept sshd_kept
+    box rm -r /var/lib/nft-geoblock
+    reboot
+    rescued absent
     remove_box
 done
 joined="$(IFS=,; printf '%s' "${checks[*]}")"
