@@ -210,7 +210,7 @@ pub const RECONCILE_LOCK_TIMEOUT: Duration = Duration::from_secs(30);
 pub const UPDATE_LOCK_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// A lock timeout in seconds: unparsable, negative or NaN values are `InvalidSetting`; `inf`
-/// waits forever.
+/// and any other number beyond the range of `Duration` wait forever.
 fn lock_timeout(
     env: &BTreeMap<String, String>,
     name: &str,
@@ -220,12 +220,11 @@ fn lock_timeout(
         return Ok(Some(default));
     };
     let value = raw.trim().parse::<f64>().map_err(|_| invalid(name, raw))?;
-    if value.is_infinite() && value > 0.0 {
-        return Ok(None);
+    match Duration::try_from_secs_f64(value) {
+        Ok(timeout) => Ok(Some(timeout)),
+        Err(_) if value > 0.0 => Ok(None),
+        Err(_) => Err(invalid(name, raw)),
     }
-    Duration::try_from_secs_f64(value)
-        .map(Some)
-        .map_err(|_| invalid(name, raw))
 }
 
 /// `GEOBLOCK_PROTECTED_COUNTRIES`: codes separated by commas, blanks around them ignored.

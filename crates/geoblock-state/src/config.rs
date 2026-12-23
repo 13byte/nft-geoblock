@@ -1095,6 +1095,25 @@ systemctl = "/opt/bin/systemctl"
     }
 
     #[test]
+    fn every_number_of_seconds_the_file_accepts_is_a_usable_lock_timeout() {
+        for (seconds, endless) in [
+            ("0", false),
+            ("9223372036854775807", false),
+            ("1e20", true),
+            ("1e300", true),
+        ] {
+            let text = format!("[reconcile]\nlock_timeout = {seconds}\n");
+            let file = ConfigFile::parse(&text).unwrap();
+            let settings = Settings::from_map(file.variables()).unwrap();
+            assert_eq!(
+                settings.reconcile_lock_timeout.is_none(),
+                endless,
+                "{seconds}"
+            );
+        }
+    }
+
+    #[test]
     fn the_boot_rescue_takes_every_path_and_program_that_is_valid_on_its_own() {
         let dir = TempDir::new("config-rescue");
         let file = dir.path().join("config.toml");
