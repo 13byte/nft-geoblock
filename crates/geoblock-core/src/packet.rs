@@ -7,8 +7,9 @@
 //!   is the IPv4 TTL or the IPv6 hop limit;
 //! - IPv4 `proto` is the protocol field; IPv6 `proto` is the first header after the extension
 //!   headers that are walked (hop-by-hop, routing, fragment, destination options,
-//!   authentication); ESP and "no next header" end the walk, as does a header the bytes do not
-//!   hold in full (the protocol number reached so far is reported);
+//!   authentication); ESP and "no next header" end the walk, as does a later fragment (what
+//!   follows its fragment header is payload) and a header the bytes do not hold in full (the
+//!   protocol number reached so far is reported);
 //! - ports are present only for TCP, UDP and UDP-Lite, only in the first fragment, and only when
 //!   the bytes hold the whole transport header (20 bytes of TCP, 8 of UDP), as the kernel log
 //!   printed `INCOMPLETE` instead of ports otherwise; TCP flags come with the ports;
@@ -139,6 +140,9 @@ fn parse6(bytes: &[u8]) -> Option<PacketFacts> {
     let mut at = 40_usize;
     let mut first_fragment = true;
     for _ in 0..MAX_EXTENSION_HEADERS {
+        if !first_fragment {
+            break;
+        }
         let step = match proto {
             HOP_BY_HOP | ROUTING | DEST_OPTS => {
                 bytes.get(at + 1).map(|units| (usize::from(*units) + 1) * 8)
@@ -312,6 +316,19 @@ mod tests {
         assert_eq!((facts.proto, facts.ports), (17, Some((7, 9))));
         // ESP ends the walk.
         assert_eq!(parse(&ipv6(50, &[0; 8])).unwrap().proto_name(), Some("ESP"));
+    }
+
+    /// What follows the fragment header of a later fragment is the middle of the payload, not
+    /// an extension header.
+    #[test]
+    fn a_later_ipv6_fragment_is_not_walked_into() {
+        let mut later = vec![60, 0, 0, 0x08, 0, 0, 0, 7];
+        later.extend_from_slice(&[6, 0, 0, 0, 0, 0, 0, 0]);
+        let facts = parse(&ipv6(44, &later)).unwrap();
+        assert_eq!((facts.proto, facts.ports), (60, None));
+        // The first fragment holds that header.
+        later[3] = 1;
+        assert_eq!(parse(&ipv6(44, &later)).unwrap().proto, 6);
     }
 
     #[test]
