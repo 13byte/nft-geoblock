@@ -157,7 +157,8 @@ them:
   the configuration file with other protected countries and the SSH pre-check against real
   sessions (`tests/netns/cli/config.sh`; against a table that is not the stored policy's:
   `tests/netns/cli/ssh-in-force.sh`), and the table, `logd` and `logs` with real packets
-  and log rates from the configuration file (`tests/netns/cli/logd.sh`).
+  and log rates from the configuration file (`tests/netns/cli/logd.sh`), and the log daemon
+  with a full disk and a cut last line (`tests/netns/cli/logd-failures.sh`).
 
 No suite is ever skipped: each one passes or fails, and none needs anything outside this
 repository. Dataset bundles for the `availability` and `cli` suites come from

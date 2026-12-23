@@ -1,0 +1,156 @@
+#!/usr/bin/env bash
+# Contract: failure scenarios of the log daemon (CLI namespace suite): the real binary, a real
+#   kernel and real packets (run by tests/netns/cli/run.sh through run-in-netns.sh; refuses the
+#   host namespaces).
+#   Inputs: $1 = nft-geoblock binary, $2 = results file (JSON lines in the format of
+#     cli_helper.py expect).
+#   Topology: the fake host and its peer (lib.sh); dataset: availability_probe.py bundle a;
+#     allowed: KR (protected), JP; every dropped and accepted packet is logged.
+#   Scenarios:
+#     disk full: drop.jsonl alone lies on a file system without room; no fragment of a record
+#       stays at its end, and every record written after there is room again is read back;
+#     killed in a write: a cut last line does not swallow the first record of the next run.
+#   Every step waits for its event (a record in a file, an event of the operation log), never
+#   for a time to pass; packets of the group are recorded in the order they were logged, so an
+#   access record shows that everything logged before it was dealt with.
+#   Outputs: result lines on stdout and in $2, closed by `scenario-complete:logd-failures` (ok
+#     only when the foreign view never changed); exit 0 (the driver judges the results).
+#   Must not: run outside a private namespace (checked); write outside its /tmp state directory
+#     and $2; leave a process or a mount behind.
+set -euo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+netns="$(cd "${here}/.." && pwd)"
+# shellcheck source=tests/netns/lib.sh
+source "${netns}/lib.sh"
+# shellcheck source=tests/netns/rust_state.sh
+source "${netns}/rust_state.sh"
+require_private_netns
+require_private_mountns
+
+bin="$(realpath -e -- "$1")"
+results="$2"
+state="$(mktemp -d /tmp/ngbt-logd-failures.XXXXXX)"
+logd_pid=""
+cleanup() {
+    [[ -z "${logd_pid}" ]] || kill -KILL "${logd_pid}" 2> /dev/null || true
+    wait 2> /dev/null || true
+    fake_host_down
+    umount "${state}/log/drop.jsonl" "${state}/full" 2> /dev/null || true
+    rm -rf -- "${state}"
+}
+trap cleanup EXIT
+fake_host_up
+ngbr_setup "${state}" "${bin}"
+ngbr_foreign_setup
+ngbr_foreign_view > "${state}/foreign-baseline.txt"
+foreign_steps=0
+foreign_changed=()
+
+ops="${GEOBLOCK_LOG_DIR}/ops.jsonl"
+access="${GEOBLOCK_LOG_DIR}/access.jsonl"
+drop="${GEOBLOCK_LOG_DIR}/drop.jsonl"
+# check <name> <what was seen> <command...>: one result line, ok when the command succeeds.
+check() {
+    local name="$1" seen="$2" ok=true
+    shift 2
+    "$@" || ok=false
+    python3 -c 'import json, sys
+name, ok, seen = sys.argv[1:]
+print(json.dumps({"check": name, "ok": ok == "true", "exit": 0, "want_exit": 0,
+                  "failed": [] if ok == "true" else [seen]}, sort_keys=True))' \
+        "${name}" "${ok}" "${seen}" | tee -a "${results}"
+}
+# finished <scenario>: the foreign view after a scenario.
+finished() {
+    foreign_steps=$(( foreign_steps + 1 ))
+    ngbr_foreign_same "${state}/foreign-baseline.txt" || foreign_changed+=("$1")
+}
+# eventually <what> <command...>: wait until the command succeeds; the scenario fails after 30 s.
+eventually() {
+    local what="$1" deadline=$(( SECONDS + 30 ))
+    shift
+    until "$@"; do
+        [[ ${SECONDS} -lt ${deadline} ]] || { echo "timed out: ${what}" >&2; exit 1; }
+        sleep 0.02
+    done
+}
+# lines <pattern> <file>: how many lines of the file match (0 for a missing file).
+lines() { grep -c -- "$1" "$2" 2> /dev/null || true; }
+more_than() { [[ "$(lines "$2" "$3")" -gt "$1" ]]; }
+start() {
+    local before
+    before="$(lines '"step":"listen"' "${ops}")"
+    "${bin}" logd --json > "${state}/logd.out" 2>&1 &
+    logd_pid=$!
+    eventually "the listener" more_than "${before}" '"step":"listen"' "${ops}"
+}
+# finish <signal>: end the daemon; its exit status is in $status.
+finish() {
+    status=0
+    kill "-$1" "${logd_pid}"
+    wait "${logd_pid}" 2> /dev/null || status=$?
+    logd_pid=""
+}
+# send <source> <count>: UDP datagrams from the peer to a closed port of the fake host.
+send() {
+    ngbt_peer python3 -c 'import socket, sys
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.bind((sys.argv[1], 0))
+for _ in range(int(sys.argv[2])):
+    s.sendto(b"x", (sys.argv[3], 9))' "$1" "$2" "${NGBT_HOST4}"
+}
+# recorded: everything logged so far was dealt with (an accepted packet from JP has its record).
+recorded() {
+    local before
+    before="$(lines 198.18.96.9 "${access}")"
+    send 198.18.96.9 1
+    eventually "an access record" more_than "${before}" 198.18.96.9 "${access}"
+}
+# read_back <source>: `logs` finds a drop record of the source and skips nothing.
+read_back() {
+    "${bin}" logs --json --stream drop --lines 100000 --src "$1" > "${state}/out" 2> "${state}/err"
+    [[ "$(wc -l < "${state}/out")" -ge 1 && ! -s "${state}/err" ]]
+}
+
+bundle="$(python3 "${netns}/availability_probe.py" bundle --out "${state}/bundles" --variant a)"
+sha="$(ngbr_get 'd["sha256"]' <<< "${bundle}")"
+ngbr_publish_bundle "${state}/bundles/${sha}" "${sha}"
+export GEOBLOCK_DROP_LOG_RATE=unlimited
+ngbr admin migrate-db > "${state}/out"
+ngbr block-all --except JP > "${state}/out"
+
+# --- Disk full --------------------------------------------------------------------------------
+# Room for 8 KiB: the first batches of the burst do not fit, and end inside a record.
+mkdir "${state}/full"
+mount -t tmpfs -o size=64k ngbt-full "${state}/full"
+touch "${state}/full/drop.jsonl" "${drop}"
+mount --bind "${state}/full/drop.jsonl" "${drop}"
+start
+head -c 57344 /dev/zero > "${state}/full/filler"
+send 198.18.32.9 200
+recorded
+whole_lines() { [[ -s "${drop}" && -z "$(tail -c 1 "${drop}")" ]]; }
+check logd-disk-full-leaves-no-fragment "ends with: $(tail -c 60 "${drop}")" whole_lines
+rm -- "${state}/full/filler"
+send 198.18.33.9 1
+recorded
+check logd-disk-full-recovers 'the record is missing or a line was skipped' read_back 198.18.33.9
+finish KILL
+umount "${drop}" "${state}/full"
+finished disk-full
+
+# --- Killed in a write ------------------------------------------------------------------------
+printf '{"ts":"2026-12-03T00:42:04+09:00","verd' > "${drop}"
+start
+send 198.18.34.9 1
+recorded
+only_the_fragment_is_skipped() {
+    if read_back 198.18.34.9; then return 1; fi # the fragment itself is skipped
+    [[ "$(wc -l < "${state}/out")" -eq 1 ]] && grep -q 'skipped 1 malformed' "${state}/err"
+}
+check logd-cut-line-swallows-nothing "$(head -c 200 "${drop}")" only_the_fragment_is_skipped
+finish KILL
+finished killed-in-a-write
+
+python3 "${here}/cli_helper.py" complete --results "${results}" --scenario logd-failures \
+    --steps "${foreign_steps}" -- "${foreign_changed[@]}"

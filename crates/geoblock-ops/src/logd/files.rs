@@ -8,6 +8,9 @@
 //! - a record batch is never split across two files: the file is rotated before a batch that
 //!   would take it past the limit (an empty file is never rotated, so a batch larger than the
 //!   limit is still written);
+//! - a line is never cut for good: a write that fails half way (a full disk) is cut back to its
+//!   last whole record, and a file that does not end in a newline (the daemon was killed in a
+//!   write) gets one before the next record, so a fragment never swallows that record;
 //! - rotation is renames only (`.N` to `.N+1` below the first free number, else the oldest is
 //!   removed first, then `<file>` to `<file>.1`), so the receive loop is not held up and a
 //!   rotation that failed half way costs no further generation when it is tried again; the
@@ -25,7 +28,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
 
@@ -41,6 +44,8 @@ pub(crate) struct LogFile {
     file: File,
     size: u64,
     identity: (u64, u64),
+    /// The file does not end in a newline: the next record needs one before it.
+    torn: bool,
     rotation: LogRotation,
     compressor: Option<JoinHandle<()>>,
 }
@@ -72,8 +77,17 @@ fn absent(path: &Path) -> bool {
     matches!(fs::symlink_metadata(path), Err(error) if error.kind() == io::ErrorKind::NotFound)
 }
 
+/// True when the last of the `size` bytes of `file` is not a newline (or cannot be read: a
+/// blank line is no harm).
+fn torn(file: &File, size: u64) -> bool {
+    let mut last = [0_u8; 1];
+    size.checked_sub(1)
+        .is_some_and(|offset| file.read_exact_at(&mut last, offset).is_err() || last != *b"\n")
+}
+
 fn open_append(path: &Path) -> io::Result<(File, u64, (u64, u64))> {
     let file = OpenOptions::new()
+        .read(true)
         .append(true)
         .create(true)
         .mode(FILE_MODE)
@@ -124,6 +138,7 @@ impl LogFile {
         let (file, size, identity) = open_append(path)?;
         let mut log = LogFile {
             path: path.to_path_buf(),
+            torn: torn(&file, size),
             file,
             size,
             identity,
@@ -175,6 +190,13 @@ impl LogFile {
         }
     }
 
+    fn reopen(&mut self) -> io::Result<()> {
+        let (file, size, identity) = open_append(&self.path)?;
+        self.torn = torn(&file, size);
+        (self.file, self.size, self.identity) = (file, size, identity);
+        Ok(())
+    }
+
     fn rotate(&mut self) -> io::Result<()> {
         self.join_compressor();
         let keep = self.rotation.keep.max(1);
@@ -197,8 +219,7 @@ impl LogFile {
             }
         }
         fs::rename(&self.path, generation(&self.path, 1, false))?;
-        let (file, size, identity) = open_append(&self.path)?;
-        (self.file, self.size, self.identity) = (file, size, identity);
+        self.reopen()?;
         let second = generation(&self.path, 2, false);
         if keep >= 2 && second.exists() {
             self.compressor = std::thread::Builder::new()
@@ -227,21 +248,68 @@ impl LogFile {
                 rotated = self.rotate();
             }
         }
-        self.file.write_all(bytes)?;
-        self.size = self.size.saturating_add(length);
+        if self.torn {
+            self.write(b"\n")?;
+            self.torn = false;
+        }
+        self.write(bytes)?;
         rotated
+    }
+
+    /// Write `bytes`; when that fails half way, cut the file back to the last whole record.
+    fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
+        let mut rest = bytes;
+        let failed = loop {
+            if rest.is_empty() {
+                break None;
+            }
+            match self.file.write(rest) {
+                Ok(0) => break Some(io::ErrorKind::WriteZero.into()),
+                Ok(count) => rest = rest.get(count..).unwrap_or_default(),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => break Some(error),
+            }
+        };
+        let written = bytes.get(..bytes.len() - rest.len()).unwrap_or_default();
+        let whole = written
+            .iter()
+            .rposition(|byte| *byte == b'\n')
+            .map_or(0, |index| index + 1);
+        let fragment = if failed.is_some() {
+            written.len() - whole
+        } else {
+            0
+        };
+        self.size = self
+            .size
+            .saturating_add(u64::try_from(written.len()).unwrap_or(u64::MAX));
+        if fragment > 0 {
+            // From the file's own length: `size` may be behind a truncation from outside.
+            let fragment = u64::try_from(fragment).unwrap_or(u64::MAX);
+            let cut = self.file.metadata().and_then(|meta| {
+                let end = meta.len().saturating_sub(fragment);
+                self.file.set_len(end).map(|()| end)
+            });
+            match cut {
+                Ok(end) => self.size = end,
+                Err(_) => self.torn = true,
+            }
+        }
+        failed.map_or(Ok(()), Err)
     }
 
     /// Reopen the file when the path no longer names the open one, else take over its size.
     pub(crate) fn check(&mut self) -> io::Result<()> {
         match fs::metadata(&self.path) {
-            Ok(meta) if (meta.dev(), meta.ino()) == self.identity => self.size = meta.len(),
-            _ => {
-                let (file, size, identity) = open_append(&self.path)?;
-                (self.file, self.size, self.identity) = (file, size, identity);
+            Ok(meta) if (meta.dev(), meta.ino()) == self.identity => {
+                if meta.len() != self.size {
+                    self.size = meta.len();
+                    self.torn = torn(&self.file, self.size);
+                }
+                Ok(())
             }
+            _ => self.reopen(),
         }
-        Ok(())
     }
 }
 
@@ -477,6 +545,23 @@ mod tests {
         fs::write(&path, "").unwrap();
         log.check().unwrap();
         assert_eq!(log.size, 0);
+    }
+
+    /// The daemon was killed in a write (or the machine lost power): the first record after the
+    /// cut line stays a record of its own.
+    #[test]
+    fn a_torn_last_line_does_not_swallow_the_next_record() {
+        let dir = Dir::new("torn");
+        let path = dir.0.join("drop.jsonl");
+        fs::write(&path, "whole\nto").unwrap();
+        let mut log = LogFile::open(&path, rotation(1 << 20, 2)).unwrap();
+        log.append(b"next\n").unwrap();
+        log.append(b"last\n").unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "whole\nto\nnext\nlast\n"
+        );
+        assert_eq!(log.size, 19);
     }
 
     #[test]
