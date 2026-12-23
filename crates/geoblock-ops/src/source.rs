@@ -11,6 +11,8 @@
 //!   catalog), and when the metadata the catalog comes from is consistent (`bundle_sha256` and
 //!   `catalog_identity`). `country-ranges.json` is not read then: that it is intact and has the
 //!   dataset SHA-256 was checked when the index was built from it;
+//!   Its addresses are not held in memory; when they can no longer be read, `compile` reads
+//!   the ranges;
 //! - otherwise, whatever the reason, the ranges are read and the whole bundle validated
 //!   (`geoblock_dataset::validate_bundle`), which reports what is wrong with it;
 //! - a plan is returned only with the desired policy hash, which covers the dataset SHA-256.
@@ -22,7 +24,7 @@ use geoblock_core::canon::Sha256Hex;
 use geoblock_core::ccindex::TableIndex;
 use geoblock_core::compile::plan::{TablePlan, compile, compile_index};
 use geoblock_core::dataset::DatasetRanges;
-use geoblock_dataset::{DatasetError, load_active_dataset, read_active_index};
+use geoblock_dataset::{DatasetError, IndexHandle, load_active_dataset, open_active_index};
 use geoblock_kernel::verify::KernelState;
 use geoblock_state::Settings;
 
@@ -31,22 +33,35 @@ use crate::error::OpsError;
 
 /// The data of the active dataset a table is compiled from.
 pub(crate) enum TableSource {
-    Index(TableIndex),
+    Index(TableIndex<IndexHandle>),
     Ranges(DatasetRanges),
 }
 
 /// The index of the active bundle, when it can stand for the ranges of `desired`.
-fn usable_index(settings: &Settings, desired: &Desired) -> Option<TableIndex> {
+fn usable_index(settings: &Settings, desired: &Desired) -> Option<TableIndex<IndexHandle>> {
     let meta = &desired.meta;
     if meta.bundle_sha256 != meta.dataset_sha256 || meta.catalog_identity != desired.catalog.sha256
     {
         return None;
     }
-    let index = read_active_index(settings)?;
+    let index = open_active_index(settings)?;
     if index.dataset_sha256() != desired.dataset_sha256() {
         return None;
     }
     index.into_table_index(&desired.catalog)
+}
+
+/// The validated ranges of the active bundle, which must be those of `desired`.
+fn load_ranges(settings: &Settings, desired: &Desired) -> Result<DatasetRanges, OpsError> {
+    let dataset = load_active_dataset(settings)?;
+    if &dataset.sha256 != desired.dataset_sha256() {
+        return Err(OpsError::from(DatasetError::InvalidBundle(format!(
+            "active dataset {} differs from its metadata {}",
+            dataset.sha256,
+            desired.dataset_sha256()
+        ))));
+    }
+    Ok(dataset)
 }
 
 impl TableSource {
@@ -55,15 +70,7 @@ impl TableSource {
         if let Some(index) = usable_index(settings, desired) {
             return Ok(Self::Index(index));
         }
-        let dataset = load_active_dataset(settings)?;
-        if &dataset.sha256 != desired.dataset_sha256() {
-            return Err(OpsError::from(DatasetError::InvalidBundle(format!(
-                "active dataset {} differs from its metadata {}",
-                dataset.sha256,
-                desired.dataset_sha256()
-            ))));
-        }
-        Ok(Self::Ranges(dataset))
+        load_ranges(settings, desired).map(Self::Ranges)
     }
 
     /// `index` or `ranges`, as the operation log names it.
@@ -97,10 +104,14 @@ impl TableSource {
         desired: &Desired,
     ) -> Result<TablePlan, OpsError> {
         let (rules, protected) = (&desired.view.actions, &settings.protected);
+        let logging = settings.logging;
         let plan = match self {
-            Self::Index(index) => compile_index(index, rules, protected, settings.logging),
-            Self::Ranges(dataset) => compile(dataset, rules, protected, settings.logging),
-        }?;
+            Self::Index(index) => match compile_index(index, rules, protected, logging)? {
+                Some(plan) => plan,
+                None => compile(&load_ranges(settings, desired)?, rules, protected, logging)?,
+            },
+            Self::Ranges(dataset) => compile(dataset, rules, protected, logging)?,
+        };
         if plan.policy_hash() != &desired.policy_hash {
             return Err(OpsError::KernelUnhealthy {
                 state: KernelState::Unknown,

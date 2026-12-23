@@ -33,8 +33,8 @@ pub use encode::{EncodedDataset, RawCountry, encode_dataset};
 pub use error::{DatasetError, FetchedBytes, HttpMethod};
 pub use fetch::USER_AGENT;
 pub use index::{
-    IndexOrigin, LoadedIndex, ensure_active_index, ensure_active_index_from, load_active_index,
-    read_active_index,
+    IndexHandle, IndexOrigin, LoadedIndex, ensure_active_index, ensure_active_index_from,
+    load_active_index, open_active_index,
 };
 pub use meta::{BundleMeta, Validators};
 pub use mmdb::convert_mmdb;

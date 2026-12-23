@@ -109,6 +109,18 @@ fn sweep<R: Interval>(
     }
 }
 
+/// Append `range`, which lies after every range of `out`, merged with the last one when they
+/// touch.
+pub(crate) fn push_merged<R: Interval>(out: &mut Vec<R>, range: R) {
+    if let Some(previous) = out.last_mut()
+        && R::checked_next(previous.last()) == Some(range.first())
+    {
+        *previous = R::spanning(previous.first(), range.last());
+        return;
+    }
+    out.push(range);
+}
+
 /// Flatten the sources of one family (see the module contract).
 pub(crate) fn flatten<R: Interval>(sources: &[(RangeSource, &[R])]) -> Flattened<R> {
     let n = sources.iter().map(|(_, ranges)| ranges.len()).sum();

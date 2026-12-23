@@ -2,11 +2,12 @@
 //! the log daemon reads to name the source country of a logged packet and a full apply to
 //! compile the table.
 //! Inputs: `Settings` paths; for `ensure_active_index` the caller holds the writer lock.
-//! Outputs: `read_active_index`: the index of the active bundle from its file only (`None`
-//! when there is no intact file of this format for this dataset, or when the active pointer is
-//! not a link to a bundle directory below `datasets_dir`, which `validate_bundle` refuses
-//! too); it never reads the ranges, so it says nothing about them; `load_active_index`: the index of the active bundle and where it came from
-//! (`File`, or `Built` from the ranges when the file is absent, damaged or of another dataset;
+//! Outputs: `open_active_index`: the index file of the active bundle, checked and held open with
+//! its addresses still on disk (`None` when there is no intact file of this format for this
+//! dataset, or when the active pointer is not a link to a bundle directory below
+//! `datasets_dir`, which `validate_bundle` refuses too); it never reads the ranges, so it says
+//! nothing about them; `load_active_index`: the index of the active bundle in memory and where
+//! it came from (`File`, or `Built` from the ranges when the file is absent, damaged or of another dataset;
 //! a built index is not written, so a reader needs no write access); `ensure_active_index`
 //! and `ensure_active_index_from` (for a caller that already holds the active ranges):
 //! whether the file had to be written (it is when `load_active_index` would have had to
@@ -14,15 +15,18 @@
 //! Invariants: the file is the bundle's third file, written 0600 through a hidden temporary
 //! file and an atomic rename, after the bundle itself is complete (a publication writes it
 //! before the active pointer moves to the bundle, so a reader that follows the pointer finds
-//! it), and removed with the bundle; it never takes part in the bundle's identity (`validate_bundle` ignores it), so a
+//! it), and removed with the bundle; since the file is only ever replaced by a rename, an open
+//! one keeps the bytes that were checked; it never takes part in the bundle's identity (`validate_bundle` ignores it), so a
 //! bundle published without one, or one whose index is lost, stays valid; an index is used only
 //! when its recorded dataset SHA-256 equals the name of the bundle directory.
 //! Must not: change `country-ranges.json`, `dataset-meta.json` or the active pointer.
 
-use std::fs;
+use std::fs::{self, File};
+use std::os::unix::fs::FileExt;
 use std::path::Path;
 
-use geoblock_core::ccindex::CountryIndex;
+use geoblock_core::canon::Sha256Hex;
+use geoblock_core::ccindex::{CountryIndex, IndexBytes, IndexFile};
 use geoblock_core::dataset::DatasetRanges;
 use geoblock_state::Settings;
 use serde::Serialize;
@@ -51,22 +55,40 @@ pub struct LoadedIndex {
     pub origin: IndexOrigin,
 }
 
-/// The index stored at `path`, when it is intact and belongs to dataset `sha`.
-fn read_index(path: &Path, sha: &geoblock_core::canon::Sha256Hex) -> Option<CountryIndex> {
-    let bytes = fs::read(path).ok()?;
-    CountryIndex::decode(&bytes).filter(|index| index.dataset_sha256() == sha)
+/// An index file held open.
+#[derive(Debug)]
+pub struct IndexHandle {
+    file: File,
+    size: usize,
 }
 
-/// The index of the active bundle, from its file only (see the module contract).
+impl IndexBytes for IndexHandle {
+    fn size(&self) -> usize {
+        self.size
+    }
+
+    fn read_at(&self, at: usize, out: &mut [u8]) -> Option<()> {
+        self.file.read_exact_at(out, u64::try_from(at).ok()?).ok()
+    }
+}
+
+/// The index file at `path`, when it is intact and belongs to dataset `sha`.
+fn open_index(path: &Path, sha: &Sha256Hex) -> Option<IndexFile<IndexHandle>> {
+    let file = File::open(path).ok()?;
+    let size = usize::try_from(file.metadata().ok()?.len()).ok()?;
+    IndexFile::open(IndexHandle { file, size }).filter(|index| index.dataset_sha256() == sha)
+}
+
+/// The index file of the active bundle (see the module contract).
 #[must_use]
-pub fn read_active_index(settings: &Settings) -> Option<CountryIndex> {
+pub fn open_active_index(settings: &Settings) -> Option<IndexFile<IndexHandle>> {
     let sha = active_dataset_sha(settings).ok()??;
     let bundle = active_bundle(settings).ok()?;
     let datasets = fs::canonicalize(&settings.datasets_dir).ok()?;
     if !is_symlink(&settings.dataset_current) || bundle.parent() != Some(datasets.as_path()) {
         return None;
     }
-    read_index(&bundle.join(INDEX_FILE), &sha)
+    open_index(&bundle.join(INDEX_FILE), &sha)
 }
 
 /// The index of the active bundle (see the module contract).
@@ -76,7 +98,8 @@ pub fn read_active_index(settings: &Settings) -> Option<CountryIndex> {
 /// be built and the bundle does not validate.
 pub fn load_active_index(settings: &Settings) -> Result<LoadedIndex, DatasetError> {
     let sha = active_dataset_sha(settings)?.ok_or(DatasetError::DatasetMissing)?;
-    if let Some(index) = read_index(&settings.dataset_current.join(INDEX_FILE), &sha) {
+    let file = open_index(&settings.dataset_current.join(INDEX_FILE), &sha);
+    if let Some(index) = file.and_then(IndexFile::load) {
         return Ok(LoadedIndex {
             index,
             origin: IndexOrigin::File,
@@ -119,7 +142,7 @@ pub fn ensure_active_index(settings: &Settings) -> Result<bool, DatasetError> {
 /// Make sure the bundle directory `bundle`, which holds `dataset`, has its index file; true
 /// when it had to be written.
 pub(crate) fn ensure_index(bundle: &Path, dataset: &DatasetRanges) -> Result<bool, DatasetError> {
-    if read_index(&bundle.join(INDEX_FILE), &dataset.sha256).is_some() {
+    if open_index(&bundle.join(INDEX_FILE), &dataset.sha256).is_some() {
         return Ok(false);
     }
     write_index(bundle, &CountryIndex::build(dataset))?;
@@ -149,12 +172,14 @@ pub fn ensure_active_index_from(
 mod tests {
     use std::fs;
 
+    use geoblock_core::ccindex::{CountryIndex, IndexFile};
     use geoblock_core::net::parse_addr;
+    use geoblock_state::Settings;
     use sha2::{Digest, Sha256};
 
     use super::{
         INDEX_FILE, IndexOrigin, ensure_active_index, ensure_active_index_from, load_active_index,
-        read_active_index,
+        open_active_index,
     };
     use crate::bundle::{RANGES_FILE, load_active_dataset};
     use crate::error::DatasetError;
@@ -175,6 +200,11 @@ mod tests {
         .expect("publish");
         let _ = fs::remove_file(fx.settings.dataset_current.join(INDEX_FILE));
         fx
+    }
+
+    /// The index of the active bundle, from its file only.
+    fn read_active_index(settings: &Settings) -> Option<CountryIndex> {
+        open_active_index(settings).and_then(IndexFile::load)
     }
 
     #[test]

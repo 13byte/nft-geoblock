@@ -34,8 +34,8 @@ use std::collections::BTreeMap;
 
 use crate::action::{Action, Verdict};
 use crate::canon::Sha256Hex;
-use crate::ccindex::TableIndex;
-use crate::compile::intervals::{RangeSource, flatten4, flatten6};
+use crate::ccindex::{IndexBytes, TableIndex};
+use crate::compile::intervals::{RangeSource, flatten4, flatten6, push_merged};
 use crate::country::{CountryCode, ProtectedCountries};
 use crate::dataset::{CountryRanges, DatasetRanges};
 use crate::error::CoreError;
@@ -103,13 +103,7 @@ fn build_chains(shape: &PolicyShape) -> Vec<ChainPlan> {
 fn merge<R: Interval>(ranges: impl Iterator<Item = R>) -> Vec<R> {
     let mut out: Vec<R> = Vec::new();
     for range in ranges {
-        if let Some(previous) = out.last_mut()
-            && R::checked_next(previous.last()) == Some(range.first())
-        {
-            *previous = R::spanning(previous.first(), range.last());
-            continue;
-        }
-        out.push(range);
+        push_merged(&mut out, range);
     }
     out
 }
@@ -230,25 +224,37 @@ pub fn compile(
 }
 
 /// Compile the table from the country index of a dataset: the same plan as `compile` of its
-/// ranges (see the module contract). Each source is decided once.
-pub fn compile_index(
-    index: &TableIndex,
+/// ranges (see the module contract), or `None` when the addresses of the index cannot be read any
+/// more. Each source is decided once, and the addresses of the others are never in memory.
+pub fn compile_index<B: IndexBytes>(
+    index: &TableIndex<B>,
     rules: &BTreeMap<CountryCode, Action>,
     protected: &ProtectedCountries,
     logging: LogSettings,
-) -> Result<TablePlan, CoreError> {
+) -> Result<Option<TablePlan>, CoreError> {
     let shape = policy_shape(rules, index.catalog(), protected)?;
     let always = index.by_token(
         |source| matches!(source, RangeSource::Country(code) if protected.contains(code)),
     );
     let exceptions = index.by_token(|source| is_exception(&shape, source));
-    let elements = Elements {
-        always4: merge(index.intervals4(&always)),
-        always6: merge(index.intervals6(&always)),
-        src4: merge(index.intervals4(&exceptions)),
-        src6: merge(index.intervals6(&exceptions)),
+    let Some([always4, src4]) = index.select4([&always, &exceptions]) else {
+        return Ok(None);
     };
-    Ok(assemble(index.dataset_sha256(), &shape, logging, elements))
+    let Some([always6, src6]) = index.select6([&always, &exceptions]) else {
+        return Ok(None);
+    };
+    let elements = Elements {
+        always4,
+        always6,
+        src4,
+        src6,
+    };
+    Ok(Some(assemble(
+        index.dataset_sha256(),
+        &shape,
+        logging,
+        elements,
+    )))
 }
 
 fn count(len: usize) -> u64 {

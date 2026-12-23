@@ -13,7 +13,9 @@
 //! names a country that is the first to list the address, `STATIC` inside a static network and
 //! `UNKNOWN` outside every range. The same index gives `compile`'s plan, complete and after a
 //! round trip through its file form, for every dataset in which no address has two sources
-//! (countries, static networks), and no plan for any other.
+//! (countries, static networks), and no plan for any other; it also restricts the dataset to
+//! given addresses as the ranges do, and a restricted dataset gives each of these the decision
+//! and the countries of the whole one.
 //! Inputs: generated cases. Outputs: test failures with the shrunk case.
 //! Must not: share logic with the code under test beyond public types.
 
@@ -23,7 +25,7 @@ use std::collections::BTreeMap;
 
 use geoblock_core::action::{Action, Verdict};
 use geoblock_core::canon::sha256_hex;
-use geoblock_core::ccindex::{CountryIndex, TOKEN_STATIC, TOKEN_UNKNOWN};
+use geoblock_core::ccindex::{CountryIndex, IndexFile, TOKEN_STATIC, TOKEN_UNKNOWN};
 use geoblock_core::compile::plan::{compile, compile_index};
 use geoblock_core::compile::render::render_full;
 use geoblock_core::country::{CountryCode, KR, ProtectedCountries};
@@ -494,11 +496,14 @@ proptest! {
         protect in prop::collection::vec(0_usize..8, 0..4),
         logging in log_settings(),
     ) {
-        let index = CountryIndex::decode(&CountryIndex::build(&dataset).encode());
+        let bytes = CountryIndex::build(&dataset).encode();
+        let index = IndexFile::open(bytes.as_slice());
         prop_assert!(index.is_some());
         let index = index.and_then(|index| index.into_table_index(&dataset.catalog()));
         prop_assert_eq!(index.is_some(), one_source_each(&dataset));
         let Some(index) = index else { return Ok(()) };
+        let probes = probes(&dataset);
+        prop_assert_eq!(index.restricted_to(&probes), Some(dataset.restricted_to(&probes)));
         let protected = protected_for(&dataset, &protect);
         // The drawn rules, and three that give both defaults in every case: everything
         // blocked, everything allowed, everything allowed but one country.
@@ -513,7 +518,8 @@ proptest! {
         for rules in [drawn, all(Action::Block), all(Action::Allow), all_but_one] {
             let from_ranges = compile(&dataset, &rules, &protected, logging);
             prop_assert!(from_ranges.is_ok());
-            prop_assert_eq!(compile_index(&index, &rules, &protected, logging), from_ranges);
+            let from_index = compile_index(&index, &rules, &protected, logging);
+            prop_assert_eq!(from_index, from_ranges.map(Some));
         }
     }
 
@@ -531,9 +537,15 @@ proptest! {
         let index = CountryIndex::build(&dataset);
         let decoded = CountryIndex::decode(&index.encode());
         prop_assert_eq!(decoded.as_ref(), Some(&index));
+        let restricted = dataset.restricted_to(&probes(&dataset));
         for src in probes(&dataset) {
             let packet = Packet { src, ct: CtState::New, iif_lo: false, dst_multicast: false };
             let model = decide(&dataset, &shape, &packet);
+            prop_assert_eq!(&decide(&restricted, &shape, &packet), &model);
+            let alone = dataset.restricted_to(&[src]);
+            prop_assert_eq!(&decide(&alone, &shape, &packet), &model);
+            prop_assert_eq!(first_country(&alone, src), first_country(&dataset, src));
+            prop_assert_eq!(first_country(&restricted, src), first_country(&dataset, src));
             let cc = index.token(src);
             let first = first_country(&dataset, src);
             if in_static(src) {
@@ -590,15 +602,14 @@ fn edges(extra4: &[&str], extra6: &[&str]) -> DatasetRanges {
 
 #[test]
 fn an_index_gives_no_table_when_an_address_has_two_sources() {
-    let index_of = |data: &DatasetRanges| {
-        CountryIndex::decode(&CountryIndex::build(data).encode())
-            .and_then(|index| index.into_table_index(&data.catalog()))
-    };
+    let file_of = |data: &DatasetRanges| CountryIndex::build(data).encode();
     let kr = ProtectedCountries::default();
     let both = ProtectedCountries::new([KR, common::cc("US")]).unwrap_or_default();
     // Touching ranges, repeats and overlaps within one country, and the ends of the spaces.
     let data = edges(&["203.0.113.0/24"], &["2001:db8:3::/48"]);
-    let index = index_of(&data);
+    let bytes = file_of(&data);
+    let index = IndexFile::open(bytes.as_slice());
+    let index = index.and_then(|index| index.into_table_index(&data.catalog()));
     assert!(index.is_some());
     if let Some(index) = index {
         for (rules, default) in [
@@ -612,7 +623,7 @@ fn an_index_gives_no_table_when_an_address_has_two_sources() {
                     assert_eq!(plan.as_ref().map(|p| p.default_verdict()), Ok(default));
                 }
                 let from_index = compile_index(&index, &rules, protected, LogSettings::default());
-                assert_eq!(from_index, plan);
+                assert_eq!(from_index, plan.map(Some));
             }
         }
     }
@@ -625,11 +636,12 @@ fn an_index_gives_no_table_when_an_address_has_two_sources() {
         (&[], &["2001:db8:2::7/128"]),
         (&[], &["fc00::/128"]),
     ] {
-        assert_eq!(
-            index_of(&edges(extra4, extra6)),
-            None,
-            "{extra4:?} {extra6:?}"
-        );
+        let data = edges(extra4, extra6);
+        let bytes = file_of(&data);
+        let index = IndexFile::open(bytes.as_slice());
+        assert!(index.is_some(), "{extra4:?} {extra6:?}");
+        let index = index.and_then(|index| index.into_table_index(&data.catalog()));
+        assert!(index.is_none(), "{extra4:?} {extra6:?}");
     }
 }
 
