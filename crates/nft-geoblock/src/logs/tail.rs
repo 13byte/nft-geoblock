@@ -6,13 +6,15 @@
 //! following continues, so a partial last line is emitted once it is completed).
 //! Invariants: only complete (newline-terminated) lines are returned; a line longer than
 //! `LINE_CAP` is cut to its first `LINE_CAP` bytes; memory is bounded by the wanted lines plus
-//! one block and one capped line; `want == 0` reads only back to the last newline; a stream's
+//! one block and one capped line; `want == 0` reads only back to the last newline; a file
+//! that became shorter since its length was taken is read from its new end; a stream's
 //! history continues into `<file>.1` when the live file has too few kept lines; both files are
 //! opened before a line is read, and again when a rotation came between, so a rotation while the
 //! history is read neither repeats nor skips a line.
 //! Must not: read forward through a whole file, or write anything.
 
 use std::fs::File;
+use std::io::ErrorKind;
 use std::os::unix::fs::FileExt as _;
 use std::path::Path;
 
@@ -53,7 +55,15 @@ pub fn tail(
         let start = pos.saturating_sub(u64::try_from(BLOCK).unwrap_or(u64::MAX));
         let size = usize::try_from(pos.saturating_sub(start)).unwrap_or(BLOCK);
         let buf = block.get_mut(..size).unwrap_or_default();
-        file.read_exact_at(buf, start)?;
+        match file.read_exact_at(buf, start) {
+            // Shorter than a moment ago: its writer took a partial record back (a full disk).
+            // Nothing was kept yet, so begin at the new end.
+            Err(error) if error.kind() == ErrorKind::UnexpectedEof && end.is_none() => {
+                pos = pos.min(file.metadata()?.len());
+                continue;
+            }
+            read => read?,
+        }
         let mut slice_end = size;
         while let Some(index) = buf
             .get(..slice_end)
@@ -221,6 +231,20 @@ mod tests {
         let mid = format!("{}\n{}\n", "a".repeat(65_530), "b".repeat(20));
         let (lines, _) = run(mid.as_bytes(), 2);
         assert_eq!(lines, vec!["a".repeat(65_530), "b".repeat(20)]);
+    }
+
+    /// The writer took a partial record back between the look at the length and the read.
+    #[test]
+    fn a_file_that_became_shorter_is_read_to_its_new_end() {
+        let dir = TempDir::new("tail-cut");
+        let path = dir.path().join("f.log");
+        std::fs::write(&path, "one\ntwo\n").unwrap();
+        let file = File::open(&path).unwrap();
+        let (lines, end) = tail(&file, 8 + 100, 5, |bytes| {
+            Some(String::from_utf8_lossy(bytes).into_owned()).filter(|s| !s.is_empty())
+        })
+        .unwrap();
+        assert_eq!((lines, end), (vec!["one".into(), "two".into()], 8));
     }
 
     /// The log daemon rotates after the live file was read, before `<file>.1` is.
