@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use netlink_sys::{Socket, SocketAddr, protocols::NETLINK_NETFILTER};
 
 use crate::error::KernelError;
-pub use wire::{Batching, Packet};
+pub use wire::Batching;
 
 const MSG_TRUNC: i32 = 0x20;
 const ENOBUFS: i32 = 105;

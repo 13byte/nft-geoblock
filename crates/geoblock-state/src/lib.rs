@@ -20,9 +20,7 @@ pub mod store;
 mod testutil;
 
 pub use error::StateError;
-pub use lock::{LockOwner, LockStatus, WriterLock, lock_status};
+pub use lock::{LockOwner, WriterLock, lock_status};
 pub use oplog::OpLog;
 pub use settings::{SanityLimits, Settings};
-pub use store::{
-    MigrationReport, Mutation, MutationOutcome, OverrideRow, PolicyMap, PolicySnapshot, Store,
-};
+pub use store::{Mutation, PolicyMap, PolicySnapshot, Store};

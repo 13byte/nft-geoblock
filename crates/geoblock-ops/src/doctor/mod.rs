@@ -29,10 +29,9 @@ use crate::record;
 use crate::report::{Problem, Severity};
 
 pub use sections::{
-    ConfigSection, DatabaseSection, DatasetSection, DeepSummary, FileFacts, ForeignTableEntry,
-    ForeignTablesSection, HooksSection, KernelSection, LockSection, LogPipelineSection,
-    OperationsSection, PathEntry, PathsSection, PerFamily, PolicySection, SshSection, UnitsSection,
-    VersionSection,
+    ConfigSection, DatabaseSection, DatasetSection, FileFacts, ForeignTablesSection, HooksSection,
+    KernelSection, LockSection, LogPipelineSection, OperationsSection, PathEntry, PathsSection,
+    PerFamily, PolicySection, SshSection, UnitsSection, VersionSection,
 };
 
 /// The complete doctor document.

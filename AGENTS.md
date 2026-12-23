@@ -266,7 +266,7 @@ all four <- `geoblock-ops` <- `nft-geoblock`. `geoblock-core` does no I/O; `geob
   `crates/geoblock-core/tests/vectors/logrecords/` are the 3.0 records and stay as they are.
 - A unit file (`config/systemd/`) and `config/config.toml` reach a host through the binary,
   which carries them (`geoblock_ops::install`); a new unit file is added to its `UNITS` and
-  to `geoblock_ops::UNITS` (doctor), which a test compares.
+  to `UNITS` of `geoblock_ops::doctor`, which a test compares.
 - A change to the release archive, `install.sh` or the release workflow: run
   `tests/release/run.sh` (no root, no network; part of `scripts/check.sh`). The workflow
   itself runs on a pull request that touches it, without publishing.
