@@ -13,7 +13,8 @@
 //! fsynced, directory fsynced) and rename to `datasets/<sha256>` (or reuse a valid existing
 //! bundle); validate; write the journal; switch `dataset-current` to the RELATIVE target by
 //! atomic rename; validate through the pointer; `replace_countries`; prove the catalog; clear the
-//! journal. Any failure in that window restores pointer and catalog, proves both, clears the
+//! journal. Any failure in that window restores pointer and catalog (writing the catalog only
+//! when it changed, so that a full disk does not stop the rollback), proves both, clears the
 //! journal and removes a bundle this call created once it is detached; if any proof fails the
 //! journal and the bundle stay for `recover_publication`. The bundle's country index
 //! (`index`) is written into the staged bundle before the pointer moves and never fails a
@@ -94,6 +95,8 @@ struct Baseline {
     prior_link: Option<String>,
     prior: Option<PathBuf>,
     catalog: CatalogCounts,
+    /// The stored `catalog_identity` (`None` before the first publication).
+    identity: Option<String>,
 }
 
 /// Distinct IPv4 addresses covered by `ranges` (sorted by first address, possibly overlapping).
@@ -318,6 +321,12 @@ fn switch(
     Ok(bumped)
 }
 
+/// The store holds the catalog and the identity captured before the publication.
+fn catalog_unchanged(store: &Store, baseline: &Baseline) -> Result<bool, DatasetError> {
+    Ok(store.list_countries()? == baseline.catalog
+        && store.catalog_identity()? == baseline.identity)
+}
+
 /// Oracle rollback branch of `publish_dataset`.
 fn rollback(
     settings: &Settings,
@@ -334,16 +343,21 @@ fn rollback(
         diagnostics.push(format!("pointer restoration raised: {rollback_error}"));
     }
     if let Err(rollback_error) = checkpoint(Step::RollbackCatalog).and_then(|()| {
-        store
-            .replace_countries(&baseline.catalog)
-            .map_err(DatasetError::from)
+        // A catalog that never changed is not written again: on a full disk, where it was not
+        // reached or its write failed, that write would fail too and keep the new bundle.
+        if !catalog_unchanged(store, baseline)? {
+            store.replace_countries(&baseline.catalog)?;
+        }
+        Ok(())
     }) {
         diagnostics.push(format!("catalog restoration raised: {rollback_error}"));
     }
     if !pointer_matches(pointer, baseline.prior_link.as_deref()) {
         diagnostics.push("pointer restoration proof failed".to_owned());
     }
-    match catalog_matches(store, &baseline.catalog) {
+    match catalog_unchanged(store, baseline)
+        .and_then(|same| Ok(same || catalog_matches(store, &baseline.catalog)?))
+    {
         Ok(true) => {}
         Ok(false) => diagnostics.push("catalog restoration proof failed".to_owned()),
         Err(proof_error) => {
@@ -405,6 +419,7 @@ fn capture_baseline(settings: &Settings, store: &mut Store) -> Result<Baseline, 
         prior_link,
         prior,
         catalog: store.list_countries()?,
+        identity: store.catalog_identity()?,
     })
 }
 

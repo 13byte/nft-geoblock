@@ -140,6 +140,48 @@ fn an_index_without_space_does_not_fail_the_publication() {
     );
 }
 
+/// A publication that runs out of space gives back what it took: the host is not left with a
+/// full disk and an unreferenced bundle.
+#[test]
+#[ignore = "needs a private tmpfs: tests/netns/ops/disk_full.sh"]
+fn a_publication_without_space_is_rolled_back_and_removes_its_bundle() {
+    let (old, new) = (dataset("US", 100), dataset("JP", 20_000));
+    for prior in [true, false] {
+        // Room for the bundle alone, then for the journal too, never for the catalog.
+        for pages in [0, 1] {
+            let mut state = Fixture::new("rollback-space");
+            let settings = state.settings.clone();
+            let lock = state.lock.take().expect("lock");
+            std::fs::create_dir_all(&settings.datasets_dir).expect("datasets");
+            if prior {
+                put(&mut state, &lock, &old).expect("old");
+            }
+            let label = format!("prior={prior}, pages={pages}");
+            let kept = (names(&state.dir), names(&settings.datasets_dir));
+            let ballast = Ballast::leaving(bundle_space(&new) + pages * PAGE);
+            let error = put(&mut state, &lock, &new).expect_err("no space");
+            assert!(
+                matches!(
+                    error,
+                    DatasetError::PublicationFailed {
+                        rolled_back: true,
+                        ..
+                    }
+                ),
+                "{label}: {error}; free bytes: {}",
+                available()
+            );
+            assert_eq!(
+                (names(&state.dir), names(&settings.datasets_dir)),
+                kept,
+                "{label}"
+            );
+            drop(ballast);
+            put(&mut state, &lock, &new).expect("with space again");
+        }
+    }
+}
+
 /// The index an apply writes on the way ("best effort") takes no space when it fails.
 #[test]
 #[ignore = "needs a private tmpfs: tests/netns/ops/disk_full.sh"]
