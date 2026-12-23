@@ -117,13 +117,20 @@ fn run_chain(plan: &TablePlan, packet: &Packet, family: Family, kind: ChainKind)
     }
 }
 
+fn family_of(src: Addr) -> Family {
+    match src {
+        Addr::V4(_) => Family::V4,
+        Addr::V6(_) => Family::V6,
+    }
+}
+
 /// Evaluate the chain `input` of a compiled plan the way the kernel does (established, always
 /// set, lo, src set, default chain).
 pub fn lookup(plan: &TablePlan, packet: &Packet) -> Kernel {
     if matches!(packet.ct, CtState::Established | CtState::Related) {
         return Kernel::SILENT_ACCEPT;
     }
-    let family = packet.src.family();
+    let family = family_of(packet.src);
     if in_always(plan, packet.src) {
         return run_chain(plan, packet, family, ChainKind::Allow);
     }
@@ -145,7 +152,7 @@ pub fn early(plan: &TablePlan, packet: &Packet) -> Option<Kernel> {
     if packet.iif_lo {
         return None;
     }
-    let family = packet.src.family();
+    let family = family_of(packet.src);
     match plan.default_verdict() {
         Verdict::Drop => {
             if in_src(plan, packet.src) || packet.dst_multicast {

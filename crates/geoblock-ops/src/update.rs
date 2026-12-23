@@ -344,7 +344,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(error.code(), Code::SavedNotApplied, "{error}");
-        assert_eq!(error.class(), ErrorClass::SavedNotApplied);
+        assert_eq!(error.code().class(), ErrorClass::SavedNotApplied);
         assert!(error.to_string().contains(published.as_str()), "{error}");
         assert!(!error.to_string().contains("policy saved"), "{error}");
         let revision = Store::open(&ctx.settings).unwrap().revision().unwrap();

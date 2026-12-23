@@ -17,7 +17,7 @@ use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use geoblock_core::canon::Sha256Hex;
 use geoblock_core::country::CountryCode;
@@ -40,12 +40,8 @@ pub const META_FILE: &str = "dataset-meta.json";
 /// A bundle that passed `validate_bundle`.
 #[derive(Clone, Debug)]
 pub struct ValidatedBundle {
-    /// Resolved bundle directory (`datasets/<sha256>`).
-    pub path: PathBuf,
     /// The ranges, in canonical order.
     pub ranges: DatasetRanges,
-    /// The metadata.
-    pub meta: BundleMeta,
     /// Counts and catalog identity derived from the ranges.
     pub catalog: CatalogCounts,
 }
@@ -208,12 +204,7 @@ pub fn validate_bundle(
     {
         return Err(DatasetError::invalid("dataset bundle identity is invalid"));
     }
-    Ok(ValidatedBundle {
-        path: resolved,
-        ranges,
-        meta,
-        catalog,
-    })
+    Ok(ValidatedBundle { ranges, catalog })
 }
 
 /// Validate the bundle behind `dataset-current` (oracle `main._dataset_available` and

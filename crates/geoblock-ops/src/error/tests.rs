@@ -21,7 +21,7 @@ fn classes_follow_the_contract() {
         path: PathBuf::from("/tmp/x"),
         holder_pid: Some(42),
     });
-    assert_eq!(busy.class(), ErrorClass::Busy);
+    assert_eq!(busy.code().class(), ErrorClass::Busy);
     assert_eq!(busy.detail()["holder_pid"], json!(42));
     let cases = [
         (
@@ -103,7 +103,7 @@ fn classes_follow_the_contract() {
         ),
     ];
     for (error, class) in cases {
-        assert_eq!(error.class(), class, "{}", error.code().as_str());
+        assert_eq!(error.code().class(), class, "{}", error.code().as_str());
     }
 }
 
@@ -200,11 +200,11 @@ fn a_refused_apply_of_something_stored_does_not_say_that_nothing_was_changed() {
 fn dataset_wrappers_are_unwrapped_to_the_inner_code() {
     let core = OpsError::from(DatasetError::Core(CoreError::InvalidCidr("x".into())));
     assert_eq!(core.code(), Code::Core(CoreCode::InvalidCidr));
-    assert_eq!(core.class(), ErrorClass::Usage);
+    assert_eq!(core.code().class(), ErrorClass::Usage);
     let state = OpsError::from(DatasetError::State(StateError::LockBusy {
         path: PathBuf::new(),
         holder_pid: None,
     }));
     assert_eq!(state.code(), Code::State(StateCode::LockBusy));
-    assert_eq!(state.class(), ErrorClass::Busy);
+    assert_eq!(state.code().class(), ErrorClass::Busy);
 }

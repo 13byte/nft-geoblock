@@ -311,7 +311,7 @@ fn tiers_drills_and_failures() {
     env.unhook(Hook::AfterApply);
     let error = unverified.unwrap_err();
     assert_eq!(error.code(), Code::DeepRepairUnverified, "{error}");
-    assert_eq!(error.class(), ErrorClass::Unhealthy);
+    assert_eq!(error.code().class(), ErrorClass::Unhealthy);
     assert!(error.to_string().contains("src4"), "{error}");
     let store = Store::open(&ctx.settings).unwrap();
     assert_eq!(
@@ -417,7 +417,7 @@ fn tiers_drills_and_failures() {
         reason: String::new(),
     };
     let error = request(&env, block, t).unwrap_err();
-    assert_eq!(error.class(), ErrorClass::SavedNotApplied, "{error}");
+    assert_eq!(error.code().class(), ErrorClass::SavedNotApplied, "{error}");
     assert_eq!(fingerprint(ctx), before);
     assert!(
         reachable("198.18.32.10"),

@@ -137,12 +137,6 @@ impl Store {
         })
     }
 
-    /// The database path.
-    #[must_use]
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
     /// `PRAGMA integrity_check` (`ok` when healthy).
     pub fn integrity_check(&self) -> Result<String, StateError> {
         schema::integrity_check(&self.conn)

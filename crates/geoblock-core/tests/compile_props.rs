@@ -68,16 +68,24 @@ fn spans(max: usize) -> impl Strategy<Value = Spans> {
     prop::collection::vec((0_usize..16, 0_u32..32, 0_u32..12), 0..max)
 }
 
+#[expect(
+    clippy::unwrap_used,
+    reason = "the last address is not below the first"
+)]
 fn range4((anchor, offset, len): (usize, u32, u32)) -> Range4 {
     let base = ANCHORS4[anchor % ANCHORS4.len()];
     let first = base.saturating_add(offset);
-    Range4::new(first, first.saturating_add(len)).unwrap_or(Range4::FULL)
+    Range4::new(first, first.saturating_add(len)).unwrap()
 }
 
+#[expect(
+    clippy::unwrap_used,
+    reason = "the last address is not below the first"
+)]
 fn range6((anchor, offset, len): (usize, u32, u32)) -> Range6 {
     let base = ANCHORS6[anchor % ANCHORS6.len()];
     let first = base.saturating_add(u128::from(offset));
-    Range6::new(first, first.saturating_add(u128::from(len))).unwrap_or(Range6::FULL)
+    Range6::new(first, first.saturating_add(u128::from(len))).unwrap()
 }
 
 /// Overlapping dataset: every country draws ranges independently near shared anchors.

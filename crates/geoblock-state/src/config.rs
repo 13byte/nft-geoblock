@@ -490,18 +490,6 @@ impl Loaded {
         );
         merged
     }
-
-    /// Where the value of `var` comes from.
-    #[must_use]
-    pub fn source(&self, env: &BTreeMap<String, String>, var: &str) -> Source {
-        if env.get(var).is_some_and(|value| overrides(var, value)) {
-            Source::Env
-        } else if self.file.variables.contains_key(var) {
-            Source::File
-        } else {
-            Source::Default
-        }
-    }
 }
 
 /// The path the configuration file is looked for at, and whether `GEOBLOCK_CONFIG` named it.
@@ -727,7 +715,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::{
-        ConfigFile, KEYS, Kind, MAX_CONFIG_BYTES, Source, load, locate, refusal, rescue_keys,
+        ConfigFile, KEYS, Kind, MAX_CONFIG_BYTES, load, locate, refusal, rescue_keys,
         rescue_variables,
     };
     use crate::error::Code;
@@ -1056,11 +1044,6 @@ systemctl = "/opt/bin/systemctl"
         assert!(!loaded.present);
         assert_eq!(loaded.path, var.join("config.toml"));
         assert_eq!(loaded.variables(&env), env);
-        assert_eq!(loaded.source(&env, "GEOBLOCK_VAR_DIR"), Source::Env);
-        assert_eq!(
-            loaded.source(&env, "GEOBLOCK_PROTECTED_COUNTRIES"),
-            Source::Default
-        );
 
         write_config(
             &var.join("config.toml"),
@@ -1073,12 +1056,6 @@ systemctl = "/opt/bin/systemctl"
         assert_eq!(settings.protected.iter().next().unwrap().as_str(), "US");
         assert!((settings.reconcile_deep_interval - 60.0).abs() < 1e-9);
         assert_eq!(settings.var_dir, var, "the environment wins over the file");
-        assert_eq!(
-            loaded.source(&env, "GEOBLOCK_PROTECTED_COUNTRIES"),
-            Source::File
-        );
-        assert_eq!(loaded.source(&env, "GEOBLOCK_VAR_DIR"), Source::Env);
-        assert_eq!(loaded.source(&env, "GEOBLOCK_LOG_DIR"), Source::Default);
 
         let mut env = env;
         env.insert("GEOBLOCK_PROTECTED_COUNTRIES".to_owned(), "JP".to_owned());
@@ -1089,10 +1066,6 @@ systemctl = "/opt/bin/systemctl"
         let settings = Settings::from_map(&loaded.variables(&env)).unwrap();
         assert_eq!(settings.protected.iter().next().unwrap().as_str(), "JP");
         assert!((settings.reconcile_deep_interval - 5.0).abs() < 1e-9);
-        assert_eq!(
-            loaded.source(&env, "GEOBLOCK_PROTECTED_COUNTRIES"),
-            Source::Env
-        );
     }
 
     #[test]

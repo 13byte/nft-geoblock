@@ -1,8 +1,8 @@
 //! Contract: the single error type of `geoblock-ops` and its mapping to error classes.
 //! Inputs: errors of the inner crates (`CoreError`, `StateError`, `DatasetError`, `KernelError`)
 //! and orchestration failures. Outputs: `OpsError` with a hand-written `Display`, a stable
-//! `Code` (wrapped errors return the inner crate's code), a `class()` and structured `detail()`.
-//! Invariants: `class()` is `Code::class`, one exhaustive match over every code of every crate;
+//! `Code` (wrapped errors return the inner crate's code) and structured `detail()`.
+//! Invariants: the class of an error is `Code::class`, one exhaustive match over every code of every crate;
 //! `Code::all()` is built from the inner crates' `Code::ALL` and this crate's own codes; a `DatasetError::Core`/`State` is unwrapped into `OpsError::Core`/`State`
 //! on conversion, so the inner code reaches the caller; a `SavedNotApplied` is made from its
 //! cause by `OpsError::saved_not_applied`, whose text claims nothing the failed apply does not
@@ -294,12 +294,6 @@ impl OpsError {
             Self::SshLockout { .. } => Code::SshLockout,
             Self::InstallFailed(_) => Code::InstallFailed,
         }
-    }
-
-    /// Exit-code class (see `Code::class`).
-    #[must_use]
-    pub fn class(&self) -> ErrorClass {
-        self.code().class()
     }
 
     /// `SavedNotApplied` for the reconcile failure `error` after the policy was stored (at

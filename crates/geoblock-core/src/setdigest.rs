@@ -98,7 +98,7 @@ mod tests {
     use crate::canon::sha256_hex;
 
     fn range4(a: u32, b: u32) -> Range4 {
-        Range4::new(a, b).unwrap_or(Range4::FULL)
+        Range4::new(a, b).unwrap()
     }
 
     #[test]
@@ -117,8 +117,8 @@ mod tests {
             ))
         );
         let inside = normalize6(vec![
-            Range6::FULL,
-            Range6::new(5, 5).unwrap_or(Range6::FULL),
+            Range6::new(0, u128::MAX).unwrap(),
+            Range6::new(5, 5).unwrap(),
         ]);
         assert!(matches!(inside, Err(CoreError::OverlappingIntervals(_))));
     }
@@ -134,7 +134,7 @@ mod tests {
             digest.sha256,
             sha256_hex(b"0a000000-0affffff\nf0000000-ffffffff\n")
         );
-        let six = digest6(&[Range6::FULL]);
+        let six = digest6(&[Range6::new(0, u128::MAX).unwrap()]);
         let line = format!("{}-{}\n", "0".repeat(32), "f".repeat(32));
         assert_eq!(six.sha256, sha256_hex(line.as_bytes()));
         assert_eq!(
@@ -205,11 +205,11 @@ mod tests {
             let (first, last) = (a.min(b), a.max(b));
             prop_assume!(last > first);
             let cut = first + c % (last - first);
-            let whole = Range6::new(first, last).unwrap_or(Range6::FULL);
+            let whole = Range6::new(first, last).unwrap();
             let normal = normalize6(vec![whole]);
             let parts = vec![
-                Range6::new(cut + 1, last).unwrap_or(Range6::FULL),
-                Range6::new(first, cut).unwrap_or(Range6::FULL),
+                Range6::new(cut + 1, last).unwrap(),
+                Range6::new(first, cut).unwrap(),
             ];
             prop_assert_eq!(normalize6(parts), normal);
         }
