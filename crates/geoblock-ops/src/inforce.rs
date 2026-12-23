@@ -7,10 +7,12 @@
 //! that shuts nobody out costs no kernel read. No table, and the rescue table (it accepts the
 //! sshd ports from every source), accept every session. The table of a policy is asked itself:
 //! the verdict of its default chain, and whether its `src<f>` set (the exceptions to the
-//! default) holds the address. The stored policy is not consulted, because it may differ from
-//! the table: a temporary rule has expired, a dataset was published without an apply, an apply
-//! failed. `None` for a kernel that cannot be read and for a table of another layout, whose
-//! sets may mean something else: the caller then falls back to the stored policy.
+//! default) holds the address. The sets `near4` and `full4` decide nothing of their own (an
+//! address outside the first is not in `src4`, one in a network of the second is), so they are not
+//! asked. The stored policy is not consulted, because it may differ from the table: a temporary
+//! rule has expired, a dataset was published without an apply, an apply failed. `None` for
+//! a kernel that cannot be read and for a table of another layout, whose sets may mean something
+//! else: the caller then falls back to the stored policy.
 //! Must not: write anything.
 
 use geoblock_core::action::Verdict;

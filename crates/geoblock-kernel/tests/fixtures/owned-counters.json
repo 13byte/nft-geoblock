@@ -66,8 +66,24 @@
    "chain": {
     "family": "inet",
     "table": "geoblock",
+    "name": "local",
+    "handle": 7
+   }
+  },
+  {
+   "chain": {
+    "family": "inet",
+    "table": "geoblock",
+    "name": "syn",
+    "handle": 8
+   }
+  },
+  {
+   "chain": {
+    "family": "inet",
+    "table": "geoblock",
     "name": "early",
-    "handle": 7,
+    "handle": 9,
     "type": "filter",
     "hook": "prerouting",
     "prio": -300,
@@ -79,7 +95,7 @@
     "family": "inet",
     "table": "geoblock",
     "name": "input",
-    "handle": 8,
+    "handle": 10,
     "type": "filter",
     "hook": "input",
     "prio": -5,
@@ -95,7 +111,7 @@
      "ipv4_addr",
      "inet_service"
     ],
-    "handle": 9,
+    "handle": 11,
     "size": 65536,
     "count": 3,
     "flags": [
@@ -114,7 +130,7 @@
      "ipv6_addr",
      "inet_service"
     ],
-    "handle": 10,
+    "handle": 12,
     "size": 65536,
     "flags": [
      "timeout",
@@ -129,7 +145,7 @@
     "name": "always4",
     "table": "geoblock",
     "type": "ipv4_addr",
-    "handle": 11,
+    "handle": 13,
     "flags": [
      "interval"
     ]
@@ -141,7 +157,7 @@
     "name": "always6",
     "table": "geoblock",
     "type": "ipv6_addr",
-    "handle": 12,
+    "handle": 14,
     "flags": [
      "interval"
     ]
@@ -150,10 +166,30 @@
   {
    "set": {
     "family": "inet",
+    "name": "full4",
+    "table": "geoblock",
+    "type": "ipv4_addr",
+    "handle": 15,
+    "size": 1
+   }
+  },
+  {
+   "set": {
+    "family": "inet",
+    "name": "near4",
+    "table": "geoblock",
+    "type": "ipv4_addr",
+    "handle": 16,
+    "size": 1
+   }
+  },
+  {
+   "set": {
+    "family": "inet",
     "name": "src4",
     "table": "geoblock",
     "type": "ipv4_addr",
-    "handle": 13,
+    "handle": 17,
     "flags": [
      "interval"
     ]
@@ -165,7 +201,7 @@
     "name": "src6",
     "table": "geoblock",
     "type": "ipv6_addr",
-    "handle": 14,
+    "handle": 18,
     "flags": [
      "interval"
     ]
@@ -176,154 +212,6 @@
     "family": "inet",
     "table": "geoblock",
     "chain": "allow4",
-    "handle": 15,
-    "expr": [
-     {
-      "match": {
-       "op": "!=",
-       "left": {
-        "payload": {
-         "protocol": "ip",
-         "field": "daddr"
-        }
-       },
-       "right": {
-        "prefix": {
-         "addr": "224.0.0.0",
-         "len": 4
-        }
-       }
-      }
-     },
-     {
-      "match": {
-       "op": "in",
-       "left": {
-        "ct": {
-         "key": "state"
-        }
-       },
-       "right": "new"
-      }
-     },
-     {
-      "set": {
-       "op": "update",
-       "elem": {
-        "concat": [
-         {
-          "payload": {
-           "protocol": "ip",
-           "field": "saddr"
-          }
-         },
-         {
-          "payload": {
-           "protocol": "th",
-           "field": "sport"
-          }
-         }
-        ]
-       },
-       "set": "@acc4",
-       "stmt": [
-        {
-         "limit": {
-          "rate": 1,
-          "burst": 1,
-          "per": "minute"
-         }
-        }
-       ]
-      }
-     },
-     {
-      "counter": {
-       "packets": 3,
-       "bytes": 180
-      }
-     },
-     {
-      "log": {
-       "prefix": "GEOBLOCK-ACCEPT",
-       "group": 4237
-      }
-     }
-    ]
-   }
-  },
-  {
-   "rule": {
-    "family": "inet",
-    "table": "geoblock",
-    "chain": "allow4",
-    "handle": 16,
-    "expr": [
-     {
-      "counter": {
-       "packets": 3,
-       "bytes": 180
-      }
-     },
-     {
-      "accept": null
-     }
-    ]
-   }
-  },
-  {
-   "rule": {
-    "family": "inet",
-    "table": "geoblock",
-    "chain": "deny4",
-    "handle": 17,
-    "expr": [
-     {
-      "limit": {
-       "rate": 30,
-       "burst": 10,
-       "per": "minute"
-      }
-     },
-     {
-      "counter": {
-       "packets": 0,
-       "bytes": 0
-      }
-     },
-     {
-      "log": {
-       "prefix": "GEOBLOCK-DROP",
-       "group": 4237
-      }
-     }
-    ]
-   }
-  },
-  {
-   "rule": {
-    "family": "inet",
-    "table": "geoblock",
-    "chain": "deny4",
-    "handle": 18,
-    "expr": [
-     {
-      "counter": {
-       "packets": 0,
-       "bytes": 0
-      }
-     },
-     {
-      "drop": null
-     }
-    ]
-   }
-  },
-  {
-   "rule": {
-    "family": "inet",
-    "table": "geoblock",
-    "chain": "dflt4",
     "handle": 19,
     "expr": [
      {
@@ -387,8 +275,8 @@
      },
      {
       "counter": {
-       "packets": 0,
-       "bytes": 0
+       "packets": 3,
+       "bytes": 180
       }
      },
      {
@@ -404,14 +292,13 @@
    "rule": {
     "family": "inet",
     "table": "geoblock",
-    "chain": "dflt4",
+    "chain": "allow4",
     "handle": 20,
-    "comment": "nft-geoblock:policy=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb family=4",
     "expr": [
      {
       "counter": {
-       "packets": 0,
-       "bytes": 0
+       "packets": 3,
+       "bytes": 180
       }
      },
      {
@@ -424,22 +311,70 @@
    "rule": {
     "family": "inet",
     "table": "geoblock",
-    "chain": "allow6",
+    "chain": "deny4",
     "handle": 21,
+    "expr": [
+     {
+      "limit": {
+       "rate": 30,
+       "burst": 10,
+       "per": "minute"
+      }
+     },
+     {
+      "counter": {
+       "packets": 0,
+       "bytes": 0
+      }
+     },
+     {
+      "log": {
+       "prefix": "GEOBLOCK-DROP",
+       "group": 4237
+      }
+     }
+    ]
+   }
+  },
+  {
+   "rule": {
+    "family": "inet",
+    "table": "geoblock",
+    "chain": "deny4",
+    "handle": 22,
+    "expr": [
+     {
+      "counter": {
+       "packets": 0,
+       "bytes": 0
+      }
+     },
+     {
+      "drop": null
+     }
+    ]
+   }
+  },
+  {
+   "rule": {
+    "family": "inet",
+    "table": "geoblock",
+    "chain": "dflt4",
+    "handle": 23,
     "expr": [
      {
       "match": {
        "op": "!=",
        "left": {
         "payload": {
-         "protocol": "ip6",
+         "protocol": "ip",
          "field": "daddr"
         }
        },
        "right": {
         "prefix": {
-         "addr": "ff00::",
-         "len": 8
+         "addr": "224.0.0.0",
+         "len": 4
         }
        }
       }
@@ -462,7 +397,7 @@
         "concat": [
          {
           "payload": {
-           "protocol": "ip6",
+           "protocol": "ip",
            "field": "saddr"
           }
          },
@@ -474,7 +409,7 @@
          }
         ]
        },
-       "set": "@acc6",
+       "set": "@acc4",
        "stmt": [
         {
          "limit": {
@@ -505,8 +440,9 @@
    "rule": {
     "family": "inet",
     "table": "geoblock",
-    "chain": "allow6",
-    "handle": 22,
+    "chain": "dflt4",
+    "handle": 24,
+    "comment": "nft-geoblock:policy=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb family=4",
     "expr": [
      {
       "counter": {
@@ -524,55 +460,7 @@
    "rule": {
     "family": "inet",
     "table": "geoblock",
-    "chain": "deny6",
-    "handle": 23,
-    "expr": [
-     {
-      "limit": {
-       "rate": 30,
-       "burst": 10,
-       "per": "minute"
-      }
-     },
-     {
-      "counter": {
-       "packets": 0,
-       "bytes": 0
-      }
-     },
-     {
-      "log": {
-       "prefix": "GEOBLOCK-DROP",
-       "group": 4237
-      }
-     }
-    ]
-   }
-  },
-  {
-   "rule": {
-    "family": "inet",
-    "table": "geoblock",
-    "chain": "deny6",
-    "handle": 24,
-    "expr": [
-     {
-      "counter": {
-       "packets": 0,
-       "bytes": 0
-      }
-     },
-     {
-      "drop": null
-     }
-    ]
-   }
-  },
-  {
-   "rule": {
-    "family": "inet",
-    "table": "geoblock",
-    "chain": "dflt6",
+    "chain": "allow6",
     "handle": 25,
     "expr": [
      {
@@ -653,8 +541,156 @@
    "rule": {
     "family": "inet",
     "table": "geoblock",
-    "chain": "dflt6",
+    "chain": "allow6",
     "handle": 26,
+    "expr": [
+     {
+      "counter": {
+       "packets": 0,
+       "bytes": 0
+      }
+     },
+     {
+      "accept": null
+     }
+    ]
+   }
+  },
+  {
+   "rule": {
+    "family": "inet",
+    "table": "geoblock",
+    "chain": "deny6",
+    "handle": 27,
+    "expr": [
+     {
+      "limit": {
+       "rate": 30,
+       "burst": 10,
+       "per": "minute"
+      }
+     },
+     {
+      "counter": {
+       "packets": 0,
+       "bytes": 0
+      }
+     },
+     {
+      "log": {
+       "prefix": "GEOBLOCK-DROP",
+       "group": 4237
+      }
+     }
+    ]
+   }
+  },
+  {
+   "rule": {
+    "family": "inet",
+    "table": "geoblock",
+    "chain": "deny6",
+    "handle": 28,
+    "expr": [
+     {
+      "counter": {
+       "packets": 0,
+       "bytes": 0
+      }
+     },
+     {
+      "drop": null
+     }
+    ]
+   }
+  },
+  {
+   "rule": {
+    "family": "inet",
+    "table": "geoblock",
+    "chain": "dflt6",
+    "handle": 29,
+    "expr": [
+     {
+      "match": {
+       "op": "!=",
+       "left": {
+        "payload": {
+         "protocol": "ip6",
+         "field": "daddr"
+        }
+       },
+       "right": {
+        "prefix": {
+         "addr": "ff00::",
+         "len": 8
+        }
+       }
+      }
+     },
+     {
+      "match": {
+       "op": "in",
+       "left": {
+        "ct": {
+         "key": "state"
+        }
+       },
+       "right": "new"
+      }
+     },
+     {
+      "set": {
+       "op": "update",
+       "elem": {
+        "concat": [
+         {
+          "payload": {
+           "protocol": "ip6",
+           "field": "saddr"
+          }
+         },
+         {
+          "payload": {
+           "protocol": "th",
+           "field": "sport"
+          }
+         }
+        ]
+       },
+       "set": "@acc6",
+       "stmt": [
+        {
+         "limit": {
+          "rate": 1,
+          "burst": 1,
+          "per": "minute"
+         }
+        }
+       ]
+      }
+     },
+     {
+      "counter": {
+       "packets": 0,
+       "bytes": 0
+      }
+     },
+     {
+      "log": {
+       "prefix": "GEOBLOCK-ACCEPT",
+       "group": 4237
+      }
+     }
+    ]
+   }
+  },
+  {
+   "rule": {
+    "family": "inet",
+    "table": "geoblock",
+    "chain": "dflt6",
+    "handle": 30,
     "comment": "nft-geoblock:policy=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb family=6",
     "expr": [
      {
@@ -673,8 +709,180 @@
    "rule": {
     "family": "inet",
     "table": "geoblock",
+    "chain": "local",
+    "handle": 31,
+    "expr": [
+     {
+      "match": {
+       "op": "==",
+       "left": {
+        "payload": {
+         "protocol": "ip",
+         "field": "saddr"
+        }
+       },
+       "right": "@always4"
+      }
+     },
+     {
+      "goto": {
+       "target": "allow4"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "rule": {
+    "family": "inet",
+    "table": "geoblock",
+    "chain": "local",
+    "handle": 32,
+    "expr": [
+     {
+      "match": {
+       "op": "==",
+       "left": {
+        "payload": {
+         "protocol": "ip6",
+         "field": "saddr"
+        }
+       },
+       "right": "@always6"
+      }
+     },
+     {
+      "goto": {
+       "target": "allow6"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "rule": {
+    "family": "inet",
+    "table": "geoblock",
+    "chain": "local",
+    "handle": 33,
+    "expr": [
+     {
+      "accept": null
+     }
+    ]
+   }
+  },
+  {
+   "rule": {
+    "family": "inet",
+    "table": "geoblock",
+    "chain": "syn",
+    "handle": 34,
+    "expr": [
+     {
+      "match": {
+       "op": "==",
+       "left": {
+        "meta": {
+         "key": "iif"
+        }
+       },
+       "right": "lo"
+      }
+     },
+     {
+      "accept": null
+     }
+    ]
+   }
+  },
+  {
+   "rule": {
+    "family": "inet",
+    "table": "geoblock",
+    "chain": "syn",
+    "handle": 35,
+    "expr": [
+     {
+      "match": {
+       "op": "!=",
+       "left": {
+        "fib": {
+         "result": "type",
+         "flags": [
+          "daddr"
+         ]
+        }
+       },
+       "right": "local"
+      }
+     },
+     {
+      "accept": null
+     }
+    ]
+   }
+  },
+  {
+   "rule": {
+    "family": "inet",
+    "table": "geoblock",
+    "chain": "syn",
+    "handle": 36,
+    "expr": [
+     {
+      "match": {
+       "op": "==",
+       "left": {
+        "payload": {
+         "protocol": "ip",
+         "field": "saddr"
+        }
+       },
+       "right": "@src4"
+      }
+     },
+     {
+      "goto": {
+       "target": "deny4"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "rule": {
+    "family": "inet",
+    "table": "geoblock",
+    "chain": "syn",
+    "handle": 37,
+    "expr": [
+     {
+      "match": {
+       "op": "==",
+       "left": {
+        "payload": {
+         "protocol": "ip6",
+         "field": "saddr"
+        }
+       },
+       "right": "@src6"
+      }
+     },
+     {
+      "goto": {
+       "target": "deny6"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "rule": {
+    "family": "inet",
+    "table": "geoblock",
     "chain": "early",
-    "handle": 27,
+    "handle": 38,
     "expr": [
      {
       "match": {
@@ -698,7 +906,7 @@
     "family": "inet",
     "table": "geoblock",
     "chain": "early",
-    "handle": 28,
+    "handle": 39,
     "expr": [
      {
       "match": {
@@ -735,101 +943,11 @@
     "family": "inet",
     "table": "geoblock",
     "chain": "early",
-    "handle": 29,
+    "handle": 40,
     "expr": [
-     {
-      "match": {
-       "op": "==",
-       "left": {
-        "meta": {
-         "key": "iifname"
-        }
-       },
-       "right": "lo"
-      }
-     },
-     {
-      "accept": null
-     }
-    ]
-   }
-  },
-  {
-   "rule": {
-    "family": "inet",
-    "table": "geoblock",
-    "chain": "early",
-    "handle": 30,
-    "expr": [
-     {
-      "match": {
-       "op": "!=",
-       "left": {
-        "fib": {
-         "result": "type",
-         "flags": [
-          "daddr"
-         ]
-        }
-       },
-       "right": "local"
-      }
-     },
-     {
-      "accept": null
-     }
-    ]
-   }
-  },
-  {
-   "rule": {
-    "family": "inet",
-    "table": "geoblock",
-    "chain": "early",
-    "handle": 31,
-    "expr": [
-     {
-      "match": {
-       "op": "==",
-       "left": {
-        "payload": {
-         "protocol": "ip",
-         "field": "saddr"
-        }
-       },
-       "right": "@src4"
-      }
-     },
      {
       "goto": {
-       "target": "deny4"
-      }
-     }
-    ]
-   }
-  },
-  {
-   "rule": {
-    "family": "inet",
-    "table": "geoblock",
-    "chain": "early",
-    "handle": 32,
-    "expr": [
-     {
-      "match": {
-       "op": "==",
-       "left": {
-        "payload": {
-         "protocol": "ip6",
-         "field": "saddr"
-        }
-       },
-       "right": "@src6"
-      }
-     },
-     {
-      "goto": {
-       "target": "deny6"
+       "target": "syn"
       }
      }
     ]
@@ -840,8 +958,8 @@
     "family": "inet",
     "table": "geoblock",
     "chain": "input",
-    "handle": 33,
-    "comment": "nft-geoblock:dataset=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa layout=3",
+    "handle": 41,
+    "comment": "nft-geoblock:dataset=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa layout=4",
     "expr": [
      {
       "match": {
@@ -868,7 +986,33 @@
     "family": "inet",
     "table": "geoblock",
     "chain": "input",
-    "handle": 34,
+    "handle": 42,
+    "expr": [
+     {
+      "match": {
+       "op": "==",
+       "left": {
+        "meta": {
+         "key": "iif"
+        }
+       },
+       "right": "lo"
+      }
+     },
+     {
+      "goto": {
+       "target": "local"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "rule": {
+    "family": "inet",
+    "table": "geoblock",
+    "chain": "input",
+    "handle": 43,
     "expr": [
      {
       "match": {
@@ -895,7 +1039,7 @@
     "family": "inet",
     "table": "geoblock",
     "chain": "input",
-    "handle": 35,
+    "handle": 44,
     "expr": [
      {
       "match": {
@@ -922,31 +1066,7 @@
     "family": "inet",
     "table": "geoblock",
     "chain": "input",
-    "handle": 36,
-    "expr": [
-     {
-      "match": {
-       "op": "==",
-       "left": {
-        "meta": {
-         "key": "iifname"
-        }
-       },
-       "right": "lo"
-      }
-     },
-     {
-      "accept": null
-     }
-    ]
-   }
-  },
-  {
-   "rule": {
-    "family": "inet",
-    "table": "geoblock",
-    "chain": "input",
-    "handle": 37,
+    "handle": 45,
     "expr": [
      {
       "match": {
@@ -973,7 +1093,7 @@
     "family": "inet",
     "table": "geoblock",
     "chain": "input",
-    "handle": 38,
+    "handle": 46,
     "expr": [
      {
       "match": {
@@ -1000,7 +1120,7 @@
     "family": "inet",
     "table": "geoblock",
     "chain": "input",
-    "handle": 39,
+    "handle": 47,
     "expr": [
      {
       "match": {
@@ -1026,7 +1146,7 @@
     "family": "inet",
     "table": "geoblock",
     "chain": "input",
-    "handle": 40,
+    "handle": 48,
     "expr": [
      {
       "goto": {

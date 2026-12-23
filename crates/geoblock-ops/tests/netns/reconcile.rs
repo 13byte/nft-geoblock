@@ -8,6 +8,7 @@
 //! and no `nft` process ever writes (`nft` calls are logged by the shim).
 
 use geoblock_core::canon::Sha256Hex;
+use geoblock_core::compile::plan::SetName;
 use geoblock_core::country::{CountryCode, ProtectedCountries};
 use geoblock_core::duration::DurationSpec;
 use geoblock_dataset::error::Code as DatasetCode;
@@ -239,26 +240,23 @@ fn tiers_drills_and_failures() {
     let _ = run(&env, ReconcileOptions::default(), t); // deep stamp of the last full apply
     let _ = writes(&env);
 
-    // Element swapped keeping the count (JP's range out, blocked AU's in): invisible to the
-    // shallow tier, found by --deep.
+    // Element swapped keeping the count (JP's range out; in comes one of DE, which is blocked and
+    // shares its /16 with KR, or `near4` would keep the exact lookup from finding it): invisible
+    // to the shallow tier, found by --deep.
     owned("delete element inet geoblock src4 '{ 198.18.64.0/24 }'");
-    owned("add element inet geoblock src4 '{ 203.0.113.0/24 }'");
-    assert!(reachable("203.0.113.10"));
+    owned("add element inet geoblock src4 '{ 198.18.80.0/24 }'");
+    assert!(reachable("198.18.80.10"));
     let blind = run(&env, ReconcileOptions::default(), t);
     assert_tier(&blind, VerifyTier::Shallow, ApplyMode::None);
     assert_eq!(writes(&env), 0);
     let deep = run(&env, forced_deep(), t);
     assert_eq!(deep.deep.matches, Some(false));
     assert!(
-        deep.deep.repaired
-            && deep
-                .deep
-                .mismatched
-                .contains(&geoblock_core::compile::plan::SetName::Src4),
+        deep.deep.repaired && deep.deep.mismatched.contains(&SetName::Src4),
         "{deep:#?}"
     );
     assert_eq!(writes(&env), 1);
-    assert!(!reachable("203.0.113.10"));
+    assert!(!reachable("198.18.80.10"));
     healthy(&env, t);
     let rechecked = status(&env.ctx, at(t)).unwrap();
     assert!(
@@ -266,9 +264,34 @@ fn tiers_drills_and_failures() {
         "the repair is dumped again in the same run: {rechecked:#?}"
     );
 
+    // The same in `near4`, which holds nothing of its own: without the network of KR and JP their
+    // packets get the default verdict. The network put in its place keeps the count.
+    owned("delete element inet geoblock near4 '{ 198.18.0.0 }'");
+    owned("add element inet geoblock near4 '{ 203.0.0.0 }'");
+    assert!(!reachable("198.18.16.10"));
+    let blind = run(&env, ReconcileOptions::default(), t);
+    assert_tier(&blind, VerifyTier::Shallow, ApplyMode::None);
+    let deep = run(&env, forced_deep(), t);
+    assert!(deep.deep.repaired, "{deep:#?}");
+    assert_eq!(deep.deep.mismatched, [SetName::Near4]);
+    assert!(reachable("198.18.16.10"));
+    healthy(&env, t);
+
+    // And in `full4`: the network of KR and JP, in place of a private one, accepts blocked DE.
+    owned("delete element inet geoblock full4 '{ 10.5.0.0 }'");
+    owned("add element inet geoblock full4 '{ 198.18.0.0 }'");
+    assert!(reachable("198.18.80.10"));
+    let blind = run(&env, ReconcileOptions::default(), t);
+    assert_tier(&blind, VerifyTier::Shallow, ApplyMode::None);
+    let deep = run(&env, forced_deep(), t);
+    assert!(deep.deep.repaired, "{deep:#?}");
+    assert_eq!(deep.deep.mismatched, [SetName::Full4]);
+    assert!(!reachable("198.18.80.10"));
+    healthy(&env, t);
+
     // The same mismatch with a failing repair: the drift record stays, status is not healthy.
     owned("delete element inet geoblock src4 '{ 198.18.64.0/24 }'");
-    owned("add element inet geoblock src4 '{ 203.0.113.0/24 }'");
+    owned("add element inet geoblock src4 '{ 198.18.80.0/24 }'");
     env.refuse_applies(true);
     let unrepaired = run(&env, forced_deep(), t);
     env.refuse_applies(false);
@@ -299,14 +322,14 @@ fn tiers_drills_and_failures() {
     let _ = writes(&env);
     let healed = run(&env, ReconcileOptions::default(), t);
     assert_tier(&healed, VerifyTier::None, ApplyMode::Full);
-    assert!(!reachable("203.0.113.10"));
+    assert!(!reachable("198.18.80.10"));
     healthy(&env, t);
 
     // A repair that does not hold (something swaps the element again whenever the applied table
     // is listed; before the apply there is nothing left to swap): drift is recorded and the run
     // fails as unhealthy instead of reporting success.
     let swap = format!(
-        "{nft} -f - <<'X'\ndelete element inet geoblock src4 {{ 198.18.64.0/24 }}\nadd element inet geoblock src4 {{ 203.0.113.0/24 }}\nX\n",
+        "{nft} -f - <<'X'\ndelete element inet geoblock src4 {{ 198.18.64.0/24 }}\nadd element inet geoblock src4 {{ 198.18.80.0/24 }}\nX\n",
         nft = env.real_nft
     );
     sh(&swap);
@@ -340,7 +363,7 @@ fn tiers_drills_and_failures() {
     let restored = run(&env, ReconcileOptions::default(), t);
     assert_tier(&restored, VerifyTier::None, ApplyMode::Full);
     assert_eq!(restored.deep.matches, Some(true), "{restored:#?}");
-    assert!(!reachable("203.0.113.10"));
+    assert!(!reachable("198.18.80.10"));
     healthy(&env, t);
 
     // A foreign generation change (table added and removed): shallow, no write.
@@ -799,6 +822,21 @@ fn a_session_is_judged_by_the_table_in_the_kernel() {
     // An apply lists the table once; the check would have done so, too, and asked for the set
     // elements.
     assert_eq!(calls, ["--version", "-s -t list table inet geoblock"]);
+
+    // A table of another layout, as the first command after an upgrade finds it, is not asked:
+    // the stored policy, whose temporary rule for US has expired again, stands for it.
+    request(&env, allow("US", Some(60)), t + 120).unwrap();
+    assert!(reachable("198.18.32.10"));
+    sh(
+        "{ echo 'delete table inet geoblock'; nft -s list table inet geoblock | sed 's/ layout=4\"/ layout=3\"/'; } | nft -f -",
+    );
+    let listing = nft::list_owned(&env.ctx.programs).unwrap().unwrap();
+    assert_eq!(nft::markers(&listing.text).layout, Some(3));
+    std::fs::remove_dir_all(&env.ctx.settings.proc_dir).unwrap();
+    write_live(&env.ctx.settings.proc_dir, &sources.map(session)).unwrap();
+    let applied = request(&env, allow("DE", None), t + 240).unwrap();
+    assert_eq!(applied.apply.mode, ApplyMode::Full);
+    assert!(!reachable("198.18.32.10") && reachable("198.18.80.10"));
     let _ = std::fs::remove_dir_all(&env.dir);
 }
 

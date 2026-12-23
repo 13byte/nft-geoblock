@@ -109,7 +109,7 @@ fn read_once(ctx: &Ctx, expected: &Expected) -> Result<AppliedTable, OpsError> {
     })
 }
 
-/// Element counts the kernel reports for the four sets (sets it does not count are left out).
+/// Element counts the kernel reports for the sets of the plan (those it does not count are left out).
 fn kernel_counts() -> Result<BTreeMap<SetName, u32>, OpsError> {
     Ok(netlink::owned_set_counts(&SetName::ALL)?
         .into_iter()

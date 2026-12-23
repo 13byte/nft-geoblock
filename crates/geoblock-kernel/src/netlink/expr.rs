@@ -29,7 +29,7 @@ const REG32_01: u32 = 9;
 const CMP_EQ: u32 = 0;
 const CMP_NEQ: u32 = 1;
 
-const META_IIFNAME: u32 = 6;
+const META_IIF: u32 = 4;
 const META_NFPROTO: u32 = 15;
 const META_L4PROTO: u32 = 16;
 
@@ -39,7 +39,10 @@ const PAYLOAD_TRANSPORT: u32 = 2;
 const NFPROTO_IPV4: u8 = 2;
 const NFPROTO_IPV6: u8 = 10;
 const IPPROTO_TCP: u8 = 6;
-const IFNAMSIZ: usize = 16;
+/// The interface index of `lo`, the same in every network namespace (`LOOPBACK_IFINDEX`).
+const LOOPBACK: u32 = 1;
+/// `NFT_LOOKUP_F_INV`: match what the set does not hold.
+const LOOKUP_INVERTED: u32 = 1;
 
 const CT_STATE: u32 = 0;
 /// Conntrack state bits, as the kernel holds them in a register (native byte order).
@@ -138,6 +141,30 @@ impl Expressions<'_> {
             })
     }
 
+    /// `ip saddr & 255.255.0.0`: the first address of the /16 network of an IPv4 source.
+    fn load_source_network(self) -> Self {
+        self.family(Family::V4)
+            .load_source(Family::V4)
+            .mask([0xff, 0xff, 0, 0])
+    }
+
+    /// `ip saddr & 255.255.0.0 @full4`.
+    pub(super) fn source_full(self) -> Self {
+        self.load_source_network().push("lookup", |e| {
+            e.text(1, SetName::Full4.as_str());
+            e.u32(2, REG_1);
+        })
+    }
+
+    /// `ip saddr & 255.255.0.0 != @near4`.
+    pub(super) fn source_far(self) -> Self {
+        self.load_source_network().push("lookup", |e| {
+            e.text(1, SetName::Near4.as_str());
+            e.u32(2, REG_1);
+            e.u32(5, LOOKUP_INVERTED);
+        })
+    }
+
     /// `ip daddr != 224.0.0.0/4`, `ip6 daddr != ff00::/8` (`statics::MULTICAST4`, `MULTICAST6`).
     pub(super) fn destination_not_multicast(self, family: Family) -> Self {
         let expressions = self.family(family);
@@ -163,11 +190,15 @@ impl Expressions<'_> {
         .compare(CMP_NEQ, &[0; 4])
     }
 
-    /// `iifname "lo"`.
+    /// `iif "lo"`.
     pub(super) fn loopback(self) -> Self {
-        let mut name = [0_u8; IFNAMSIZ];
-        name[..2].copy_from_slice(b"lo");
-        self.meta(META_IIFNAME).compare(CMP_EQ, &name)
+        self.meta(META_IIF).compare(CMP_EQ, &LOOPBACK.to_ne_bytes())
+    }
+
+    /// `iif != "lo"`.
+    pub(super) fn not_loopback(self) -> Self {
+        self.meta(META_IIF)
+            .compare(CMP_NEQ, &LOOPBACK.to_ne_bytes())
     }
 
     /// `meta l4proto != tcp`.
@@ -175,7 +206,8 @@ impl Expressions<'_> {
         self.meta(META_L4PROTO).compare(CMP_NEQ, &[IPPROTO_TCP])
     }
 
-    /// `tcp flags & (fin | syn | rst | ack) != syn`.
+    /// `tcp flags & (fin | syn | rst | ack) != syn`. A header that is too short to hold the flags
+    /// does not match.
     pub(super) fn tcp_not_syn(self) -> Self {
         self.meta(META_L4PROTO)
             .compare(CMP_EQ, &[IPPROTO_TCP])
@@ -184,14 +216,24 @@ impl Expressions<'_> {
             .compare(CMP_NEQ, &[0x02])
     }
 
-    /// `fib daddr type != local`.
-    pub(super) fn destination_not_local(self) -> Self {
+    fn destination_type(self) -> Self {
         self.push("fib", |e| {
             e.u32(1, REG_1);
             e.u32(2, FIB_RESULT_ADDRTYPE);
             e.u32(3, FIB_F_DADDR);
         })
-        .compare(CMP_NEQ, &RTN_LOCAL.to_ne_bytes())
+    }
+
+    /// `fib daddr type local`.
+    pub(super) fn destination_local(self) -> Self {
+        self.destination_type()
+            .compare(CMP_EQ, &RTN_LOCAL.to_ne_bytes())
+    }
+
+    /// `fib daddr type != local`.
+    pub(super) fn destination_not_local(self) -> Self {
+        self.destination_type()
+            .compare(CMP_NEQ, &RTN_LOCAL.to_ne_bytes())
     }
 
     /// `limit rate <rate> burst <burst> packets`.

@@ -19,7 +19,7 @@ pub const OWNED_TABLE_FAMILY: &str = "inet";
 /// Name of the owned table.
 pub const OWNED_TABLE_NAME: &str = "geoblock";
 /// Version of the table layout written into the input chain marker.
-pub const LAYOUT_VERSION: u32 = 3;
+pub const LAYOUT_VERSION: u32 = 4;
 
 /// Which transaction a script performs (`compile::render`).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]

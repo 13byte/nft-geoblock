@@ -127,6 +127,8 @@ fn expected_sets() -> Vec<ExpectedSet> {
             SetName::Always6,
             d6(vec![r6(net(0x2001_0db8_0001), net(0x2001_0db8_0002) - 1)]),
         ),
+        set(SetName::Full4, d4(Vec::new())),
+        set(SetName::Near4, d4(Vec::new())),
         set(SetName::Src4, d4(expected_src4())),
         set(SetName::Src6, d6(expected_src6())),
     ]
@@ -197,6 +199,8 @@ fn owned_table_netlink_listing_and_verification() {
         BTreeMap::from([
             (SetName::Always4, 1),
             (SetName::Always6, 1),
+            (SetName::Full4, 0),
+            (SetName::Near4, 0),
             (SetName::Src4, 7),
             (SetName::Src6, 7),
         ])
@@ -341,7 +345,7 @@ fn owned_table_netlink_listing_and_verification() {
     ));
 
     sh(
-        "nft delete set inet geoblock always6 2>/dev/null || { nft flush chain inet geoblock input; nft delete set inet geoblock always6; }",
+        "nft delete set inet geoblock always6 2>/dev/null || { nft flush chain inet geoblock input; nft flush chain inet geoblock local; nft delete set inet geoblock always6; }",
     );
     let deep = verify::deep(&expected_sets()).unwrap();
     assert!(deep.mismatched.contains(&SetName::Always6));
@@ -811,14 +815,23 @@ fn datasets() -> Vec<(&'static str, Vec<Row<'static>>)> {
 
 /// Everything `nft` can say about the owned table: the listing with elements, the JSON listing
 /// (handles included, except the table's own: the kernel counts every table ever made) and the
-/// expressions and elements as netlink delivers them.
+/// expressions and elements as netlink delivers them. The kernel delivers those of the hash sets
+/// `full4` and `near4` in an order of its own for every set it makes: they are sorted here.
 fn readings() -> [String; 3] {
+    let raw = sh("nft --debug=netlink list table inet geoblock");
+    let mut lines: Vec<&str> = raw.split_inclusive('\n').collect();
+    for set in ["inet geoblock @full4\n", "inet geoblock @near4\n"] {
+        let start = lines.iter().position(|line| *line == set).unwrap() + 1;
+        let elements = lines[start..].iter().take_while(|l| l.starts_with('\t'));
+        let end = start + elements.count();
+        lines[start..end].sort_unstable();
+    }
     [
         sh("nft -s list table inet geoblock"),
         sh(
             r#"nft -j list table inet geoblock | sed -E 's/(\{"table": \{[^}]*"handle": )[0-9]+/\1N/'"#,
         ),
-        sh("nft --debug=netlink list table inet geoblock"),
+        lines.concat(),
     ]
 }
 
@@ -845,6 +858,80 @@ fn difference(native: &str, rendered: &str) -> Option<String> {
     ))
 }
 
+/// Every set of an applied table has the digest and the count of the plan, and the deep check sees
+/// what is done to `full4` and `near4`: a missing network (the count tier sees it, too), one put in
+/// its place that belongs to no element, and an element that is no address.
+#[test]
+#[ignore = "kernel: run through tests/netns/kernel/run.sh"]
+fn a_deep_check_reads_the_network_sets() {
+    if !enabled() {
+        return;
+    }
+    let programs = Programs::from_map(&BTreeMap::new()).unwrap();
+    // More networks than one netlink datagram of the dump holds, up to both ends of the space.
+    let kr = vec![
+        r4(0, 0),
+        r4(0x2000_0000, 0x4000_0000 - 1),
+        r4(u32::MAX, u32::MAX),
+    ];
+    let rows = vec![
+        ("KR", kr, vec![r6(5 << 64, 6 << 64)], true),
+        ("US", vec![r4(0xc612_0000, 0xc612_00ff)], Vec::new(), false),
+    ];
+    let plan = compiled(rows, LogSettings::default());
+    assert_eq!(plan.near4().len(), 1 + 0x2000 + 1 + 256 + 16 + 1 + 1);
+    assert_eq!(plan.full4().len(), 0x2000 + 256 + 16 + 1 + 1);
+    nft::replace(&programs, TableBatch::new(&plan).unwrap()).unwrap();
+    let digests = plan.set_digests();
+    let expected: Vec<ExpectedSet> = digests
+        .iter()
+        .map(|(name, digest)| ExpectedSet {
+            name,
+            digest: digest.clone(),
+        })
+        .collect();
+    let mismatched = || verify::deep(&expected).unwrap().mismatched;
+    assert_eq!(mismatched(), []);
+    let counts = recorded_counts();
+    assert_eq!(counts.len(), SetName::ALL.len());
+    assert_eq!(u64::from(counts[&SetName::Full4]), digests.full4.count);
+    assert_eq!(u64::from(counts[&SetName::Near4]), digests.near4.count);
+    let healthy = |counts| {
+        let expected = Expected {
+            dataset_sha256: sha('d'),
+            policy_hash: plan.policy_hash().clone(),
+            layout: LAYOUT_VERSION,
+        };
+        verify::shallow(&programs, &expected, None, Some(counts))
+    };
+    assert_eq!(healthy(&counts).state, KernelState::Healthy);
+
+    for set in [SetName::Full4, SetName::Near4] {
+        let change = |action: &str, element: &str| {
+            sh(&format!(
+                "nft {action} element inet geoblock {set} '{{ {element} }}'"
+            ));
+        };
+        change("delete", "10.5.0.0");
+        assert_eq!(mismatched(), [set]);
+        let drift = healthy(&counts);
+        assert_eq!(drift.state, KernelState::Drift);
+        let holds = format!("set {set} holds");
+        assert!(drift.detail.contains(&holds), "{}", drift.detail);
+        for (element, what) in [
+            ("198.18.0.0", "the network of a blocked country"),
+            ("10.5.0.1", "an address in the network that is missing"),
+            ("*", "every address"),
+        ] {
+            change("add", element);
+            assert_eq!(mismatched(), [set], "{what}");
+            change("delete", element);
+        }
+        change("add", "10.5.0.0");
+        assert_eq!(mismatched(), []);
+    }
+}
+
 #[test]
 #[ignore = "kernel: run through tests/netns/kernel/run.sh"]
 fn a_native_replace_equals_the_rendered_script() {
@@ -867,6 +954,9 @@ fn a_native_replace_equals_the_rendered_script() {
     ];
     let mut defaults = std::collections::BTreeSet::new();
     let mut empty_sets = 0;
+    // Whether tables of a drop default use `near4` and `full4`: "everything" touches too many
+    // networks.
+    let mut near = std::collections::BTreeSet::new();
     for logging in loggings {
         for (name, rows) in datasets() {
             // More blocked than allowed countries make a drop default, and the reverse.
@@ -883,6 +973,8 @@ fn a_native_replace_equals_the_rendered_script() {
                     defaults.insert(default);
                     let counts = plan.element_counts();
                     empty_sets += usize::from(counts.src4 == 0 && counts.src6 == 0);
+                    near.insert((default, counts.near4 > 0));
+                    assert_eq!(counts.full4 > 0, counts.near4 > 0, "{label}");
                     nft::apply(&programs, &render_full(&plan).unwrap()).unwrap();
                     let rendered = readings();
                     let kernel_counts = recorded_counts();
@@ -906,6 +998,9 @@ fn a_native_replace_equals_the_rendered_script() {
     }
     assert_eq!(defaults.len(), 2, "both default verdicts were compared");
     assert!(empty_sets > 0, "a plan with empty sets was compared");
+    let (accept, drop) = (Verdict::Accept, Verdict::Drop);
+    let compared = [(accept, false), (drop, false), (drop, true)].into();
+    assert_eq!(near, compared, "with and without near4");
 }
 
 #[test]

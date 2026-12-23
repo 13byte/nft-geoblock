@@ -3,7 +3,8 @@
 //! the rest is about the reads).
 //! Inputs: table and set names (family inet); the kernel over a `NETLINK_NETFILTER` socket.
 //! Outputs: the ruleset generation id; a set's `NFTA_SET_COUNT`; a set's closed intervals,
-//! sorted by first address, plus whether the kernel flagged the dump `NLM_F_DUMP_INTR`.
+//! sorted by first address, or the addresses of a set without intervals (`full4`,
+//! `near4`), plus whether the kernel flagged the dump `NLM_F_DUMP_INTR`.
 //! A dump whose reply cannot be decoded (overrun, unexpected message, truncated attributes) is
 //! `OutputParse`; one whose elements decode but are not those of a plain interval set (a catch-all
 //! element, an element that carries data as in a map, a key of the wrong width, inconsistent
@@ -53,7 +54,7 @@ const EINTR: i32 = 4;
 const EAGAIN: i32 = 11;
 const SEQ: u32 = 1;
 
-/// One dump of an IPv4 interval set.
+/// One dump of an IPv4 set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SetDump4 {
     pub ranges: Vec<Range4>,
@@ -298,11 +299,27 @@ fn invalid_set(set: &str, detail: String, interrupted: bool) -> KernelError {
     }
 }
 
+/// The elements of a set without intervals, each as an interval of one address.
+fn single_addresses(elements: &[wire::RawElement]) -> Result<Vec<Interval>, String> {
+    let single = |element: &wire::RawElement| {
+        if element.interval_end || element.key_end.is_some() {
+            return Err(format!("an interval at {:#x}", element.key));
+        }
+        Ok(Interval {
+            first: element.key,
+            last: element.key,
+        })
+    };
+    let mut found: Vec<Interval> = elements.iter().map(single).collect::<Result<_, _>>()?;
+    found.sort_unstable();
+    Ok(found)
+}
+
 fn dump_intervals(
     table: &str,
     set: &str,
     width: usize,
-    max: u128,
+    decode: impl Fn(&[wire::RawElement]) -> Result<Vec<Interval>, String>,
 ) -> Result<(Vec<Interval>, bool), KernelError> {
     let mut buffer_size = SOCKET_BUFFER;
     for _ in 0..BUFFER_ATTEMPTS {
@@ -314,7 +331,7 @@ fn dump_intervals(
             } => {
                 let intervals = match invalid {
                     Some(detail) => Err(detail),
-                    None => reconstruct(&elements, max),
+                    None => decode(&elements),
                 };
                 return intervals
                     .map(|intervals| (intervals, interrupted))
@@ -337,7 +354,26 @@ fn dump_intervals(
 /// `SetMissing`, `Netlink`, `OutputParse` (a reply that cannot be decoded), `SetInvalid` (the
 /// elements decode but are not those of a plain interval set, e.g. a catch-all element).
 pub fn dump_set4(table: &str, set: &str) -> Result<SetDump4, KernelError> {
-    let (intervals, interrupted) = dump_intervals(table, set, 4, u128::from(u32::MAX))?;
+    dump4(table, set, |elements| {
+        reconstruct(elements, u128::from(u32::MAX))
+    })
+}
+
+/// Addresses of an `ipv4_addr` set without intervals in table `inet <table>`, each as a range
+/// of one address.
+///
+/// # Errors
+/// As `dump_set4`; an element that is part of an interval is `SetInvalid`.
+pub fn dump_addrs4(table: &str, set: &str) -> Result<SetDump4, KernelError> {
+    dump4(table, set, single_addresses)
+}
+
+fn dump4(
+    table: &str,
+    set: &str,
+    decode: impl Fn(&[wire::RawElement]) -> Result<Vec<Interval>, String>,
+) -> Result<SetDump4, KernelError> {
+    let (intervals, interrupted) = dump_intervals(table, set, 4, decode)?;
     let ranges = intervals
         .into_iter()
         .map(
@@ -363,7 +399,8 @@ pub fn dump_set4(table: &str, set: &str) -> Result<SetDump4, KernelError> {
 /// # Errors
 /// As `dump_set4`.
 pub fn dump_set6(table: &str, set: &str) -> Result<SetDump6, KernelError> {
-    let (intervals, interrupted) = dump_intervals(table, set, 16, u128::MAX)?;
+    let (intervals, interrupted) =
+        dump_intervals(table, set, 16, |elements| reconstruct(elements, u128::MAX))?;
     let ranges = intervals
         .into_iter()
         .map(|interval| {

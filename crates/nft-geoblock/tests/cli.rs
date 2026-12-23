@@ -135,7 +135,7 @@ fn version_and_schema_are_json_documents() {
     let doc = document(&output);
     assert_eq!(doc["command"], "version");
     assert_eq!(doc["data"]["version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(doc["data"]["layout"], 3);
+    assert_eq!(doc["data"]["layout"], 4);
     let keys: Vec<&String> = doc.as_object().unwrap().keys().collect();
     assert_eq!(keys.len(), 4);
 

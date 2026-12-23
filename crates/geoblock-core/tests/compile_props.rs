@@ -7,9 +7,12 @@
 //! dataset, with or without `KR`) and packets at range boundaries. The chain `early`
 //! (`common::early`) drops a new local TCP SYN exactly when `input` would, with the same log,
 //! and nothing else. The set `src` holds nothing but exceptions to the default verdict, merged:
-//! all of `always` under a drop default, none of it under an accept default. Every protected
-//! country is always accepted; every plan renders under every log setting. The country a record
-//! carries (`ccindex::CountryIndex`) is the code of the model's log token wherever the model
+//! all of `always` under a drop default, none of it under an accept default. The sets
+//! `near4` and `full4` change no answer: a table with and one without them treat every packet alike,
+//! at the edges of /16 networks and of the address space, with as many of them as `near4` may hold
+//! and with one more; `full4` holds exactly the /16 networks that are whole in `src4`. Every
+//! protected country is always accepted; every plan renders under every log setting. The country a
+//! record carries (`ccindex::CountryIndex`) is the code of the model's log token wherever the model
 //! names a country that is the first to list the address, `STATIC` inside a static network and
 //! `UNKNOWN` outside every range. The same index gives `compile`'s plan, complete and after a
 //! round trip through its file form, for every dataset in which no address has two sources
@@ -41,8 +44,9 @@ const POOL: [&str; 7] = ["AA", "BB", "CN", "DE", "FR", "US", "ZZ"];
 
 /// Anchors: 0, 10.0.0.0 and 169.254.0.0 (private), 16 addresses before the end of 10.0.0.0/8
 /// (ranges there cross out of the static network and touch it), 192.0.2.0, 198.51.100.0, the
-/// top of the space.
-const ANCHORS4: [u32; 7] = [
+/// top of the space, and 16 addresses before the end of 198.18.0.0/16, whose neighbour is
+/// another /16.
+const ANCHORS4: [u32; 8] = [
     0,
     0x0a00_0000,
     0xa9fe_0000,
@@ -50,6 +54,7 @@ const ANCHORS4: [u32; 7] = [
     0xc000_0200,
     0xc633_6400,
     u32::MAX - 40,
+    0xc612_fff0,
 ];
 /// Anchors: ::, fc00:: (private), 16 addresses before the end of fc00::/7 (as above),
 /// 2001:db8::, the top of the space.
@@ -61,7 +66,8 @@ const ANCHORS6: [u128; 5] = [
     u128::MAX - 40,
 ];
 
-/// `(anchor, offset, length)` triples for one family of one country.
+/// `(anchor, offset, length)` triples for one family of one country; the greatest length stands for
+/// two /16 networks in IPv4, one of which is then whole.
 type Spans = Vec<(usize, u32, u32)>;
 
 fn spans(max: usize) -> impl Strategy<Value = Spans> {
@@ -75,6 +81,7 @@ fn spans(max: usize) -> impl Strategy<Value = Spans> {
 fn range4((anchor, offset, len): (usize, u32, u32)) -> Range4 {
     let base = ANCHORS4[anchor % ANCHORS4.len()];
     let first = base.saturating_add(offset);
+    let len = if len == 11 { 0x2_0000 } else { len };
     Range4::new(first, first.saturating_add(len)).unwrap()
 }
 
@@ -365,6 +372,13 @@ fn probes(dataset: &DatasetRanges) -> Vec<Addr> {
         four.extend([r.first(), r.last()]);
         four.extend(r.first().checked_sub(1));
         four.extend(r.last().checked_add(1));
+        // Both ends of the /16 networks of its ends, and the addresses next to those.
+        for end in [r.first(), r.last()] {
+            let (low, high) = (end & 0xffff_0000, end | 0xffff);
+            four.extend([low, high]);
+            four.extend(low.checked_sub(1));
+            four.extend(high.checked_add(1));
+        }
     }
     let all6 = dataset
         .countries
@@ -433,12 +447,14 @@ proptest! {
                 let compiled = common::lookup(&plan, &packet);
                 prop_assert_eq!(compiled.verdict, model.verdict, "packet {:?} shape {:?}", packet, shape);
                 prop_assert_eq!(compiled.logged, model.log_token.is_some(), "packet {:?} shape {:?}", packet, shape);
+                prop_assert_eq!(compiled, common::lookup_without_networks(&plan, &packet), "packet {:?}", packet);
                 // The early chain: a drop exactly where `input` drops a new local SYN, by the
                 // same kind of chain; it leaves `lo` and multicast to `input`.
                 if packet.ct == CtState::New {
                     let local = !packet.iif_lo && !packet.dst_multicast;
                     let dropped = (local && compiled.verdict == Verdict::Drop).then_some(compiled);
                     prop_assert_eq!(common::early(&plan, &packet), dropped, "packet {:?} shape {:?}", packet, shape);
+                    prop_assert_eq!(common::early_without_networks(&plan, &packet), dropped, "packet {:?}", packet);
                 }
             }
         }
@@ -474,6 +490,9 @@ proptest! {
                 prop_assert!(disjoint_from(&src4, &always4) && disjoint_from(&src6, &always6));
             }
         }
+        prop_assert_eq!(plan.near4().is_empty(), shape.default == Verdict::Accept);
+        let whole: Vec<u32> = plan.near4().iter().copied().filter(|n| contains(&src4, &[(*n, n + 0xffff)])).collect();
+        prop_assert_eq!(plan.full4(), whole);
         // The chain `src` goes to is the opposite of the default, and exists in both families.
         let exception = plan.exception_kind();
         for family in geoblock_core::net::Family::ALL {
@@ -572,6 +591,50 @@ proptest! {
                 // The oracle's OTHER/UNKNOWN: the record names the country, if any lists it.
                 Matched::Default if shape.default == Verdict::Drop => prop_assert_eq!(cc, TOKEN_UNKNOWN),
                 Matched::Default | Matched::Established | Matched::Loopback => {}
+            }
+        }
+    }
+}
+
+/// `near4` at its limit: KR lists the bottom `networks` /16 networks and the top address.
+#[test]
+fn near4_holds_as_many_networks_as_it_may_or_none() {
+    // With the private networks: 10.0.0.0/8 and the last address are the only ones outside.
+    let private = 1 + 16 + 1;
+    for (networks, used) in [(16_384 - private - 1, true), (16_384 - private, false)] {
+        let edge = u32::try_from(networks).unwrap_or(0) << 16;
+        let mut data = common::dataset(
+            "near-limit",
+            &[
+                ("KR", &["255.255.255.255/32"], &["2001:db8:1::/48"]),
+                ("US", &["198.51.100.0/24"], &["2001:db8:2::/48"]),
+            ],
+        );
+        if let Some(kr) = data.countries.get_mut(&KR) {
+            kr.v4.extend(Range4::new(0, edge - 1));
+        }
+        let kr = ProtectedCountries::default();
+        let rules = common::rules(&[("US", Action::Block)]);
+        let plan = compile(&data, &rules, &kr, LogSettings::default());
+        assert!(plan.is_ok(), "{plan:?}");
+        let Ok(plan) = plan else { return };
+        assert_eq!(plan.default_verdict(), Verdict::Drop);
+        assert_eq!(plan.near4().len(), if used { 16_384 } else { 0 });
+        // All of them but the one of the last address.
+        assert_eq!(plan.full4().len(), if used { 16_383 } else { 0 });
+        let script = render_full(&plan);
+        assert!(script.is_ok(), "{script:?}");
+        let Ok(script) = script else { return };
+        for rule in ["255.255.0.0 != @near4", "255.255.0.0 @full4"] {
+            let rules = script.as_str().matches(rule).count();
+            assert_eq!(rules, if used { 2 } else { 0 }, "{rule}");
+        }
+        for src in probes(&data) {
+            for packet in variants(src) {
+                let without = common::lookup_without_networks(&plan, &packet);
+                assert_eq!(common::lookup(&plan, &packet), without, "{packet:?}");
+                let without = common::early_without_networks(&plan, &packet);
+                assert_eq!(common::early(&plan, &packet), without, "{packet:?}");
             }
         }
     }

@@ -232,6 +232,7 @@ impl Encoder {
                     &OPEN_INTERVAL.to_ne_bytes(),
                 );
             }),
+            Element::Key(key) => self.nest(NFTA_LIST_ELEM, |e| e.data(NFTA_SET_ELEM_KEY, &key)),
             Element::End(key) => self.nest(NFTA_LIST_ELEM, |e| {
                 e.u32(NFTA_SET_ELEM_FLAGS, NFT_SET_ELEM_INTERVAL_END);
                 e.data(NFTA_SET_ELEM_KEY, &key);
@@ -240,11 +241,13 @@ impl Encoder {
     }
 }
 
-/// What an interval set is filled with; `N` is the length of an address.
+/// What a set is filled with; `N` is the length of an address.
 pub(super) enum Element<const N: usize> {
     /// The first address, and the address after the last one (`None`: the interval reaches the
     /// highest address).
     Interval([u8; N], Option<[u8; N]>),
+    /// A single address, in a set without intervals.
+    Key([u8; N]),
     /// Only an interval end: where the addresses below the first interval stop.
     End([u8; N]),
 }

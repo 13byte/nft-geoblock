@@ -190,7 +190,7 @@ chk "${ok_env}" '"delete table inet geoblock" in __import__("json").dumps(d["dat
 x render-policy-removed 2 ngbr render --policy
 chk 'd["ok"] is False and d["error"]["exit_code"] == 2'
 
-handle="$(nft -a list chain inet geoblock input | awk '/iifname "lo" accept/ {print $NF}')"
+handle="$(nft -a list chain inet geoblock input | awk '/iif "lo" goto local/ {print $NF}')"
 nft delete rule inet geoblock input handle "${handle}"
 x doctor-drift 3 ngbr doctor
 chk "${ok_env}" 'd["data"]["ok"] is False' \

@@ -213,6 +213,7 @@ impl Code {
             Self::Core(
                 CoreCode::InvalidSha256
                 | CoreCode::InvalidRate
+                | CoreCode::UncoveredNetwork
                 | CoreCode::ForeignTableInScript
                 | CoreCode::OverlappingIntervals
                 | CoreCode::ProtectedCountryWithoutRanges

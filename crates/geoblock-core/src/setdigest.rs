@@ -1,5 +1,6 @@
-//! Contract: canonical form and digest of an interval set (`always4/6`, `src4/6`), used to
-//! compare the compiled plan with the kernel's element dump (the deep verification tier).
+//! Contract: canonical form and digest of an interval set (`always4/6`, `src4/6`) and of a set
+//! of single addresses (`full4`, `near4`, each a range of one address), used to compare the
+//! compiled plan with the kernel's element dump (the deep verification tier).
 //! Inputs: ranges in any order. Outputs: the normalised range list and a
 //! `SetDigest { count, sha256 }`.
 //! Invariants: normalised output is sorted by first address, pairwise disjoint, and no two
@@ -64,17 +65,30 @@ fn finish(count: usize, hasher: Sha256) -> SetDigest {
     }
 }
 
+/// Digest of `(first, last)` pairs that are normalised already.
+fn digest_pairs4(pairs: impl ExactSizeIterator<Item = (u32, u32)>) -> SetDigest {
+    let count = pairs.len();
+    let mut hasher = Sha256::new();
+    let mut line = String::new();
+    for (first, last) in pairs {
+        line.clear();
+        let _ = writeln!(line, "{first:08x}-{last:08x}");
+        hasher.update(line.as_bytes());
+    }
+    finish(count, hasher)
+}
+
 /// Digest of an already normalised IPv4 set.
 #[must_use]
 pub fn digest4(ranges: &[Range4]) -> SetDigest {
-    let mut hasher = Sha256::new();
-    let mut line = String::new();
-    for range in ranges {
-        line.clear();
-        let _ = writeln!(line, "{:08x}-{:08x}", range.first(), range.last());
-        hasher.update(line.as_bytes());
-    }
-    finish(ranges.len(), hasher)
+    digest_pairs4(ranges.iter().map(|range| (range.first(), range.last())))
+}
+
+/// Digest of a set of single IPv4 addresses, ascending and none next to another: that of the
+/// ranges of one address each.
+#[must_use]
+pub fn digest_addrs4(addrs: &[u32]) -> SetDigest {
+    digest_pairs4(addrs.iter().map(|addr| (*addr, *addr)))
 }
 
 /// Digest of an already normalised IPv6 set.
@@ -137,6 +151,8 @@ mod tests {
         let six = digest6(&[Range6::new(0, u128::MAX).unwrap()]);
         let line = format!("{}-{}\n", "0".repeat(32), "f".repeat(32));
         assert_eq!(six.sha256, sha256_hex(line.as_bytes()));
+        let single = [range4(0, 0), range4(0x0a01_0000, 0x0a01_0000)];
+        assert_eq!(digest_addrs4(&[0, 0x0a01_0000]), digest4(&single));
         assert_eq!(
             digest4(&[]),
             SetDigest {

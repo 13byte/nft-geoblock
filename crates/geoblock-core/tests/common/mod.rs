@@ -2,7 +2,8 @@
 //! product constants and the `KR` protected country only).
 //! Inputs: literal codes and CIDR text. Outputs: `DatasetRanges`, rule maps, packets, and the
 //! kernel-order evaluation of a compiled `TablePlan`: `lookup` (the chain `input`) and `early`
-//! (the chain `early`, for a TCP SYN).
+//! (the chains `early` and `syn`, for a TCP SYN), each also without the rules that use `near4` and
+//! `full4` (`lookup_without_networks`, `early_without_networks`).
 //! Must not: hold host data.
 
 #![allow(dead_code, reason = "each test crate uses a different subset")]
@@ -124,20 +125,60 @@ fn family_of(src: Addr) -> Family {
     }
 }
 
-/// Evaluate the chain `input` of a compiled plan the way the kernel does (established, always
-/// set, lo, src set, default chain).
+/// The rule about the /16 network of its source that a packet matches.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Network {
+    /// `ip saddr & 255.255.0.0 != @near4`, the first of the two rules.
+    Far,
+    /// `ip saddr & 255.255.0.0 @full4`.
+    Full,
+    Neither,
+}
+
+/// A plan has neither rule when the set of the rule is empty.
+fn network(plan: &TablePlan, src: Addr) -> Network {
+    let Addr::V4(a) = src else {
+        return Network::Neither;
+    };
+    let first = a & 0xffff_0000;
+    if !plan.near4().is_empty() && !plan.near4().contains(&first) {
+        Network::Far
+    } else if plan.full4().contains(&first) {
+        Network::Full
+    } else {
+        Network::Neither
+    }
+}
+
+/// Evaluate the chain `input` of a compiled plan the way the kernel does (established, `lo`,
+/// `near4`, `full4`, always set, src set, default chain).
 pub fn lookup(plan: &TablePlan, packet: &Packet) -> Kernel {
+    input(plan, packet, network(plan, packet.src))
+}
+
+/// `lookup` in a table that has neither `near4` nor `full4`.
+pub fn lookup_without_networks(plan: &TablePlan, packet: &Packet) -> Kernel {
+    input(plan, packet, Network::Neither)
+}
+
+fn input(plan: &TablePlan, packet: &Packet, network: Network) -> Kernel {
     if matches!(packet.ct, CtState::Established | CtState::Related) {
         return Kernel::SILENT_ACCEPT;
     }
     let family = family_of(packet.src);
-    if in_always(plan, packet.src) {
-        return run_chain(plan, packet, family, ChainKind::Allow);
-    }
     if packet.iif_lo {
-        return Kernel::SILENT_ACCEPT;
+        // The chain `local`.
+        return if in_always(plan, packet.src) {
+            run_chain(plan, packet, family, ChainKind::Allow)
+        } else {
+            Kernel::SILENT_ACCEPT
+        };
     }
-    let kind = if in_src(plan, packet.src) {
+    let kind = if network == Network::Far {
+        ChainKind::Default
+    } else if network == Network::Full || in_always(plan, packet.src) {
+        ChainKind::Allow
+    } else if in_src(plan, packet.src) {
         plan.exception_kind()
     } else {
         ChainKind::Default
@@ -145,14 +186,26 @@ pub fn lookup(plan: &TablePlan, packet: &Packet) -> Kernel {
     run_chain(plan, packet, family, kind)
 }
 
-/// Evaluate the chain `early` for `packet` as a TCP SYN to an address of the host (to a
+/// Evaluate the chains `early` and `syn` for `packet` as a TCP SYN to an address of the host (to a
 /// multicast group when `dst_multicast`): what the policy chain it ends in does, or `None` when
 /// it leaves the packet to `input`. It runs before connection tracking, so `ct` plays no part.
 pub fn early(plan: &TablePlan, packet: &Packet) -> Option<Kernel> {
-    if packet.iif_lo {
+    syn(plan, packet, network(plan, packet.src))
+}
+
+/// `early` in a table that has neither `near4` nor `full4`.
+pub fn early_without_networks(plan: &TablePlan, packet: &Packet) -> Option<Kernel> {
+    syn(plan, packet, Network::Neither)
+}
+
+fn syn(plan: &TablePlan, packet: &Packet, network: Network) -> Option<Kernel> {
+    let family = family_of(packet.src);
+    if network == Network::Far && !packet.iif_lo && !packet.dst_multicast {
+        return Some(run_chain(plan, packet, family, ChainKind::Default));
+    }
+    if network == Network::Full || packet.iif_lo {
         return None;
     }
-    let family = family_of(packet.src);
     match plan.default_verdict() {
         Verdict::Drop => {
             if in_src(plan, packet.src) || packet.dst_multicast {

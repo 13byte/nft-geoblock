@@ -25,8 +25,8 @@ const fn secs(duration: Duration) -> u64 {
 
 const GENID: u64 = secs(RECV_TIMEOUT);
 const LISTING: u64 = secs(READ_TIMEOUT);
-/// The kernel's element counts of the four sets, one netlink request each.
-const COUNTS: u64 = 4 * secs(RECV_TIMEOUT);
+/// The kernel's element counts of the six sets, one netlink request each.
+const COUNTS: u64 = 6 * secs(RECV_TIMEOUT);
 /// The kernel's work on the transaction of a full apply (seconds with a full-size dataset). It
 /// happens inside one system call that no timeout can end; this is an allowance.
 const TRANSACTION: u64 = 100;

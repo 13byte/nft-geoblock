@@ -10,12 +10,14 @@
 //! carries. Deep compares normalised (merged) sets, so equivalent kernel encodings compare
 //! equal; an equal digest verifies a set even from an interrupted dump (a torn dump cannot
 //! reproduce a SHA-256); an unequal digest from an interrupted dump is retried, at most
-//! `DEEP_ATTEMPTS` dumps per set. A set whose elements are not a valid interval set
-//! (`SetInvalid`: a catch-all element, an element that carries data, inconsistent intervals) has no
-//! digest and is a mismatch, like a missing set, retried like any mismatch when its dump was
-//! interrupted. A set that is missing although the generation id moved while it was dumped was
-//! replaced under the dump (an apply replaces the whole table): that dump counts as interrupted; a reply that cannot be decoded at all (`OutputParse`: overrun, unexpected
-//! message, truncated attributes) is an error, like any other failure to read the kernel.
+//! `DEEP_ATTEMPTS` dumps per set. A set whose elements are not a valid set of its
+//! kind (`SetInvalid`: an interval in `full4` or `near4`, a catch-all element, an
+//! element that carries data, inconsistent intervals) has no digest and is a mismatch, like a
+//! missing set, retried like any mismatch when its dump was interrupted. A set that is
+//! missing although the generation id moved while it was dumped was replaced under the dump (an
+//! apply replaces the whole table): that dump counts as interrupted; a reply that cannot be
+//! decoded at all (`OutputParse`: overrun, unexpected message, truncated attributes) is an error,
+//! like any other failure to read the kernel.
 //! Must not: write the kernel; take locks (the caller decides); treat a missing or invalid set
 //! as healthy, or fail the whole deep check because one set holds invalid elements.
 
@@ -288,14 +290,19 @@ pub fn shallow(
 /// overlap) and whether the ruleset changed during the dump.
 fn observe(set: &ExpectedSet) -> Result<(Option<SetDigest>, bool), KernelError> {
     let before = netlink::genid()?;
+    let digest4 = |dump: netlink::SetDump4| {
+        let digest = setdigest::normalize4(dump.ranges)
+            .ok()
+            .map(|ranges| setdigest::digest4(&ranges));
+        (digest, dump.interrupted)
+    };
+    let name = set.name.as_str();
     let dumped = match set.name.family() {
-        Family::V4 => netlink::dump_set4(OWNED_TABLE_NAME, set.name.as_str()).map(|dump| {
-            let digest = setdigest::normalize4(dump.ranges)
-                .ok()
-                .map(|ranges| setdigest::digest4(&ranges));
-            (digest, dump.interrupted)
-        }),
-        Family::V6 => netlink::dump_set6(OWNED_TABLE_NAME, set.name.as_str()).map(|dump| {
+        Family::V4 if set.name.holds_networks() => {
+            netlink::dump_addrs4(OWNED_TABLE_NAME, name).map(digest4)
+        }
+        Family::V4 => netlink::dump_set4(OWNED_TABLE_NAME, name).map(digest4),
+        Family::V6 => netlink::dump_set6(OWNED_TABLE_NAME, name).map(|dump| {
             let digest = setdigest::normalize6(dump.ranges)
                 .ok()
                 .map(|ranges| setdigest::digest6(&ranges));

@@ -340,37 +340,28 @@ mod tests {
         );
     }
 
-    /// 4.0 to 4.2.0 stored a proof of layout 2, which still parses: the first reconcile after
-    /// the upgrade replaces the table although nothing else changed and the generation is the
-    /// recorded one. A release that goes back sees the same of a layout it does not know.
+    /// 4.0 to 4.2.0 stored a proof of layout 2 and 5.0 to 5.0.1 one of layout 3, which both still
+    /// parse: the first reconcile after the upgrade replaces the table although nothing else
+    /// changed and the generation is the recorded one. Those releases read a proof of layout 4
+    /// as no proof when they go back (it names a set they do not know), which is a full apply, too.
     #[test]
-    fn a_proof_of_layout_2_is_replaced() {
+    fn a_proof_of_layout_2_or_3_is_replaced() {
         let mut value = serde_json::to_value(proof()).unwrap();
-        value["layout"] = 2.into();
         let digest = serde_json::json!({"count": 1, "sha256": "e".repeat(64)});
         value["elements"] = serde_json::json!({
             "always4": digest, "always6": digest, "src4": digest, "src6": digest
         });
         value["kernel_counts"] =
             serde_json::json!({"always4": 1, "always6": 1, "src4": 1, "src6": 1});
-        let old: NftProof = serde_json::from_value(value).unwrap();
-        assert_eq!(old.elements.len(), 4);
-        let logging = LogSettings::default();
-        let decided = plan(Some(&old), &want(), logging, &kr(), &seen(7), false);
-        assert_eq!(decided, Plan::Full(FullReason::Layout));
+        for layout in [2, 3] {
+            value["layout"] = layout.into();
+            let old: NftProof = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(old.elements.len(), 4);
+            let logging = LogSettings::default();
+            let decided = plan(Some(&old), &want(), logging, &kr(), &seen(7), false);
+            assert_eq!(decided, Plan::Full(FullReason::Layout));
+        }
         assert_eq!(FullReason::Layout.text(), "table layout changed");
-        let newer = NftProof {
-            layout: LAYOUT_VERSION,
-            ..old
-        };
-        let current = Expected {
-            layout: 2,
-            ..want()
-        };
-        assert_eq!(
-            plan(Some(&newer), &current, logging, &kr(), &seen(7), false),
-            Plan::Full(FullReason::Layout)
-        );
     }
 
     /// The proof 3.0 stored (layout 1) has other keys: it does not parse, so the first

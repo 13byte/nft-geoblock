@@ -83,6 +83,8 @@ const RULE_COMMENT: u8 = 0;
 /// Encoded bytes of one range: a start and an end element.
 const RANGE4: usize = 40;
 const RANGE6: usize = 64;
+/// Encoded bytes of one element of `full4` or `near4`.
+const NETWORK: usize = 16;
 /// More than the messages without elements take (about 8 KiB).
 const FIXED: usize = 16 << 10;
 
@@ -124,7 +126,9 @@ impl TableBatch {
 fn capacity(plan: &TablePlan) -> usize {
     let v4 = (plan.always4().len() + plan.src4().len()) * RANGE4;
     let v6 = (plan.always6().len() + plan.src6().len()) * RANGE6;
-    FIXED + (v4 + v6) + (v4 + v6) / 256
+    let networks = (plan.full4().len() + plan.near4().len()) * NETWORK;
+    let elements = v4 + v6 + networks;
+    FIXED + elements + elements / 256
 }
 
 fn acc_set(family: Family) -> String {
@@ -156,6 +160,8 @@ impl Table {
         for chain in plan.chains() {
             self.chain(&chain.name, None);
         }
+        self.chain("local", None);
+        self.chain("syn", None);
         self.chain("early", Some((NF_INET_PRE_ROUTING, EARLY_PRIORITY)));
         self.chain("input", Some((NF_INET_LOCAL_IN, INPUT_PRIORITY)));
     }
@@ -195,19 +201,27 @@ impl Table {
         };
         for name in SetName::ALL {
             id += 1;
-            self.interval_set(id, name);
             let ranges4 = match name {
                 SetName::Always4 => plan.always4(),
                 SetName::Src4 => plan.src4(),
+                SetName::Full4 => {
+                    self.network_set(id, name, plan.full4());
+                    continue;
+                }
+                SetName::Near4 => {
+                    self.network_set(id, name, plan.near4());
+                    continue;
+                }
                 SetName::Always6 | SetName::Src6 => &[],
             };
             let ranges6 = match name {
                 SetName::Always6 => plan.always6(),
                 SetName::Src6 => plan.src6(),
-                SetName::Always4 | SetName::Src4 => &[],
+                SetName::Always4 | SetName::Full4 | SetName::Near4 | SetName::Src4 => &[],
             };
-            self.elements(name, ranges4.iter().map(|r| v4(r.first(), r.last())));
-            self.elements(name, ranges6.iter().map(|r| v6(r.first(), r.last())));
+            self.interval_set(id, name);
+            self.intervals(name, ranges4.iter().map(|r| v4(r.first(), r.last())));
+            self.intervals(name, ranges6.iter().map(|r| v6(r.first(), r.last())));
         }
     }
 
@@ -236,6 +250,22 @@ impl Table {
         });
     }
 
+    /// `full4` or `near4` (`type ipv4_addr; size <networks>`, a hash set) with its elements; size 1
+    /// when it has none.
+    fn network_set(&mut self, id: u32, name: SetName, networks: &[u32]) {
+        let (addr_type, addr_len) = key(Family::V4);
+        let size = u32::try_from(networks.len().max(1)).unwrap_or(u32::MAX);
+        self.set(id, name.as_str(), |e| {
+            e.u32(NFTA_SET_FLAGS, 0);
+            e.u32(NFTA_SET_KEY_TYPE, addr_type);
+            e.u32(NFTA_SET_KEY_LEN, addr_len);
+            e.nest(NFTA_SET_DESC, |e| e.u32(NFTA_SET_DESC_SIZE, size));
+            key_byteorder(e, BYTEORDER_BIG_ENDIAN);
+        });
+        let keys = networks.iter().map(|addr| Element::Key(addr.to_be_bytes()));
+        self.elements(name, keys);
+    }
+
     fn set(&mut self, id: u32, name: &str, body: impl FnOnce(&mut Encoder)) {
         let object = format!("set {name}");
         self.out.message(NFT_MSG_NEWSET, NLM_F_CREATE, object, |e| {
@@ -245,10 +275,9 @@ impl Table {
         });
     }
 
-    /// Fills `set` with `intervals` (ascending, disjoint, not touching), in as many messages as
-    /// they need. Like nft, a set whose first interval does not start at the lowest address
-    /// begins with an interval end there.
-    fn elements<const N: usize>(
+    /// Fills `set` with `intervals` (ascending, disjoint, not touching). Like nft, a set whose
+    /// first interval does not start at the lowest address begins with an interval end there.
+    fn intervals<const N: usize>(
         &mut self,
         set: SetName,
         intervals: impl Iterator<Item = Element<N>>,
@@ -258,7 +287,16 @@ impl Table {
             Some(Element::Interval(first, _)) if *first != [0; N] => Some(Element::End([0; N])),
             _ => None,
         };
-        let mut elements = below.into_iter().chain(intervals).peekable();
+        self.elements(set, below.into_iter().chain(intervals));
+    }
+
+    /// Fills `set` with `elements`, in as many messages as they need.
+    fn elements<const N: usize>(
+        &mut self,
+        set: SetName,
+        elements: impl Iterator<Item = Element<N>>,
+    ) {
+        let mut elements = elements.peekable();
         while elements.peek().is_some() {
             let object = format!("the elements of set {set}");
             self.out
@@ -273,7 +311,9 @@ impl Table {
         for chain in plan.chains() {
             self.policy_chain(chain, plan.logging(), plan.policy_hash());
         }
-        self.early(plan);
+        self.local();
+        self.syn(plan);
+        self.early();
         self.input(plan);
     }
 
@@ -306,28 +346,53 @@ impl Table {
         });
     }
 
-    fn early(&mut self, plan: &TablePlan) {
+    fn local(&mut self) {
+        let allow4 = chain_name(Family::V4, ChainKind::Allow);
+        let allow6 = chain_name(Family::V6, ChainKind::Allow);
+        self.rule("local", None, |r| {
+            r.source_in(SetName::Always4).goto(&allow4)
+        });
+        self.rule("local", None, |r| {
+            r.source_in(SetName::Always6).goto(&allow6)
+        });
+        self.rule("local", None, |r| r.accept());
+    }
+
+    fn syn(&mut self, plan: &TablePlan) {
         let dflt4 = chain_name(Family::V4, ChainKind::Default);
         let dflt6 = chain_name(Family::V6, ChainKind::Default);
-        self.rule("early", None, |r| r.not_tcp().accept());
-        self.rule("early", None, |r| r.tcp_not_syn().accept());
-        self.rule("early", None, |r| r.loopback().accept());
+        if !plan.near4().is_empty() {
+            self.rule("syn", None, |r| {
+                let far = r.source_far().not_loopback();
+                far.destination_local().goto(&dflt4)
+            });
+        }
+        if !plan.full4().is_empty() {
+            self.rule("syn", None, |r| r.source_full().accept());
+        }
+        self.rule("syn", None, |r| r.loopback().accept());
         match plan.default_verdict() {
             Verdict::Drop => {
-                self.rule("early", None, |r| r.source_in(SetName::Src4).accept());
-                self.rule("early", None, |r| r.source_in(SetName::Src6).accept());
-                self.rule("early", None, |r| r.destination_not_local().accept());
-                self.rule("early", None, |r| r.family(Family::V4).goto(&dflt4));
-                self.rule("early", None, |r| r.goto(&dflt6));
+                self.rule("syn", None, |r| r.source_in(SetName::Src4).accept());
+                self.rule("syn", None, |r| r.source_in(SetName::Src6).accept());
+                self.rule("syn", None, |r| r.destination_not_local().accept());
+                self.rule("syn", None, |r| r.family(Family::V4).goto(&dflt4));
+                self.rule("syn", None, |r| r.goto(&dflt6));
             }
             Verdict::Accept => {
                 let src4 = chain_name(Family::V4, plan.exception_kind());
                 let src6 = chain_name(Family::V6, plan.exception_kind());
-                self.rule("early", None, |r| r.destination_not_local().accept());
-                self.rule("early", None, |r| r.source_in(SetName::Src4).goto(&src4));
-                self.rule("early", None, |r| r.source_in(SetName::Src6).goto(&src6));
+                self.rule("syn", None, |r| r.destination_not_local().accept());
+                self.rule("syn", None, |r| r.source_in(SetName::Src4).goto(&src4));
+                self.rule("syn", None, |r| r.source_in(SetName::Src6).goto(&src6));
             }
         }
+    }
+
+    fn early(&mut self) {
+        self.rule("early", None, |r| r.not_tcp().accept());
+        self.rule("early", None, |r| r.tcp_not_syn().accept());
+        self.rule("early", None, |r| r.goto("syn"));
     }
 
     fn input(&mut self, plan: &TablePlan) {
@@ -344,13 +409,19 @@ impl Table {
         self.rule("input", Some(&marker), |r| {
             r.ct_state(CT_ESTABLISHED | CT_RELATED).accept()
         });
+        self.rule("input", None, |r| r.loopback().goto("local"));
+        if !plan.near4().is_empty() {
+            self.rule("input", None, |r| r.source_far().goto(&dflt4));
+        }
+        if !plan.full4().is_empty() {
+            self.rule("input", None, |r| r.source_full().goto(&allow4));
+        }
         self.rule("input", None, |r| {
             r.source_in(SetName::Always4).goto(&allow4)
         });
         self.rule("input", None, |r| {
             r.source_in(SetName::Always6).goto(&allow6)
         });
-        self.rule("input", None, |r| r.loopback().accept());
         self.rule("input", None, |r| r.source_in(SetName::Src4).goto(&src4));
         self.rule("input", None, |r| r.source_in(SetName::Src6).goto(&src6));
         self.rule("input", None, |r| r.family(Family::V4).goto(&dflt4));
@@ -495,12 +566,9 @@ mod tests {
                     let acknowledged = message.flags & NLM_F_ACK != 0;
                     assert_eq!(acknowledged, seq == messages.len() - 2, "{seq}");
                 }
-                assert_eq!(
-                    batch.objects[messages.len() - 2],
-                    "rule 8 of chain input",
-                    "{:?}",
-                    batch.objects
-                );
+                let rules = if us == Action::Allow { 8 } else { 10 };
+                let last = &batch.objects[messages.len() - 2];
+                assert_eq!(*last, format!("rule {rules} of chain input"));
             }
         }
     }
@@ -511,7 +579,7 @@ mod tests {
         let batch = TableBatch::new(&plan).unwrap();
         assert_eq!(batch.bytes.capacity(), capacity(&plan), "the buffer grew");
         // Decoded as the kernel would dump it: two elements per range, and an end at zero
-        // unless the set starts there.
+        // unless the set starts there; one element per network of `full4` and `near4`.
         let mut counts = BTreeMap::new();
         for message in wire::messages(&batch.bytes).unwrap() {
             if message.kind != (NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_NEWSETELEM {
@@ -534,8 +602,13 @@ mod tests {
         for name in SetName::ALL {
             let keys = keys(name.as_str());
             assert!(keys.is_sorted(), "{name}");
-            assert_eq!(keys[0], 0, "{name}");
+            assert_eq!(keys[0] == 0, !name.holds_networks(), "{name}");
         }
+        // The /16 networks of the addresses, of the top interval (0xf000..=0xffff) and of the
+        // private networks.
+        assert_eq!(keys("near4").len(), 1 + 0x1000 + 256 + 16 + 1 + 1);
+        assert_eq!(counts["near4\0"].0, 2, "4371 * 16 bytes");
+        assert_eq!(keys("full4").len(), 0x1000 + 256 + 16 + 1 + 1);
         assert_eq!(keys("always4").len(), 1 + 2 * 5_001 - 1);
         assert_eq!(keys("always6").len(), 1 + 2 * 5_001 - 1);
         assert_eq!(counts["always4\0"].0, 4, "5000 * 40 bytes");

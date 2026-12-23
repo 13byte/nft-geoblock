@@ -34,6 +34,7 @@ failed=0
 for name in \
     owned_table_netlink_listing_and_verification \
     apply_and_check_rendered_scripts \
+    a_deep_check_reads_the_network_sets \
     a_native_replace_equals_the_rendered_script \
     a_refused_replace_keeps_the_table_and_names_the_object \
     foreign_view_is_stable_while_the_owned_table_changes \

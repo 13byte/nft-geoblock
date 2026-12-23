@@ -193,11 +193,14 @@ mod tests {
                     elements: PerSet {
                         always4: 1,
                         always6: 2,
+                        full4: 6,
+                        near4: 5,
                         src4: 3,
                         src6: 4,
                     },
                 },
-                "{\"chains\":3,\"elements\":{\"always4\":1,\"always6\":2,\"src4\":3,\"src6\":4}}"
+                "{\"chains\":3,\"elements\":{\"always4\":1,\"always6\":2,\"full4\":6,\"near4\":5,\
+                 \"src4\":3,\"src6\":4}}"
                     .to_owned(),
             ),
             (
