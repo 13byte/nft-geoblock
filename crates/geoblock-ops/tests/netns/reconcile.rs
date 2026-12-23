@@ -672,3 +672,86 @@ fn a_full_apply_reads_the_index_or_the_ranges() {
     eprintln!("ok: a full apply from the index, from the ranges, from neither");
     let _ = std::fs::remove_dir_all(&env.dir);
 }
+
+/// `status` and `doctor` take no lock: a policy change may replace the table, and its proof,
+/// after they read the proof and before they look at the kernel. That table is healthy; one
+/// that somebody edits right after the change is not.
+#[test]
+#[ignore = "kernel-changing: run through tests/netns/ops/run.sh"]
+fn a_report_taken_during_an_apply_shows_drift_only_when_there_is_one() {
+    type Seen = (KernelState, String);
+    if !enabled() {
+        return;
+    }
+    let env = Env::new("report-race");
+    let ctx = &env.ctx;
+    let t = clock::now().unix();
+    env.publish(&DATASET_A, "a", at(t));
+    run(&env, ReconcileOptions::default(), t);
+    healthy(&env, t);
+    let (inside, go) = (env.dir.join("inside"), env.dir.join("go"));
+    sh(&format!("mkfifo {}", go.display()));
+    // Runs `change` while `report`, which has read the proof, waits for its first listing of the
+    // owned table.
+    let during = |report: &(dyn Fn() -> Seen + Sync), change: &dyn Fn()| -> Seen {
+        env.hook(
+            Hook::OnOwnedList,
+            &format!(
+                "rm -f \"$0\"; touch {}; cat {}\n",
+                inside.display(),
+                go.display()
+            ),
+        );
+        std::thread::scope(|scope| {
+            let report = scope.spawn(report);
+            crate::support::eventually("the listing of the report", || inside.exists());
+            change();
+            // The hook ends when the pipe it reads was opened and closed.
+            std::fs::write(&go, b"").unwrap();
+            std::fs::remove_file(&inside).unwrap();
+            report.join().unwrap()
+        })
+    };
+    let change = |code: &str| {
+        let changed = request(&env, allow(code, None), t).unwrap();
+        assert_eq!(changed.apply.mode, ApplyMode::Full);
+    };
+    let edit = || owned("add rule inet geoblock input counter");
+    let status = || {
+        let kernel = status(ctx, at(t)).unwrap().kernel;
+        (kernel.state, kernel.detail)
+    };
+    let doctor = || {
+        let report = doctor(ctx, true, at(t));
+        let deep = report.kernel.deep.unwrap();
+        assert_eq!(deep.matches, Some(true), "{deep:?}");
+        (report.kernel.state, report.kernel.detail)
+    };
+
+    let changed = [
+        during(&status, &|| change("JP")),
+        during(&doctor, &|| change("US")),
+    ];
+    healthy(&env, t);
+    let edited = [
+        during(&status, &|| {
+            change("DE");
+            edit();
+        }),
+        during(&doctor, &|| {
+            change("AU");
+            edit();
+        }),
+        // Nothing but the edit: the proof is the one the report has read.
+        during(&status, &edit),
+    ];
+    let _ = std::fs::remove_dir_all(&env.dir);
+    for (state, detail) in changed {
+        assert_eq!(state, KernelState::Healthy, "{detail}");
+    }
+    for (state, detail) in edited {
+        assert_eq!(state, KernelState::Drift, "{detail}");
+        assert!(detail.contains("fingerprint"), "{detail}");
+        assert!(!detail.contains("marker"), "an older proof: {detail}");
+    }
+}

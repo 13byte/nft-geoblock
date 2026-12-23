@@ -5,7 +5,9 @@
 //! severity `error`.
 //! Invariants: never fails (each section catches its own errors into `error`); never writes
 //! the database, the kernel or the proof (the `--deep` dump is reported, not recorded); the
-//! store is opened read-only once.
+//! store is opened read-only once. An apply may replace the table and its proof while the
+//! document is built: when it shows a kernel problem and the stored proof is another one by then,
+//! the document is built once more, so a finished apply never shows as drift.
 //! Must not: take the writer lock or change any state.
 
 mod hooks;
@@ -17,7 +19,8 @@ mod sections;
 mod state;
 
 use geoblock_core::time::UtcSecond;
-use geoblock_state::Store;
+use geoblock_state::runtime::NftProof;
+use geoblock_state::{StateError, Store};
 use serde::Serialize;
 
 use crate::ctx::Ctx;
@@ -67,10 +70,34 @@ pub const UNITS: [&str; 6] = [
 #[must_use]
 pub fn doctor(ctx: &Ctx, deep: bool, now: UtcSecond) -> DoctorReport {
     let store = Store::open_read_only(&ctx.settings);
+    let read_proof = || store.as_ref().ok().and_then(record::read_proof);
+    let proof = read_proof();
+    let report = build(ctx, &store, proof.as_ref(), deep, now);
+    if !report
+        .problems
+        .iter()
+        .any(|p| p.code.starts_with("kernel_"))
+    {
+        return report;
+    }
+    let current = read_proof();
+    if current == proof {
+        return report;
+    }
+    build(ctx, &store, current.as_ref(), deep, now)
+}
+
+/// One reading of every section, the kernel checked against `proof`.
+fn build(
+    ctx: &Ctx,
+    store: &Result<Store, StateError>,
+    proof: Option<&NftProof>,
+    deep: bool,
+    now: UtcSecond,
+) -> DoctorReport {
     let found = store.as_ref().map_err(|e| e.to_string()).and_then(|s| {
         desired(&ctx.settings, s, now).map_err(|e| format!("{}: {e}", e.code().as_str()))
     });
-    let proof = store.as_ref().ok().and_then(record::read_proof);
     let (foreign_tables, foreign_view) = hooks::foreign_tables(ctx);
     let mut report = DoctorReport {
         ok: false,
@@ -83,7 +110,7 @@ pub fn doctor(ctx: &Ctx, deep: bool, now: UtcSecond) -> DoctorReport {
         policy: state::policy(ctx, store.as_ref(), &found, now),
         kernel: kernel::kernel(
             ctx,
-            proof.as_ref(),
+            proof,
             found.as_ref().ok(),
             store.as_ref().ok().and_then(record::last_error),
             deep,

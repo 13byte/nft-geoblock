@@ -4,7 +4,9 @@
 //! reported inside `dataset` (never as `Err`); the kernel is checked against the stored proof
 //! (else the desired identity, which can show drift but never proves a healthy kernel);
 //! `healthy` = dataset ok AND kernel healthy AND the kernel's policy marker equals the desired
-//! policy hash.
+//! policy hash. An apply may replace the table and its proof between the reading of the proof
+//! and that of the kernel: when the report is not healthy and the stored proof is another one by
+//! then, everything is read once more, so a finished apply never shows as drift.
 //! Must not: write anything.
 
 use geoblock_core::action::Verdict;
@@ -12,6 +14,7 @@ use geoblock_core::canon::Sha256Hex;
 use geoblock_core::time::UtcSecond;
 use geoblock_kernel::verify::KernelState;
 use geoblock_state::Store;
+use geoblock_state::runtime::NftProof;
 use serde::Serialize;
 
 use crate::ctx::Ctx;
@@ -85,11 +88,29 @@ pub(crate) fn dataset_status(desired: &Result<Desired, OpsError>, now: UtcSecond
 /// Read-only status (see the module contract).
 pub fn status(ctx: &Ctx, now: UtcSecond) -> Result<StatusReport, OpsError> {
     let store = Store::open_read_only(&ctx.settings)?;
-    let view = policy_view(&store, &ctx.settings.protected, now)?;
-    let desired = desired(&ctx.settings, &store, now);
     let proof = record::read_proof(&store);
+    let report = observe(ctx, &store, proof.as_ref(), now)?;
+    if report.healthy {
+        return Ok(report);
+    }
+    let current = record::read_proof(&store);
+    if current == proof {
+        return Ok(report);
+    }
+    observe(ctx, &store, current.as_ref(), now)
+}
+
+/// One reading of the policy, the dataset and the kernel, checked against `proof`.
+fn observe(
+    ctx: &Ctx,
+    store: &Store,
+    proof: Option<&NftProof>,
+    now: UtcSecond,
+) -> Result<StatusReport, OpsError> {
+    let view = policy_view(store, &ctx.settings.protected, now)?;
+    let desired = desired(&ctx.settings, store, now);
     let expected = desired.as_ref().ok().map(Desired::expected);
-    let shallow = observe::shallow(ctx, proof.as_ref(), expected.as_ref());
+    let shallow = observe::shallow(ctx, proof, expected.as_ref());
     let kernel_policy = marker_policy(&shallow.markers);
     let desired_hash = desired.as_ref().ok().map(|d| d.policy_hash.clone());
     let dataset = dataset_status(&desired, now);
@@ -111,9 +132,9 @@ pub fn status(ctx: &Ctx, now: UtcSecond) -> Result<StatusReport, OpsError> {
             detail: shallow.detail,
             tier: VerifyTier::Shallow,
             policy_hash: kernel_policy,
-            deep_at: proof.as_ref().and_then(|p| p.deep_at).and_then(second_of),
+            deep_at: proof.and_then(|p| p.deep_at).and_then(second_of),
         },
         policy_hash_desired: desired_hash,
-        last_error: record::last_error(&store),
+        last_error: record::last_error(store),
     })
 }
