@@ -7,7 +7,8 @@
 //! Invariants: the values are read from the `Ctx` every command resolves, so the report
 //! cannot disagree with what the tool does (an invalid file or variable fails before any
 //! command, this one included, gets its `Ctx`); an unset sanity limit is `null`, an endless
-//! timeout `"inf"`; `file` is `null` for a `Ctx` that was built without looking for a file.
+//! timeout `"inf"`; an unusable deep interval in the environment sets nothing, so its value is
+//! `default`; `file` is `null` for a `Ctx` that was built without looking for a file.
 //! Must not: read the environment or any file, open the database, touch the kernel.
 
 use std::path::Path;
@@ -376,6 +377,44 @@ mod tests {
             text.contains("config.toml: protected_countries[0]"),
             "{text}"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_unusable_deep_interval_is_not_the_source_of_its_default() {
+        let dir = state_dir("unusable");
+        let var = dir.display().to_string();
+        let shown = report(&env(&[
+            ("GEOBLOCK_VAR_DIR", &var),
+            // Unusable, which means the default (docs/configuration.md).
+            ("GEOBLOCK_RECONCILE_DEEP_INTERVAL", "soon"),
+        ]))
+        .unwrap();
+        assert_eq!(
+            find(&shown, "reconcile.deep_interval"),
+            (&json!(86400.0), Source::Default)
+        );
+        // The value of the file does not count either: the default is the built-in one.
+        write_config(
+            &dir.join("config.toml"),
+            "[reconcile]\ndeep_interval = 3600\n",
+        );
+        for (text, value, source) in [
+            ("soon", 86400.0, Source::Default),
+            ("-1", 86400.0, Source::Default),
+            (" 60 ", 60.0, Source::Env),
+        ] {
+            let shown = report(&env(&[
+                ("GEOBLOCK_VAR_DIR", &var),
+                ("GEOBLOCK_RECONCILE_DEEP_INTERVAL", text),
+            ]))
+            .unwrap();
+            assert_eq!(
+                find(&shown, "reconcile.deep_interval"),
+                (&json!(value), source),
+                "{text}"
+            );
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

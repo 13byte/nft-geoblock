@@ -71,6 +71,8 @@ pub const DEFAULT_KR_MIN_IPV4_THRESHOLD: i64 = 1000;
 pub const DEFAULT_KR_MAX_IPV4_ADDRESSES: u64 = 268_435_456;
 /// Default of `GEOBLOCK_PROC_DIR`.
 pub const DEFAULT_PROC_DIR: &str = "/proc";
+/// The variable holding the seconds between two deep checks.
+pub const DEEP_INTERVAL_VAR: &str = "GEOBLOCK_RECONCILE_DEEP_INTERVAL";
 /// The variable holding the protected countries.
 pub const PROTECTED_COUNTRIES_VAR: &str = "GEOBLOCK_PROTECTED_COUNTRIES";
 
@@ -206,6 +208,13 @@ fn invalid(name: &str, value: &str) -> StateError {
         name: name.to_owned(),
         value: value.to_owned(),
     }
+}
+
+/// The deep interval `raw` sets, in seconds; `None` when it is unusable (the built-in default
+/// then applies, whatever the file says).
+#[must_use]
+pub fn deep_interval(raw: &str) -> Option<f64> {
+    raw.trim().parse::<f64>().ok().filter(|value| *value >= 0.0)
 }
 
 /// Default of `GEOBLOCK_RECONCILE_LOCK_TIMEOUT`.
@@ -358,11 +367,8 @@ impl Settings {
             )?,
         };
         let reconcile_deep_interval = env
-            .get("GEOBLOCK_RECONCILE_DEEP_INTERVAL")
-            .map_or(Some(DEFAULT_DEEP_INTERVAL_SECONDS), |raw| {
-                raw.trim().parse::<f64>().ok()
-            })
-            .filter(|value| *value >= 0.0)
+            .get(DEEP_INTERVAL_VAR)
+            .and_then(|raw| deep_interval(raw))
             .unwrap_or(DEFAULT_DEEP_INTERVAL_SECONDS);
         let reconcile_lock_timeout = lock_timeout(
             env,

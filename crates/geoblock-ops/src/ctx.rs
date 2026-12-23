@@ -19,7 +19,7 @@ use geoblock_kernel::Programs;
 use geoblock_kernel::programs::PROGRAM_KEYS;
 use geoblock_state::Settings;
 use geoblock_state::config::{self, CONFIG_VAR, SSHD_VAR, Source, overrides};
-use geoblock_state::settings::variable_text;
+use geoblock_state::settings::{DEEP_INTERVAL_VAR, deep_interval, variable_text};
 
 use crate::error::OpsError;
 
@@ -35,6 +35,24 @@ pub struct Origin {
 }
 
 impl Origin {
+    /// The origin of values resolved from the variables `env`, over those `file_vars` names.
+    fn new(env: &BTreeMap<String, String>, file_vars: BTreeSet<String>) -> Self {
+        let mut origin = Self {
+            env_vars: set_variables(env),
+            file_vars,
+            ..Self::default()
+        };
+        // An unusable deep interval in the environment means the built-in default.
+        if env
+            .get(DEEP_INTERVAL_VAR)
+            .is_some_and(|raw| deep_interval(raw).is_none())
+        {
+            origin.env_vars.remove(DEEP_INTERVAL_VAR);
+            origin.file_vars.remove(DEEP_INTERVAL_VAR);
+        }
+        origin
+    }
+
     /// Where the value of the variable `var` comes from.
     #[must_use]
     pub fn source(&self, var: &str) -> Source {
@@ -70,10 +88,7 @@ impl Ctx {
         Ok(Ctx {
             settings: Settings::from_map(env)?,
             programs: Programs::from_map(env)?,
-            origin: Origin {
-                env_vars: set_variables(env),
-                ..Origin::default()
-            },
+            origin: Origin::new(env, BTreeSet::new()),
         })
     }
 
@@ -83,9 +98,8 @@ impl Ctx {
         let mut ctx = Ctx::from_map(&loaded.variables(env))?;
         ctx.origin = Origin {
             file_present: loaded.present,
-            file_vars: loaded.file.variables().keys().cloned().collect(),
-            env_vars: set_variables(env),
             file: Some(loaded.path),
+            ..Origin::new(env, loaded.file.variables().keys().cloned().collect())
         };
         Ok(ctx)
     }
