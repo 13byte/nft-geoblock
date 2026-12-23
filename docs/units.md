@@ -24,7 +24,8 @@ enabled by hand, after the [first run](../README.md#first-run).
 
 The log daemon only reads the state directory and holds no lock; the table filters the same
 whether it runs or not. While it is stopped, logged packets are not recorded (the kernel
-discards them), and `doctor` reports the unit.
+discards them), and `doctor` reports the unit. It runs without the state directory too (a lost
+disk): until a dataset exists the country of every record is `UNKNOWN`.
 
 ## Dataset
 

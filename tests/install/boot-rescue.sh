@@ -20,6 +20,8 @@
 #     state-lost  the state directory is deleted while the boot unit is active: the reconcile and
 #                 update units still run their command, which names the missing directory in its
 #                 error (systemd does not fail to set the unit up);
+#     logd-alone  still without the state directory, the log daemon starts, listens to its nflog
+#                 group and is the same process, never restarted, seconds later;
 #     sshd-kept   the unit is stopped and started while sshd runs: /run/sshd is the same
 #                 directory with the same mode and content, ssh.service the same process, and
 #                 sshd answers new connections after each of the two;
@@ -134,6 +136,23 @@ state_lost() {
     done
     echo "both commands ran and named the missing directory"
 }
+logd_alone() {
+    local unit=nft-geoblock-logd.service log=/var/log/nft-geoblock/ops.jsonl
+    local before after
+    box systemctl start "${unit}" || { echo "the start failed"; return 1; }
+    sleep 1
+    before="$(box systemctl show "${unit}" -p ActiveState -p MainPID -p NRestarts --value)"
+    sleep 5
+    after="$(box systemctl show "${unit}" -p ActiveState -p MainPID -p NRestarts -p ExecMainStatus)"
+    [[ "${before}" == "$(box systemctl show "${unit}" -p ActiveState -p MainPID -p NRestarts --value)" \
+        && "${after}" == *ActiveState=active* && "${after}" == *NRestarts=0* ]] \
+        || { echo "it does not stay up: ${after}"; return 1; }
+    box grep -q '"command":"logd","step":"listen","ok":true' "${log}" \
+        || { echo "it does not listen: ${after}"; return 1; }
+    box test ! -e /var/lib/nft-geoblock || { echo "the state directory exists"; return 1; }
+    box systemctl stop "${unit}"
+    echo "running and listening: ${after}"
+}
 # judged <check> <function>: a check whose text is its detail.
 judged() {
     local text
@@ -180,6 +199,7 @@ DOCKERFILE
     reboot
     rescued no-dataset
     judged state-lost state_lost
+    judged logd-alone logd_alone
     box nft-geoblock admin migrate-db --json > /dev/null
     judged sshd-kept sshd_kept
     box rm -r /var/lib/nft-geoblock

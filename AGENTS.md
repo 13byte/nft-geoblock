@@ -285,9 +285,10 @@ all four <- `geoblock-ops` <- `nft-geoblock`. `geoblock-core` does no I/O; `geob
   are read (`geoblock_kernel::sshd`): run `tests/install/boot-rescue.sh --binary <static
   binary>` as root. It boots Debian 12 and 13 and Ubuntu 22.04 and 24.04 in containers (own
   network namespace, not privileged) without a dataset, without the state directory and with
-  `Match LocalPort` in sshd's configuration, and expects the rescue table each time and an
-  sshd that a stop and a start of the unit leave alone. It is not part of `scripts/check.sh`
-  (root, Docker and a network).
+  `Match LocalPort` in sshd's configuration, and expects the rescue table each time, an
+  sshd that a stop and a start of the unit leave alone, and the other services to run their
+  command without the state directory. It is not part of `scripts/check.sh` (root, Docker and
+  a network).
 - A change to the install, upgrade, first-run or removal steps (the README,
   `docs/install.md`), to `admin install`, to a unit's `[Unit]` or `[Install]` section, to the
   log daemon or the configuration template: run `tests/install/run.sh` as root.
