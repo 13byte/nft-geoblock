@@ -140,11 +140,7 @@ fn open_pair(source: &Source) -> Result<(Opened, Result<Opened, CliError>), CliE
     loop {
         let live = open(&source.path)?;
         let previous = open(&source.previous);
-        let opened = match &live {
-            Opened::File { dev, ino, .. } => Some((*dev, *ino)),
-            Opened::Missing => None,
-        };
-        if attempt >= OPEN_ATTEMPTS || identity(&source.path)? == opened {
+        if attempt >= OPEN_ATTEMPTS || identity(&source.path)? == live.identity() {
             return Ok((live, previous));
         }
         attempt += 1;

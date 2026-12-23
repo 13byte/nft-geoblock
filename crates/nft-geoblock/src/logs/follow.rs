@@ -10,8 +10,8 @@
 //! the rename), and is closed once it has not grown for
 //! `RETIRE_QUIET_POLLS` polls, when its final unterminated line is emitted; a path that names
 //! a retired inode again continues that handle where it stopped; when the file is found rotated
-//! away and `<file>.1` is neither it nor the file that was there before, a rotation was missed
-//! between two polls and `<file>.1` is read from offset 0, before the live file (a file that got
+//! away and `<file>.1` is neither it nor the file that was there before (all of them kept open,
+//! so an inode tells them apart), a rotation was missed between two polls and `<file>.1` is read from offset 0, before the live file (a file that got
 //! further than `<file>.1` in that time is compressed or about to be, and is not read); a size
 //! below the start of the line being read (copy-truncate) restarts at offset 0; a line without
 //! its newline is read again from its start on every poll, because a writer whose disk is full
@@ -175,9 +175,10 @@ struct Retired {
 pub struct Tracker {
     pub stream: Stream,
     path: PathBuf,
-    /// `<file>.1`, and the file it named before the last rotation that was seen.
+    /// `<file>.1`, and the file it named before the last rotation that was seen: kept open, so
+    /// that no other file gets its inode.
     previous: PathBuf,
-    known_previous: Option<(u64, u64)>,
+    known_previous: Opened,
     current: Option<Reader>,
     /// Oldest first.
     retired: Vec<Retired>,
@@ -192,7 +193,7 @@ impl Tracker {
             stream: source.stream,
             path: source.path.clone(),
             previous: source.previous.clone(),
-            known_previous: identity(&source.previous).ok().flatten(),
+            known_previous: open(&source.previous).unwrap_or(Opened::Missing),
             current: None,
             retired: Vec::new(),
             chunk: vec![0_u8; CHUNK].into_boxed_slice(),
@@ -224,7 +225,7 @@ impl Tracker {
             .retired
             .iter()
             .any(|old| (old.reader.dev, old.reader.ino) == found);
-        if read_before || self.known_previous == Some(found) {
+        if read_before || self.known_previous.identity() == Some(found) {
             return Ok(());
         }
         let mut reader = Reader::new(file, dev, ino, 0);
@@ -285,13 +286,17 @@ impl Tracker {
         // Looked at before the live path: if that still names the same file, this is what
         // `<file>.1` was before the next rotation.
         let previous = identity(&self.previous).ok().flatten();
+        let changed = (previous != self.known_previous.identity())
+            .then(|| open(&self.previous).unwrap_or(Opened::Missing));
         let now = identity(&self.path)?;
         let same = self
             .current
             .as_ref()
             .is_some_and(|current| now == Some((current.dev, current.ino)));
         if same {
-            self.known_previous = previous;
+            if let Some(previous) = changed {
+                self.known_previous = previous;
+            }
         } else {
             if let Some(mut old) = self.current.take() {
                 // Rotated or removed: its writer may still append to it for a moment.
@@ -551,6 +556,31 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         append(&path, b"five\n");
         assert_eq!(poll(&mut tracker), ["five"]);
+    }
+
+    /// Only `<file>.1` is kept, so each rotation removes the file before it, and the file system
+    /// may give the inode of a removed file to the next one (ext4 does at once).
+    #[test]
+    fn a_missed_rotation_is_seen_when_an_inode_is_used_again() {
+        let dir = TempDir::new("follow-inode");
+        let path = dir.path().join("ops.jsonl");
+        let first = dir.path().join("ops.jsonl.1");
+        append(&first, b"before\n");
+        append(&path, b"one\n");
+        let mut tracker = tracker(Stream::Ops, &path);
+        assert_eq!(poll(&mut tracker), ["one"]);
+        std::fs::rename(&path, &first).unwrap();
+        // Whatever the file system does: the inode is in use as long as the file is open.
+        let removed = format!("{} (deleted)", first.display());
+        let held = std::fs::read_dir("/proc/self/fd").unwrap().any(|fd| {
+            std::fs::read_link(fd.unwrap().path())
+                .is_ok_and(|target| target.to_string_lossy() == removed)
+        });
+        append(&path, b"two\n");
+        std::fs::rename(&path, &first).unwrap();
+        append(&path, b"three\n");
+        assert_eq!(poll(&mut tracker), ["two", "three"]);
+        assert!(held, "the inode of the removed file was free");
     }
 
     #[test]

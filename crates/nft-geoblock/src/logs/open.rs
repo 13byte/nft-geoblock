@@ -23,6 +23,17 @@ pub enum Opened {
     Missing,
 }
 
+impl Opened {
+    /// Device and inode of the open file.
+    #[must_use]
+    pub fn identity(&self) -> Option<(u64, u64)> {
+        match self {
+            Self::File { dev, ino, .. } => Some((*dev, *ino)),
+            Self::Missing => None,
+        }
+    }
+}
+
 fn unsafe_file(path: &Path, reason: &str) -> CliError {
     CliError::LogFileUnsafe {
         path: path.to_path_buf(),
