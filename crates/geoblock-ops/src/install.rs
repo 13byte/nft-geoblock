@@ -24,8 +24,9 @@
 //! A file or link is replaced by a rename of a complete, synced temporary in the same
 //! directory, so a reader sees the old or the new one, never a part;
 //! the release directory is named by the content of its binary; a configuration file (or
-//! a link in its place) that exists, whatever it holds, is kept; older releases are never removed; directories this
-//! command creates are 0755, file modes do not depend on the umask; running it again with
+//! a link in its place) that exists, whatever it holds, is kept; older releases are never
+//! removed; directories this command creates are 0755, file modes do not depend on the umask;
+//! running it again with
 //! the same binary reports every file `unchanged`. Only when the root is the running system
 //! are programs run, two requests of systemd: the query for the log daemon's main process
 //! (also in a dry run) and, after the files are in place, `systemctl daemon-reload`; when
@@ -491,7 +492,9 @@ fn restart_needed(ctx: &Ctx, items: &[Item<'_>]) -> Vec<String> {
         .is_some_and(|binary| {
             stale(
                 running.as_deref(),
-                &binary.path,
+                // The kernel names the executable with every link resolved. A binary that is
+                // not there yet is not running either.
+                &fs::canonicalize(&binary.path).unwrap_or_else(|_| binary.path.clone()),
                 written(Slot::Unit(LOG_DAEMON_UNIT)),
                 written(Slot::Binary) || written(Slot::Current),
             )

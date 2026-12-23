@@ -517,3 +517,22 @@ fn a_directory_where_the_configuration_file_belongs_is_refused() {
     assert_eq!(tree(&host.root), before);
     assert_eq!(result.unwrap_err().code().as_str(), "install_failed");
 }
+
+#[test]
+fn a_restarted_daemon_is_current_when_the_prefix_is_reached_through_a_link() {
+    let host = host("linked-prefix");
+    std::fs::create_dir_all(host.path("var/usrlocal")).unwrap();
+    link_usr_local(&host, Path::new("../var/usrlocal"));
+    let report = host.live().unwrap();
+    // What `/proc/<pid>/exe` says: the kernel's path of the installed binary, links resolved.
+    let installed =
+        std::fs::canonicalize(host.path("usr/local/nft-geoblock/current/bin/nft-geoblock"))
+            .unwrap();
+    assert!(
+        installed
+            .to_string_lossy()
+            .contains(report.release.as_str())
+    );
+    host.daemon_runs(&installed);
+    assert_eq!(host.live().unwrap().restart_needed, Vec::<String>::new());
+}
