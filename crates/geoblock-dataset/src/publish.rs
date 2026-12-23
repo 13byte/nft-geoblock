@@ -84,10 +84,6 @@ pub struct PublishOutcome {
     pub dataset_sha256: Sha256Hex,
     /// The dataset active before, if any.
     pub prior: Option<Sha256Hex>,
-    /// False when an identical bundle already existed and was reused unchanged.
-    pub bundle_created: bool,
-    /// True when `replace_countries` bumped the policy revision.
-    pub revision_bumped: bool,
     /// Post-commit problems (freshness not recorded, pruning failures).
     pub warnings: Vec<String>,
 }
@@ -190,7 +186,7 @@ pub fn publish(
     let baseline = capture_baseline(settings, store)?;
 
     let committed = commit(settings, store, encoded, &meta_bytes, &catalog, &baseline);
-    let (staged, revision_bumped) = match committed {
+    let staged = match committed {
         Ok(committed) => committed,
         Err((error, staged)) => {
             return Err(rollback(
@@ -231,8 +227,6 @@ pub fn publish(
             .and_then(Path::file_name)
             .and_then(|name| name.to_str())
             .and_then(|name| Sha256Hex::parse(name).ok()),
-        bundle_created: staged.created,
-        revision_bumped,
         warnings,
     })
 }
@@ -244,9 +238,9 @@ struct Staged {
     created: bool,
 }
 
-/// Everything between staging and clearing the journal: the staged bundle and whether the
-/// catalog revision moved. A failure after staging returns the staged bundle with the error,
-/// so that rollback knows what this call created.
+/// Everything between staging and clearing the journal: the staged bundle. A failure after
+/// staging returns the staged bundle with the error, so that rollback knows what this call
+/// created.
 fn commit(
     settings: &Settings,
     store: &mut Store,
@@ -254,7 +248,7 @@ fn commit(
     meta_bytes: &[u8],
     catalog: &CatalogCounts,
     baseline: &Baseline,
-) -> Result<(Staged, bool), (DatasetError, Option<Staged>)> {
+) -> Result<Staged, (DatasetError, Option<Staged>)> {
     let mut staged =
         stage_bundle(&settings.datasets_dir, encoded, meta_bytes).map_err(|error| (error, None))?;
     // The repaired active bundle itself: no rollback may remove it.
@@ -262,7 +256,7 @@ fn commit(
     // Before the pointer moves; a failure is retried and reported after the commit.
     let _ = ensure_index(&staged.path, &encoded.ranges);
     match switch(settings, store, encoded, catalog, baseline, &staged) {
-        Ok(bumped) => Ok((staged, bumped)),
+        Ok(()) => Ok(staged),
         Err(error) => Err((error, Some(staged))),
     }
 }
@@ -275,7 +269,7 @@ fn switch(
     catalog: &CatalogCounts,
     baseline: &Baseline,
     staged: &Staged,
-) -> Result<bool, DatasetError> {
+) -> Result<(), DatasetError> {
     let bundle = &staged.path;
     let created = staged.created;
     checkpoint(Step::Staged)?;
@@ -314,7 +308,7 @@ fn switch(
         ));
     }
     checkpoint(Step::CatalogReplace)?;
-    let bumped = store.replace_countries(catalog)?;
+    store.replace_countries(catalog)?;
     checkpoint(Step::CatalogReplaced)?;
     if !catalog_matches(store, catalog)? {
         return Err(DatasetError::invalid(
@@ -323,7 +317,7 @@ fn switch(
     }
     journal::clear(&settings.publication_journal, true)?;
     checkpoint(Step::JournalCleared)?;
-    Ok(bumped)
+    Ok(())
 }
 
 /// The store holds the catalog and the identity captured before the publication.

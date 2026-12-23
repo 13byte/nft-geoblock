@@ -108,7 +108,7 @@ fn publish_writes_oracle_files_relative_pointer_and_catalog() {
     let dataset = dataset_b();
     let outcome = publish_ok(&mut fx, &dataset, "first");
     assert_eq!(outcome.dataset_sha256, dataset.sha256);
-    assert!(outcome.bundle_created && outcome.prior.is_none() && outcome.warnings.is_empty());
+    assert!(outcome.prior.is_none() && outcome.warnings.is_empty());
     let state = snapshot(&fx);
     assert_eq!(state.link.as_deref(), Some(link_to(&dataset).as_str()));
     assert_eq!(state.ranges.as_deref(), Some(dataset.json.as_slice()));
@@ -305,8 +305,9 @@ fn identical_dataset_keeps_bundle_bytes_and_records_new_freshness() {
     let dataset = dataset_a();
     publish_ok(&mut fx, &dataset, "old");
     let before = snapshot(&fx);
+    let revision = fx.store.revision().expect("revision");
     let outcome = publish_ok(&mut fx, &dataset, "new");
-    assert!(!outcome.bundle_created && !outcome.revision_bumped);
+    assert_eq!(fx.store.revision().expect("revision"), revision);
     assert_eq!(outcome.prior.as_ref(), Some(&dataset.sha256));
     assert_eq!(snapshot(&fx), before);
     let freshness = fx
