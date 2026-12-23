@@ -3,14 +3,17 @@
 //! Outputs: tests only. Each unit must outlast the longest path of its command in which every
 //! program, request and lock wait runs into its full timeout (the sums below),
 //! plus an allowance for the work no timeout bounds (dataset load, compile and conversion,
-//! SQLite, element dumps), so systemd never kills a run that would still have ended by itself.
+//! SQLite, element dumps, the kernel's work on a transaction), so systemd never kills a run
+//! that would still have ended by itself.
+//! The reads of the owned table by the SSH pre-check are not counted: they need a live session,
+//! and the units see none (their sandbox hides other processes).
 //! Must not: hold production code.
 
 use std::time::Duration;
 
 use geoblock_dataset::fetch::{GET_TOTAL_TIMEOUT, HEAD_TIMEOUT};
 use geoblock_kernel::netlink::RECV_TIMEOUT;
-use geoblock_kernel::nft::{APPLY_TIMEOUT, READ_TIMEOUT, RESCUE_APPLY_TIMEOUT};
+use geoblock_kernel::nft::{READ_TIMEOUT, RESCUE_APPLY_TIMEOUT, VERSION_TIMEOUT};
 use geoblock_kernel::sshd::SSHD_TIMEOUT;
 use geoblock_state::settings::{RECONCILE_LOCK_TIMEOUT, UPDATE_LOCK_TIMEOUT};
 
@@ -22,9 +25,13 @@ const fn secs(duration: Duration) -> u64 {
 
 const GENID: u64 = secs(RECV_TIMEOUT);
 const LISTING: u64 = secs(READ_TIMEOUT);
-/// The kernel's element counts of the four sets, one netlink request each.
-const COUNTS: u64 = 4 * secs(RECV_TIMEOUT);
-const APPLY: u64 = secs(APPLY_TIMEOUT);
+/// The kernel's element counts of the six sets, one netlink request each.
+const COUNTS: u64 = 6 * secs(RECV_TIMEOUT);
+/// The kernel's work on the transaction of a full apply (seconds with a full-size dataset). It
+/// happens inside one system call that no timeout can end; this is an allowance.
+const TRANSACTION: u64 = 100;
+/// A full apply: `nft --version`, the transaction, the wait for its answer.
+const APPLY: u64 = secs(VERSION_TIMEOUT) + TRANSACTION + secs(RECV_TIMEOUT);
 /// Generation id, listing, counts, generation id.
 const READ_BACK: u64 = GENID + LISTING + COUNTS + GENID;
 const SHALLOW: u64 = LISTING + COUNTS;

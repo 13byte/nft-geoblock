@@ -45,17 +45,6 @@ pub enum Addr {
     V6(u128),
 }
 
-impl Addr {
-    /// The family of this address.
-    #[must_use]
-    pub fn family(self) -> Family {
-        match self {
-            Self::V4(_) => Family::V4,
-            Self::V6(_) => Family::V6,
-        }
-    }
-}
-
 impl fmt::Display for Addr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
@@ -172,12 +161,6 @@ fn exact_prefix_len(first: u128, last: u128, width: u32) -> Option<u8> {
 }
 
 impl Range4 {
-    /// Every IPv4 address.
-    pub const FULL: Range4 = Range4 {
-        first: 0,
-        last: u32::MAX,
-    };
-
     /// `None` unless `first <= last`.
     #[must_use]
     pub fn new(first: u32, last: u32) -> Option<Self> {
@@ -228,12 +211,6 @@ impl Range4 {
 }
 
 impl Range6 {
-    /// Every IPv6 address.
-    pub const FULL: Range6 = Range6 {
-        first: 0,
-        last: u128::MAX,
-    };
-
     /// `None` unless `first <= last`.
     #[must_use]
     pub fn new(first: u128, last: u128) -> Option<Self> {
@@ -424,6 +401,15 @@ mod tests {
         parse_cidr6(text).ok().and_then(format_cidr6)
     }
 
+    const ALL4: Range4 = Range4 {
+        first: 0,
+        last: u32::MAX,
+    };
+    const ALL6: Range6 = Range6 {
+        first: 0,
+        last: u128::MAX,
+    };
+
     #[test]
     fn ipv6_formatting_matches_python() {
         let cases = [
@@ -462,7 +448,7 @@ mod tests {
             parse_cidr4("192.0.2.1"),
             Range4::from_prefix(0xc000_0201, 32)
         );
-        assert_eq!(parse_cidr4("0.0.0.0/0"), Ok(Range4::FULL));
+        assert_eq!(parse_cidr4("0.0.0.0/0"), Ok(ALL4));
         assert_eq!(
             parse_cidr4("10.0.0.0/008"),
             Range4::from_prefix(0x0a00_0000, 8)
@@ -487,7 +473,7 @@ mod tests {
         assert_eq!(cidr6("::ffff:0:0/96").as_deref(), Some("::ffff:0.0.0.0/96"));
         assert_eq!(cidr6("2001:DB8::/32").as_deref(), Some("2001:db8::/32"));
         assert_eq!(cidr6("::"), Some("::/128".to_owned()));
-        assert_eq!(parse_cidr6("::/0"), Ok(Range6::FULL));
+        assert_eq!(parse_cidr6("::/0"), Ok(ALL6));
         for bad in [
             "2001:db8::1/32",
             "fe80::%eth0/64",
@@ -511,10 +497,10 @@ mod tests {
 
     #[test]
     fn prefix_helpers_at_the_edges() {
-        assert_eq!(Range4::from_prefix(0, 0), Ok(Range4::FULL));
-        assert_eq!(Range6::from_prefix(0, 0), Ok(Range6::FULL));
-        assert_eq!(Range4::FULL.prefix_len(), Some(0));
-        assert_eq!(Range6::FULL.prefix_len(), Some(0));
+        assert_eq!(Range4::from_prefix(0, 0), Ok(ALL4));
+        assert_eq!(Range6::from_prefix(0, 0), Ok(ALL6));
+        assert_eq!(ALL4.prefix_len(), Some(0));
+        assert_eq!(ALL6.prefix_len(), Some(0));
         let top = Range4::new(u32::MAX, u32::MAX);
         assert_eq!(
             top.map(format_range4_nft).as_deref(),
@@ -566,12 +552,12 @@ mod tests {
             let net4 = v4 & !u32::MAX.checked_shr(u32::from(len4)).unwrap_or(0);
             let range4 = Range4::from_prefix(net4, len4);
             prop_assert!(range4.is_ok());
-            let range4 = range4.unwrap_or(Range4::FULL);
+            let range4 = range4.unwrap();
             let text4 = format_cidr4(range4).unwrap_or_default();
             prop_assert_eq!(parse_cidr4(&text4), Ok(range4));
             prop_assert_eq!(range4.prefix_len(), Some(len4));
             let net6 = v6 & !host_mask6(u32::from(len6));
-            let range6 = Range6::from_prefix(net6, len6).unwrap_or(Range6::FULL);
+            let range6 = Range6::from_prefix(net6, len6).unwrap();
             let text6 = format_cidr6(range6).unwrap_or_default();
             prop_assert_eq!(parse_cidr6(&text6), Ok(range6));
             prop_assert_eq!(range6.prefix_len(), Some(len6));

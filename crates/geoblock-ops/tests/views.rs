@@ -1,7 +1,8 @@
 //! Contract: the read-only views against a published dataset, without root and without a kernel:
 //! `check` reports a script nft rejected as data and every other `nft` failure as an error;
 //! `explain`'s log prefix is the prefix of a log rule of the rendered script with the same
-//! verdict, and its `log_cc` the country a record of the packet carries; `render` gives the
+//! verdict, and its `log_cc` the country a record of the packet carries, and it says the same
+//! from the country index file and from the ranges; `render` gives the
 //! script of the ranges whether it reads them or the country index file, reads the ranges
 //! whenever the index could differ from them or the metadata contradicts it, and writes nothing;
 //! `doctor` reports damaged ranges next to an intact index with `deep` only.
@@ -69,7 +70,6 @@ fn state(label: &str, nft: &Path) -> (TempDir, Ctx) {
                     BlockableCountry::new(code("FR"), &ctx.settings.protected).unwrap(),
                 ),
             ],
-            now(),
             None,
         )
         .unwrap();
@@ -333,6 +333,27 @@ fn explain_names_the_log_prefix_of_the_rendered_rules_and_the_country_of_the_rec
         assert_eq!(explanation.log_cc.as_deref(), Some(cc), "{address}");
         seen.push((explanation.matched, explanation.verdict));
     }
+    // The index file stands for damaged ranges, and the ranges for a damaged index.
+    let explained = || {
+        [
+            "198.51.100.7",
+            "2001:db8:3::1",
+            "10.1.2.3",
+            "192.0.2.1",
+            "198.18.0.9",
+        ]
+        .map(|address| explain(&ctx, address, now()).map_err(|error| error.code()))
+    };
+    let expected = explained();
+    let file = |name: &str| ctx.settings.dataset_current.join(name);
+    let ranges = std::fs::read(file("country-ranges.json")).unwrap();
+    std::fs::write(file("country-ranges.json"), b"damaged").unwrap();
+    assert_eq!(explained(), expected);
+    std::fs::write(file("country-index.bin"), b"damaged").unwrap();
+    let unanswered = Err(Code::Dataset(DatasetCode::InvalidBundle));
+    assert!(explained().iter().all(|found| *found == unanswered));
+    std::fs::write(file("country-ranges.json"), ranges).unwrap();
+    assert_eq!(explained(), expected);
     for wanted in [
         (MatchedRule::Country, Verdict::Accept),
         (MatchedRule::Country, Verdict::Drop),

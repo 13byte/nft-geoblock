@@ -68,8 +68,10 @@ host_data_scan() {
     hits="$(git grep -h -o -I -E '\b([0-9]{1,3}\.){3}[0-9]{1,3}\b' -- . ':!Cargo.lock' \
         ':!crates/*/tests/vectors/*' ':!crates/*/tests/fixtures/*' | sort -u | python3 -c '
 import ipaddress, sys
+# The last two are the elements of near4 for the documentation networks (their /16 networks).
 ALLOWED_NETS = [ipaddress.ip_network(n) for n in (
-    "1.2.3.0/24 9.0.0.0/8 192.0.3.0/24 1.0.0.0/24 1.255.255.0/24 8.8.8.0/24"
+    "1.2.3.0/24 9.0.0.0/8 192.0.3.0/24 1.0.0.0/24 1.255.255.0/24 8.8.8.0/24 "
+    "198.51.0.0/32 203.0.0.0/32"
 ).split()]
 for line in sys.stdin:
     text = line.strip()

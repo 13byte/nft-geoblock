@@ -46,6 +46,7 @@ kernel.ok: false
 kernel.policy_matches_desired: true
 kernel.proof_age_seconds: 60.5
 kernel.proof_at: 2026-09-21T14:13:20Z
+kernel.settings_match_desired: true
 kernel.state: drift
 lock.error: -
 lock.held: false

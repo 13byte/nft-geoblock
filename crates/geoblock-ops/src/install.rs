@@ -19,11 +19,14 @@
 //! anything but a regular file (a masked unit, a directory) fails the command with nothing
 //! changed; where a link belongs, a directory does (a `current` directory is an installation
 //! copied there by hand: the message says how to make it a release), while another link or
-//! a file is replaced. A file or link is replaced by a rename of a complete, synced
-//! temporary in the same directory, so a reader sees the old or the new one, never a part;
-//! the release directory is named by the content of its binary; a configuration file that
-//! exists, whatever it holds, is kept; older releases are never removed; directories this
-//! command creates are 0755, file modes do not depend on the umask; running it again with
+//! a file is replaced. A directory that is a link to nowhere, or out of the root, fails the
+//! command too.
+//! A file or link is replaced by a rename of a complete, synced temporary in the same
+//! directory, so a reader sees the old or the new one, never a part;
+//! the release directory is named by the content of its binary; a configuration file (or
+//! a link in its place) that exists, whatever it holds, is kept; older releases are never
+//! removed; directories this command creates are 0755, file modes do not depend on the umask;
+//! running it again with
 //! the same binary reports every file `unchanged`. Only when the root is the running system
 //! are programs run, two requests of systemd: the query for the log daemon's main process
 //! (also in a dry run) and, after the files are in place, `systemctl daemon-reload`; when
@@ -254,6 +257,39 @@ fn by_hand(current: &Path) -> String {
     )
 }
 
+/// Refuse `path` when its directories cannot be created or entered as they are: a link among
+/// them leads nowhere, or out of `root` (an absolute link in the tree of an image is meant
+/// inside the image, but is followed from here).
+fn check_directories(root: &Path, path: &Path) -> Result<(), OpsError> {
+    let resolve = |dir: &Path| match fs::canonicalize(dir) {
+        Ok(real) => Ok(Some(real)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(refused(dir, &format!("cannot be examined ({error})"))),
+    };
+    let real_root = resolve(root)?;
+    for dir in path.ancestors().skip(1) {
+        let Some(real) = resolve(dir)? else {
+            if fs::symlink_metadata(dir).is_ok() {
+                return Err(refused(dir, "is a link that leads nowhere"));
+            }
+            continue;
+        };
+        // Without the root there is no link below it either.
+        return match real_root {
+            Some(real_root) if !real.starts_with(&real_root) => Err(refused(
+                dir,
+                &format!(
+                    "leads to {}, outside the root {}; make the link a relative one",
+                    real.display(),
+                    root.display()
+                ),
+            )),
+            _ => Ok(()),
+        };
+    }
+    Ok(())
+}
+
 /// What installing `payload` at `path` takes, from what is there now.
 fn action(path: &Path, slot: Slot, payload: &Payload<'_>) -> Result<InstallAction, OpsError> {
     let meta = match fs::symlink_metadata(path) {
@@ -261,10 +297,14 @@ fn action(path: &Path, slot: Slot, payload: &Payload<'_>) -> Result<InstallActio
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(InstallAction::Create),
         Err(error) => return Err(refused(path, &format!("cannot be examined ({error})"))),
     };
-    if slot == Slot::Config {
-        return Ok(InstallAction::Keep);
-    }
     let file_type = meta.file_type();
+    if slot == Slot::Config {
+        return if file_type.is_file() || file_type.is_symlink() {
+            Ok(InstallAction::Keep)
+        } else {
+            Err(refused(path, "is not a file"))
+        };
+    }
     match payload {
         Payload::Link { target } => {
             if file_type.is_dir() && slot == Slot::Current {
@@ -402,6 +442,7 @@ fn plan<'a>(root: &Path, binary: &'a [u8], release: &Sha256Hex) -> Result<Vec<It
     targets
         .into_iter()
         .map(|(path, slot, payload)| {
+            check_directories(root, &path)?;
             let action = action(&path, slot, &payload)?;
             Ok(Item {
                 slot,
@@ -451,7 +492,9 @@ fn restart_needed(ctx: &Ctx, items: &[Item<'_>]) -> Vec<String> {
         .is_some_and(|binary| {
             stale(
                 running.as_deref(),
-                &binary.path,
+                // The kernel names the executable with every link resolved. A binary that is
+                // not there yet is not running either.
+                &fs::canonicalize(&binary.path).unwrap_or_else(|_| binary.path.clone()),
                 written(Slot::Unit(LOG_DAEMON_UNIT)),
                 written(Slot::Binary) || written(Slot::Current),
             )
@@ -580,10 +623,153 @@ pub fn install(
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicBool, Ordering};
 
-    use std::path::Path;
+    use super::{
+        CONFIG_TEMPLATE, INSTALLED_BINARY, InstallAction, Item, LOG_DAEMON_UNIT, PREFIX, Payload,
+        Slot, UNITS, put, stale,
+    };
 
-    use super::{CONFIG_TEMPLATE, INSTALLED_BINARY, PREFIX, UNITS, stale};
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "geoblock-ops-install-unit-{name}-{}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn item(path: &Path, payload: Payload<'static>) -> Item<'static> {
+        Item {
+            slot: Slot::Binary,
+            path: path.to_owned(),
+            payload,
+            action: InstallAction::Replace,
+        }
+    }
+
+    #[test]
+    fn a_reader_sees_the_old_file_or_the_new_one_and_never_a_part() {
+        static OLD: [u8; 1 << 20] = [b'o'; 1 << 20];
+        static NEW: [u8; 1 << 20] = [b'n'; 1 << 20];
+        let dir = TempDir::new("whole");
+        let path = dir.0.join("nft-geoblock");
+        fs::write(&path, OLD).unwrap();
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let reader = scope.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    let found = fs::read(&path).unwrap();
+                    assert!(found == OLD || found == NEW, "{} bytes", found.len());
+                }
+            });
+            let written = [&NEW, &OLD]
+                .into_iter()
+                .cycle()
+                .take(40)
+                .try_for_each(|bytes| put(&item(&path, Payload::File { bytes, mode: 0o644 })));
+            done.store(true, Ordering::Relaxed);
+            written.unwrap();
+            reader.join().unwrap();
+        });
+    }
+
+    #[test]
+    fn a_failed_write_leaves_no_temporary() {
+        let dir = TempDir::new("failed");
+        // A directory with an entry: nothing can be renamed over it.
+        let path = dir.0.join("nft-geoblock");
+        fs::create_dir_all(path.join("entry")).unwrap();
+        for payload in [
+            Payload::File {
+                bytes: b"new",
+                mode: 0o644,
+            },
+            Payload::Link {
+                target: PathBuf::from("releases/new"),
+            },
+        ] {
+            assert!(put(&item(&path, payload)).is_err());
+            let names: Vec<_> = fs::read_dir(&dir.0)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            assert_eq!(names, ["nft-geoblock"]);
+        }
+    }
+
+    /// The values of the directive `name` in the `[Service]` section of `unit`, in order.
+    fn directive<'a>(unit: &'a str, name: &str) -> Vec<&'a str> {
+        let service = unit.split("[Service]\n").nth(1).unwrap();
+        service
+            .lines()
+            .take_while(|line| !line.starts_with('['))
+            .filter_map(|line| line.strip_prefix(name)?.strip_prefix('='))
+            .collect()
+    }
+
+    #[test]
+    fn every_service_keeps_the_sandbox_and_the_limits_agents_md_states() {
+        const BOOT: &str = "nft-geoblock.service";
+        const RECONCILE: &str = "nft-geoblock-reconcile.service";
+        const UPDATE: &str = "nft-geoblock-update.service";
+        let services: Vec<(&str, &str)> = UNITS
+            .into_iter()
+            .filter(|(name, _)| name.ends_with(".service"))
+            .collect();
+        assert_eq!(services.len(), 4);
+        for (name, unit) in services {
+            let is = |key: &str, values: &[&str]| {
+                assert_eq!(directive(unit, key), values, "{name}: {key}");
+            };
+            is("ProtectSystem", &["strict"]);
+            is("RestrictNamespaces", &["true"]);
+            is("NoNewPrivileges", &["true"]);
+            is("SocketBindDeny", &["any"]);
+            let filter = directive(unit, "SystemCallFilter");
+            assert_eq!(
+                filter[..2],
+                ["@system-service", "~@privileged @resources"],
+                "{name}"
+            );
+            match name {
+                BOOT | RECONCILE | UPDATE => {
+                    is("MemoryMax", &["2G"]);
+                    is("CapabilityBoundingSet", &["CAP_NET_ADMIN CAP_NET_RAW"]);
+                    is("ReadWritePaths", &["-/var/lib/nft-geoblock"]);
+                    assert_eq!(filter[2..], ["@chown"], "{name}");
+                }
+                LOG_DAEMON_UNIT => {
+                    is("MemoryMax", &["512M"]);
+                    is("CapabilityBoundingSet", &["CAP_NET_ADMIN"]);
+                    is("ReadWritePaths", &[]);
+                    assert!(filter[2..].is_empty(), "{name}");
+                }
+                other => panic!("no expectation for {other}"),
+            }
+            // Only the update asks the network for anything.
+            if name == UPDATE {
+                is("IPAddressDeny", &[]);
+                is("SocketBindAllow", &["udp"]);
+            } else {
+                is("IPAddressDeny", &["any"]);
+                is("SocketBindAllow", &[]);
+            }
+        }
+    }
 
     #[test]
     fn a_running_daemon_is_stale_by_what_it_runs_not_by_which_run_switched() {

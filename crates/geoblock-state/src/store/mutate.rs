@@ -1,7 +1,7 @@
 //! Contract: every policy write (oracle `compose_policy_operation`, `delete_expired_overrides`,
 //! `replace_countries`, and migrate-core's `KR=allow` materialisation).
-//! Inputs: typed mutations, `now`, an optional expected revision, catalogs, the protected
-//! countries.
+//! Inputs: typed mutations, an optional expected revision, the expiry `now`, catalogs, the
+//! protected countries.
 //! Outputs: committed changes and counts.
 //! Invariants: a block of a protected country cannot be expressed (`BlockableCountry`,
 //! `PolicyMap`); each call is one `BEGIN IMMEDIATE` transaction, rolled back on any error
@@ -76,14 +76,10 @@ pub enum Mutation {
         expires_at: UtcSecond,
         reason: String,
     },
-    /// `remove_override` by id.
-    RemoveOverride { id: i64 },
     /// `remove_overrides` of one country.
     RemoveOverrides(CountryCode),
     /// `clear_overrides`.
     ClearOverrides,
-    /// `delete_expired_overrides` with the call's `now`.
-    DeleteExpiredOverrides,
 }
 
 /// Result of `Store::apply` (oracle `{"revision", "counts"}` plus the old revision).
@@ -93,7 +89,6 @@ pub struct MutationOutcome {
     pub revision_new: u64,
     pub policies: u64,
     pub overrides: u64,
-    pub expired_overrides: u64,
 }
 
 const UPSERT_POLICY: &str = "INSERT INTO policies(country_code,action) VALUES (?,?) \
@@ -158,7 +153,6 @@ fn add_override(
 fn apply_one(
     conn: &Connection,
     mutation: &Mutation,
-    now: UtcSecond,
     outcome: &mut MutationOutcome,
 ) -> Result<(), StateError> {
     match mutation {
@@ -205,10 +199,6 @@ fn apply_one(
             add_override(conn, country.get(), Action::Block, *expires_at, reason)?;
             outcome.overrides = outcome.overrides.strict_add(1);
         }
-        Mutation::RemoveOverride { id } => {
-            let removed = conn.execute("DELETE FROM overrides WHERE id=?", [id])?;
-            outcome.overrides = outcome.overrides.strict_add(count(removed));
-        }
         Mutation::RemoveOverrides(code) => {
             let removed = conn.execute(
                 "DELETE FROM overrides WHERE country_code=?",
@@ -220,13 +210,6 @@ fn apply_one(
             let removed = conn.execute("DELETE FROM overrides", [])?;
             outcome.overrides = outcome.overrides.strict_add(count(removed));
         }
-        Mutation::DeleteExpiredOverrides => {
-            let removed = conn.execute(
-                "DELETE FROM overrides WHERE expires_at<=?",
-                [now.format_iso()],
-            )?;
-            outcome.expired_overrides = outcome.expired_overrides.strict_add(count(removed));
-        }
     }
     Ok(())
 }
@@ -235,7 +218,6 @@ fn apply_one(
 fn mutate(
     conn: &Connection,
     mutations: &[Mutation],
-    now: UtcSecond,
     expected_revision: Option<u64>,
 ) -> Result<MutationOutcome, StateError> {
     let current = revision(conn)?;
@@ -252,10 +234,9 @@ fn mutate(
         revision_new: current,
         policies: 0,
         overrides: 0,
-        expired_overrides: 0,
     };
     for mutation in mutations {
-        apply_one(conn, mutation, now, &mut outcome)?;
+        apply_one(conn, mutation, &mut outcome)?;
     }
     outcome.revision_new = bump_revision(conn)?;
     Ok(outcome)
@@ -268,10 +249,9 @@ impl Store {
     pub fn apply(
         &mut self,
         mutations: &[Mutation],
-        now: UtcSecond,
         expected_revision: Option<u64>,
     ) -> Result<MutationOutcome, StateError> {
-        self.apply_with(mutations, now, expected_revision, |_| Ok(()))
+        self.apply_with(mutations, expected_revision, |_| Ok(()))
     }
 
     /// `apply`, committed only when `check` accepts the snapshot the mutations lead to (read
@@ -280,17 +260,15 @@ impl Store {
     pub fn apply_checked<E: From<StateError>>(
         &mut self,
         mutations: &[Mutation],
-        now: UtcSecond,
         expected_revision: Option<u64>,
         check: impl FnOnce(PolicySnapshot) -> Result<(), E>,
     ) -> Result<MutationOutcome, E> {
-        self.apply_with(mutations, now, expected_revision, |tx| check(snapshot(tx)?))
+        self.apply_with(mutations, expected_revision, |tx| check(snapshot(tx)?))
     }
 
     fn apply_with<E: From<StateError>>(
         &mut self,
         mutations: &[Mutation],
-        now: UtcSecond,
         expected_revision: Option<u64>,
         check: impl FnOnce(&Connection) -> Result<(), E>,
     ) -> Result<MutationOutcome, E> {
@@ -298,7 +276,7 @@ impl Store {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(StateError::from)?;
-        let outcome = mutate(&tx, mutations, now, expected_revision)?;
+        let outcome = mutate(&tx, mutations, expected_revision)?;
         check(&tx)?;
         tx.commit().map_err(StateError::from)?;
         Ok(outcome)

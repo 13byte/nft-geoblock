@@ -1,5 +1,5 @@
-//! Contract: `NftScript`, the only value an nft write accepts, and the validator that proves a
-//! script addresses nothing but the owned table `inet geoblock`.
+//! Contract: `NftScript`, the only value a write through `nft` accepts, and the validator that
+//! proves a script addresses nothing but the owned table `inet geoblock`.
 //! Inputs: script text produced by the renderer. Outputs: `NftScript` or
 //! `CoreError::ForeignTableInScript` naming the offending command.
 //! Invariants: every top-level command of an `NftScript` is one of
@@ -19,7 +19,7 @@ pub const OWNED_TABLE_FAMILY: &str = "inet";
 /// Name of the owned table.
 pub const OWNED_TABLE_NAME: &str = "geoblock";
 /// Version of the table layout written into the input chain marker.
-pub const LAYOUT_VERSION: u32 = 3;
+pub const LAYOUT_VERSION: u32 = 4;
 
 /// Which transaction a script performs (`compile::render`).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]

@@ -55,7 +55,8 @@ systemctl enable --now nft-geoblock.service nft-geoblock-logd.service \
   from (see [Configuration](#configuration)). There is always at least one, and a dataset in
   which one of them has no ranges is refused.
 - **Always accepted, whatever the policy:** established and related connections (a TCP
-  connection that a blocked source opens itself always counts as new), the loopback interface
+  connection that a blocked source opens itself always counts as new; for connections that were
+  open before the first apply see [First run](#first-run)), the loopback interface
   and private networks (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`,
   `169.254.0.0/16`, `fc00::/7`, `fe80::/10`). Nothing else: Cloudflare's published ranges,
   which 4.1.0 and older also accepted, follow the policy of their country like any address.
@@ -65,8 +66,8 @@ systemctl enable --now nft-geoblock.service nft-geoblock-logd.service \
 - **No lock-out by accident:** a change that would drop new connections from the source of a
   live SSH session is refused before anything is stored or applied (see
   [The SSH pre-check](#the-ssh-pre-check)).
-- **No intermediate state:** every change is one `nft -f` transaction. A timer re-verifies
-  the table every minute and repairs drift.
+- **No intermediate state:** every change is one kernel transaction. A timer re-verifies the
+  table every minute and repairs drift.
 - **The kernel holds only the exceptions:** when most countries are blocked, the allowed
   ranges; when most are allowed, the blocked ones. Everything else, addresses no country
   lists included, falls through to the default verdict.
@@ -88,9 +89,9 @@ systemctl enable --now nft-geoblock.service nft-geoblock-logd.service \
   (`rust-toolchain.toml`).
 - Memory, applying the full DB-IP dataset (the tool and `nft` together, kernel memory
   included):
-  - a few countries allowed: about 30 MB at its peak and 0.3 s; about 160 MB and under 1 s when
+  - a few countries allowed: about 10 MB at its peak and 0.1 s; about 160 MB and under 1 s when
     the ranges have to be read (the first apply after an upgrade from 4.x, a damaged index);
-  - the worst policy, half of the countries on each side: 150 to 170 MB and 2 to 3 s;
+  - the worst policy, half of the countries on each side: 50 to 70 MB and 1 to 2 s;
   - `update`: about 150 MB. The units allow 2 GB (`MemoryMax=`); the log daemon uses about
     35 MB and is allowed 512 MB.
 
@@ -182,6 +183,11 @@ From that moment every country the policy does not allow is dropped. So:
   `/etc/nft-geoblock/config.toml`; the default is `KR`), or the first policy command must
   allow it.
 - Keep a second session open: established connections stay accepted, new ones are filtered.
+- On a host where nothing used connection tracking before (no stateful firewall, no NAT, no
+  Docker), the kernel does not know the connections that are open at the first apply. Each is
+  judged by its next packet: when that comes from a country the policy blocks, it is dropped,
+  and the connection hangs until the host itself sends something on it. This concerns
+  connections the host opened to such a country too. Connections with accepted sources go on.
 
 ```
 nft-geoblock config                    # the effective settings; protected_countries is ["KR"]

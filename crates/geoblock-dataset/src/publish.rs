@@ -7,13 +7,16 @@
 //! Protocol (same files and order as the oracle): preconditions (every protected country has
 //! ranges in both families; each one's sanity limits, `Settings::sanity`: at least so many IPv4
 //! ranges, the oracle's check for `KR`, and, new in 3.0, at most so many IPv4 addresses);
-//! reap abandoned `.bundle-*`
-//! staging directories; capture the baseline (pointer must be a symlink or absent, journal
-//! recovery + catalog repair, prior catalog); stage in `datasets/.bundle-XXXXXXXX` (files 0600,
-//! fsynced, directory fsynced) and rename to `datasets/<sha256>` (or reuse a valid existing
-//! bundle); validate; write the journal; switch `dataset-current` to the RELATIVE target by
+//! reap abandoned `.bundle-*` staging directories; capture the baseline (pointer must be absent
+//! or a symlink that names a bundle, which may be damaged or gone: a publication is how it is
+//! repaired; journal recovery, catalog repair when the active bundle is intact, prior catalog);
+//! stage in `datasets/.bundle-XXXXXXXX` (files 0600, fsynced, directory fsynced) and rename to
+//! `datasets/<sha256>` (or reuse a valid existing bundle, or swap places in one step with a
+//! damaged one, the active one or what a killed removal left, which is then removed under the
+//! staging name); validate; write the journal; switch `dataset-current` to the RELATIVE target by
 //! atomic rename; validate through the pointer; `replace_countries`; prove the catalog; clear the
-//! journal. Any failure in that window restores pointer and catalog, proves both, clears the
+//! journal. Any failure in that window restores pointer and catalog (writing each only
+//! when it changed, so that a full disk does not stop the rollback), proves both, clears the
 //! journal and removes a bundle this call created once it is detached; if any proof fails the
 //! journal and the bundle stay for `recover_publication`. The bundle's country index
 //! (`index`) is written into the staged bundle before the pointer moves and never fails a
@@ -35,18 +38,18 @@ use geoblock_state::runtime::DATASET_FRESHNESS;
 use geoblock_state::{Settings, Store, WriterLock};
 use serde::{Deserialize, Serialize};
 
-use crate::bundle::{META_FILE, RANGES_FILE, validate_bundle};
+use crate::bundle::{META_FILE, RANGES_FILE, read_contents, validate_bundle};
 use crate::encode::EncodedDataset;
 use crate::error::DatasetError;
 use crate::fsutil::{
-    create_dir_all, fsync_dir, hidden_sibling, is_symlink, lexists, make_temp_dir, parent_of,
-    read_link_text, relpath, remove_file_if_present, remove_tree, rename, replace_symlink,
-    write_synced,
+    abspath, create_dir_all, exchange, fsync_dir, hidden_sibling, is_symlink, lexists,
+    make_temp_dir, parent_of, read_link_text, relpath, remove_file_if_present, remove_tree, rename,
+    replace_symlink, write_synced,
 };
 use crate::index::ensure_index;
 use crate::journal::{self, Journal};
 use crate::meta::{BundleMeta, Validators};
-use crate::recover::{catalog_matches, repair_active_catalog};
+use crate::recover::{catalog_matches, recover_before_publication};
 use crate::step::{Step, checkpoint};
 
 /// `runtime_state.dataset_freshness`: the remote evidence the active dataset was checked
@@ -81,10 +84,6 @@ pub struct PublishOutcome {
     pub dataset_sha256: Sha256Hex,
     /// The dataset active before, if any.
     pub prior: Option<Sha256Hex>,
-    /// False when an identical bundle already existed and was reused unchanged.
-    pub bundle_created: bool,
-    /// True when `replace_countries` bumped the policy revision.
-    pub revision_bumped: bool,
     /// Post-commit problems (freshness not recorded, pruning failures).
     pub warnings: Vec<String>,
 }
@@ -94,6 +93,8 @@ struct Baseline {
     prior_link: Option<String>,
     prior: Option<PathBuf>,
     catalog: CatalogCounts,
+    /// The stored `catalog_identity` (`None` before the first publication).
+    identity: Option<String>,
 }
 
 /// Distinct IPv4 addresses covered by `ranges` (sorted by first address, possibly overlapping).
@@ -185,7 +186,7 @@ pub fn publish(
     let baseline = capture_baseline(settings, store)?;
 
     let committed = commit(settings, store, encoded, &meta_bytes, &catalog, &baseline);
-    let (staged, revision_bumped) = match committed {
+    let staged = match committed {
         Ok(committed) => committed,
         Err((error, staged)) => {
             return Err(rollback(
@@ -226,21 +227,20 @@ pub fn publish(
             .and_then(Path::file_name)
             .and_then(|name| name.to_str())
             .and_then(|name| Sha256Hex::parse(name).ok()),
-        bundle_created: staged.created,
-        revision_bumped,
         warnings,
     })
 }
 
-/// A bundle directory in place, and whether this call created it.
+/// A bundle directory in place, and whether this call created it, so that undoing the
+/// publication removes it.
 struct Staged {
     path: PathBuf,
     created: bool,
 }
 
-/// Everything between staging and clearing the journal: the staged bundle and whether the
-/// catalog revision moved. A failure after staging returns the staged bundle with the error,
-/// so that rollback knows what this call created.
+/// Everything between staging and clearing the journal: the staged bundle. A failure after
+/// staging returns the staged bundle with the error, so that rollback knows what this call
+/// created.
 fn commit(
     settings: &Settings,
     store: &mut Store,
@@ -248,13 +248,15 @@ fn commit(
     meta_bytes: &[u8],
     catalog: &CatalogCounts,
     baseline: &Baseline,
-) -> Result<(Staged, bool), (DatasetError, Option<Staged>)> {
-    let staged =
+) -> Result<Staged, (DatasetError, Option<Staged>)> {
+    let mut staged =
         stage_bundle(&settings.datasets_dir, encoded, meta_bytes).map_err(|error| (error, None))?;
+    // The repaired active bundle itself: no rollback may remove it.
+    staged.created &= baseline.prior.as_ref() != Some(&staged.path);
     // Before the pointer moves; a failure is retried and reported after the commit.
     let _ = ensure_index(&staged.path, &encoded.ranges);
     match switch(settings, store, encoded, catalog, baseline, &staged) {
-        Ok(bumped) => Ok((staged, bumped)),
+        Ok(()) => Ok(staged),
         Err(error) => Err((error, Some(staged))),
     }
 }
@@ -267,7 +269,7 @@ fn switch(
     catalog: &CatalogCounts,
     baseline: &Baseline,
     staged: &Staged,
-) -> Result<bool, DatasetError> {
+) -> Result<(), DatasetError> {
     let bundle = &staged.path;
     let created = staged.created;
     checkpoint(Step::Staged)?;
@@ -306,7 +308,7 @@ fn switch(
         ));
     }
     checkpoint(Step::CatalogReplace)?;
-    let bumped = store.replace_countries(catalog)?;
+    store.replace_countries(catalog)?;
     checkpoint(Step::CatalogReplaced)?;
     if !catalog_matches(store, catalog)? {
         return Err(DatasetError::invalid(
@@ -315,7 +317,13 @@ fn switch(
     }
     journal::clear(&settings.publication_journal, true)?;
     checkpoint(Step::JournalCleared)?;
-    Ok(bumped)
+    Ok(())
+}
+
+/// The store holds the catalog and the identity captured before the publication.
+fn catalog_unchanged(store: &Store, baseline: &Baseline) -> Result<bool, DatasetError> {
+    Ok(store.list_countries()? == baseline.catalog
+        && store.catalog_identity()? == baseline.identity)
 }
 
 /// Oracle rollback branch of `publish_dataset`.
@@ -328,22 +336,32 @@ fn rollback(
 ) -> DatasetError {
     let mut diagnostics: Vec<String> = Vec::new();
     let pointer = &settings.dataset_current;
-    if let Err(rollback_error) = checkpoint(Step::RollbackPointer)
-        .and_then(|()| restore_pointer(pointer, baseline.prior_link.as_deref()))
-    {
+    if let Err(rollback_error) = checkpoint(Step::RollbackPointer).and_then(|()| {
+        // A pointer that never moved is not written again: a new link takes an inode, and a full
+        // disk may have none.
+        if pointer_matches(pointer, baseline.prior_link.as_deref()) {
+            return Ok(());
+        }
+        restore_pointer(pointer, baseline.prior_link.as_deref())
+    }) {
         diagnostics.push(format!("pointer restoration raised: {rollback_error}"));
     }
     if let Err(rollback_error) = checkpoint(Step::RollbackCatalog).and_then(|()| {
-        store
-            .replace_countries(&baseline.catalog)
-            .map_err(DatasetError::from)
+        // A catalog that never changed is not written again: on a full disk, where it was not
+        // reached or its write failed, that write would fail too and keep the new bundle.
+        if !catalog_unchanged(store, baseline)? {
+            store.replace_countries(&baseline.catalog)?;
+        }
+        Ok(())
     }) {
         diagnostics.push(format!("catalog restoration raised: {rollback_error}"));
     }
     if !pointer_matches(pointer, baseline.prior_link.as_deref()) {
         diagnostics.push("pointer restoration proof failed".to_owned());
     }
-    match catalog_matches(store, &baseline.catalog) {
+    match catalog_unchanged(store, baseline)
+        .and_then(|same| Ok(same || catalog_matches(store, &baseline.catalog)?))
+    {
         Ok(true) => {}
         Ok(false) => diagnostics.push("catalog restoration proof failed".to_owned()),
         Err(proof_error) => {
@@ -385,13 +403,42 @@ fn rollback(
     }
 }
 
+/// The bundle the active pointer names, whether it is intact, damaged or gone.
+fn pointer_bundle(settings: &Settings) -> Result<Sha256Hex, DatasetError> {
+    let pointer = &settings.dataset_current;
+    let datasets_dir = &settings.datasets_dir;
+    let (named, below) = match fs::canonicalize(pointer) {
+        Ok(resolved) => {
+            let below = fs::canonicalize(datasets_dir)
+                .is_ok_and(|datasets| resolved.parent().is_some_and(|parent| parent == datasets));
+            (resolved, below)
+        }
+        // The bundle is gone: only the text of the link tells its name.
+        Err(_) => {
+            let target = fs::read_link(pointer)
+                .map_err(|error| DatasetError::io("cannot resolve", pointer, error))?;
+            let named = abspath(&parent_of(pointer).join(target))?;
+            let below = named.parent() == Some(abspath(datasets_dir)?.as_path());
+            (named, below)
+        }
+    };
+    named
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| Sha256Hex::parse(name).ok())
+        .filter(|_| below)
+        .ok_or_else(|| DatasetError::invalid("active dataset pointer does not name a bundle"))
+}
+
 /// Oracle `_capture_publication_baseline`.
 fn capture_baseline(settings: &Settings, store: &mut Store) -> Result<Baseline, DatasetError> {
     let pointer = &settings.dataset_current;
     let (prior_link, prior) = if is_symlink(pointer) {
-        let prior = fs::canonicalize(pointer)
-            .map_err(|error| DatasetError::io("cannot resolve", pointer, error))?;
-        // Recorded relative even for a hand-built absolute link (recovery compares relpaths).
+        let prior = settings
+            .datasets_dir
+            .join(pointer_bundle(settings)?.as_str());
+        // Recorded relative even for a hand-built absolute link, and below `datasets_dir` as
+        // configured even when that is a link: recovery compares this text with the pointer's.
         (Some(relpath(&prior, parent_of(pointer))?), Some(prior))
     } else if lexists(pointer) {
         return Err(DatasetError::invalid(
@@ -400,11 +447,12 @@ fn capture_baseline(settings: &Settings, store: &mut Store) -> Result<Baseline, 
     } else {
         (None, None)
     };
-    repair_active_catalog(settings, store)?;
+    recover_before_publication(settings, store)?;
     Ok(Baseline {
         prior_link,
         prior,
         catalog: store.list_countries()?,
+        identity: store.catalog_identity()?,
     })
 }
 
@@ -463,14 +511,15 @@ fn stage_into(
             Err(DatasetError::invalid(
                 "dataset bundle path is not an immutable directory",
             ))
+        } else if validate_bundle(&final_path, datasets_dir, None).is_ok() {
+            remove_bundle_dir(datasets_dir, temporary).map(|()| false)
         } else {
-            validate_bundle(&final_path, datasets_dir, None)
-                .and_then(|_| remove_bundle_dir(datasets_dir, temporary))
+            replace_damaged(datasets_dir, temporary, &final_path, encoded).map(|()| true)
         };
         return reuse
-            .map(|()| Staged {
+            .map(|created| Staged {
                 path: final_path,
-                created: false,
+                created,
             })
             .map_err(|error| (error, None));
     }
@@ -482,6 +531,25 @@ fn stage_into(
         }),
         Err(error) => Err((error, Some(final_path))),
     }
+}
+
+/// Put the complete staged bundle `temporary` in the place of the damaged bundle at
+/// `final_path`, in one step: a crash leaves the damaged one or the new one there. The damaged
+/// one gets the staging name, under which this call or the next publication removes it.
+fn replace_damaged(
+    datasets_dir: &Path,
+    temporary: &Path,
+    final_path: &Path,
+    encoded: &EncodedDataset,
+) -> Result<(), DatasetError> {
+    if read_contents(temporary)?.0.sha256 != encoded.sha256 {
+        return Err(DatasetError::invalid("staged dataset bundle is invalid"));
+    }
+    exchange(temporary, final_path)?;
+    fsync_dir(datasets_dir)?;
+    checkpoint(Step::DamagedReplaced)?;
+    validate_bundle(final_path, datasets_dir, None)?;
+    remove_bundle_dir(datasets_dir, temporary)
 }
 
 /// Oracle `_restore_pointer`.
@@ -507,13 +575,15 @@ fn pointer_matches(pointer: &Path, target: Option<&str>) -> bool {
     }
 }
 
-/// Oracle `_bundle_is_detached`: false when either side cannot be resolved.
+/// Oracle `_bundle_is_detached`: false when either side cannot be resolved, except for a pointer
+/// to a bundle that is gone, which is not `bundle`.
 fn bundle_is_detached(pointer: &Path, bundle: &Path) -> bool {
     if !is_symlink(pointer) {
         return true;
     }
     match (fs::canonicalize(pointer), fs::canonicalize(bundle)) {
         (Ok(active), Ok(bundle)) => active != bundle,
+        (Err(error), Ok(_)) => error.kind() == std::io::ErrorKind::NotFound,
         _ => false,
     }
 }

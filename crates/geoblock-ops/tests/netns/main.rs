@@ -8,6 +8,7 @@
 
 mod boot;
 mod early;
+mod health;
 mod logd;
 mod reconcile;
 mod support;

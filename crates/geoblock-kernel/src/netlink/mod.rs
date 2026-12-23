@@ -1,20 +1,27 @@
-//! Contract: read-only nfnetlink client: generation id, set element counts, interval set dumps.
+//! Contract: the nfnetlink client: generation id, set element counts, interval set dumps, and
+//! the full replace of the owned table (`TableBatch`, sent by `commit`, see their contracts;
+//! the rest is about the reads).
 //! Inputs: table and set names (family inet); the kernel over a `NETLINK_NETFILTER` socket.
 //! Outputs: the ruleset generation id; a set's `NFTA_SET_COUNT`; a set's closed intervals,
-//! sorted by first address, plus whether the kernel flagged the dump `NLM_F_DUMP_INTR`.
+//! sorted by first address, or the addresses of a set without intervals (`full4`,
+//! `near4`), plus whether the kernel flagged the dump `NLM_F_DUMP_INTR`.
 //! A dump whose reply cannot be decoded (overrun, unexpected message, truncated attributes) is
 //! `OutputParse`; one whose elements decode but are not those of a plain interval set (a catch-all
 //! element, an element that carries data as in a map, a key of the wrong width, inconsistent
 //! intervals) is `SetInvalid`, carrying the interrupted flag of the complete dump.
-//! Invariants: only GET requests are sent. An interrupted dump is NOT restarted here: the kernel
-//! keeps dumping and the caller decides (a digest equal to the expected one cannot come from a
-//! torn dump). `ENOBUFS` restarts the dump with a larger receive buffer (bounded); a truncated
+//! Invariants: outside `commit` only GET requests are sent. An interrupted dump is NOT restarted
+//! here: the kernel keeps dumping and the caller decides (a digest equal to the expected one
+//! cannot come from a torn dump). `ENOBUFS` restarts the dump with a larger receive buffer (bounded); a truncated
 //! datagram is an error, never silently cut; ENOENT is `SetMissing`. Every receive waits at most
 //! `RECV_TIMEOUT` (`SO_RCVTIMEO`), so a kernel that stops answering is a `Netlink` error, not a
 //! hang while the caller holds the writer lock.
 //! Decoding and interval reconstruction live in the pure `wire` and `intervals` modules.
-//! Must not: send a request that changes kernel state; use `unsafe`.
+//! Must not: send anything that changes kernel state but a `TableBatch`; use `unsafe`.
 
+mod batch;
+mod commit;
+mod encode;
+mod expr;
 mod intervals;
 pub(crate) mod wire;
 
@@ -30,6 +37,9 @@ use crate::error::KernelError;
 use intervals::{Interval, reconstruct};
 use wire::DumpState;
 
+pub use batch::TableBatch;
+pub(crate) use commit::commit;
+
 /// Dump restarts after `ENOBUFS`, each with a doubled socket buffer.
 const BUFFER_ATTEMPTS: usize = 4;
 /// Receive buffer for one datagram; the kernel caps dump skbs at 32 KiB.
@@ -39,12 +49,12 @@ const SOCKET_BUFFER: usize = 1 << 20;
 /// Longest wait for one datagram; the kernel answers a GET or the next dump part at once.
 pub const RECV_TIMEOUT: Duration = Duration::from_secs(10);
 const MSG_TRUNC: i32 = 0x20;
-const ENOBUFS: i32 = 105;
+pub(crate) const ENOBUFS: i32 = 105;
 const EINTR: i32 = 4;
 const EAGAIN: i32 = 11;
 const SEQ: u32 = 1;
 
-/// One dump of an IPv4 interval set.
+/// One dump of an IPv4 set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SetDump4 {
     pub ranges: Vec<Range4>,
@@ -76,9 +86,13 @@ fn open(buffer: usize, timeout: Duration) -> Result<Socket, KernelError> {
 
 fn send(socket: &Socket, request: &[u8]) -> Result<(), KernelError> {
     let kernel = SocketAddr::new(0, 0);
-    let sent = socket
-        .send_to(request, &kernel, 0)
-        .map_err(|error| KernelError::netlink("send", &error))?;
+    let sent = loop {
+        match socket.send_to(request, &kernel, 0) {
+            // Nothing was delivered: the kernel takes a request whole.
+            Err(error) if error.raw_os_error() == Some(EINTR) => {}
+            result => break result.map_err(|error| KernelError::netlink("send", &error))?,
+        }
+    };
     if sent != request.len() {
         return Err(KernelError::Netlink {
             errno: 0,
@@ -285,11 +299,27 @@ fn invalid_set(set: &str, detail: String, interrupted: bool) -> KernelError {
     }
 }
 
+/// The elements of a set without intervals, each as an interval of one address.
+fn single_addresses(elements: &[wire::RawElement]) -> Result<Vec<Interval>, String> {
+    let single = |element: &wire::RawElement| {
+        if element.interval_end || element.key_end.is_some() {
+            return Err(format!("an interval at {:#x}", element.key));
+        }
+        Ok(Interval {
+            first: element.key,
+            last: element.key,
+        })
+    };
+    let mut found: Vec<Interval> = elements.iter().map(single).collect::<Result<_, _>>()?;
+    found.sort_unstable();
+    Ok(found)
+}
+
 fn dump_intervals(
     table: &str,
     set: &str,
     width: usize,
-    max: u128,
+    decode: impl Fn(&[wire::RawElement]) -> Result<Vec<Interval>, String>,
 ) -> Result<(Vec<Interval>, bool), KernelError> {
     let mut buffer_size = SOCKET_BUFFER;
     for _ in 0..BUFFER_ATTEMPTS {
@@ -301,7 +331,7 @@ fn dump_intervals(
             } => {
                 let intervals = match invalid {
                     Some(detail) => Err(detail),
-                    None => reconstruct(&elements, max),
+                    None => decode(&elements),
                 };
                 return intervals
                     .map(|intervals| (intervals, interrupted))
@@ -324,7 +354,26 @@ fn dump_intervals(
 /// `SetMissing`, `Netlink`, `OutputParse` (a reply that cannot be decoded), `SetInvalid` (the
 /// elements decode but are not those of a plain interval set, e.g. a catch-all element).
 pub fn dump_set4(table: &str, set: &str) -> Result<SetDump4, KernelError> {
-    let (intervals, interrupted) = dump_intervals(table, set, 4, u128::from(u32::MAX))?;
+    dump4(table, set, |elements| {
+        reconstruct(elements, u128::from(u32::MAX))
+    })
+}
+
+/// Addresses of an `ipv4_addr` set without intervals in table `inet <table>`, each as a range
+/// of one address.
+///
+/// # Errors
+/// As `dump_set4`; an element that is part of an interval is `SetInvalid`.
+pub fn dump_addrs4(table: &str, set: &str) -> Result<SetDump4, KernelError> {
+    dump4(table, set, single_addresses)
+}
+
+fn dump4(
+    table: &str,
+    set: &str,
+    decode: impl Fn(&[wire::RawElement]) -> Result<Vec<Interval>, String>,
+) -> Result<SetDump4, KernelError> {
+    let (intervals, interrupted) = dump_intervals(table, set, 4, decode)?;
     let ranges = intervals
         .into_iter()
         .map(
@@ -350,7 +399,8 @@ pub fn dump_set4(table: &str, set: &str) -> Result<SetDump4, KernelError> {
 /// # Errors
 /// As `dump_set4`.
 pub fn dump_set6(table: &str, set: &str) -> Result<SetDump6, KernelError> {
-    let (intervals, interrupted) = dump_intervals(table, set, 16, u128::MAX)?;
+    let (intervals, interrupted) =
+        dump_intervals(table, set, 16, |elements| reconstruct(elements, u128::MAX))?;
     let ranges = intervals
         .into_iter()
         .map(|interval| {

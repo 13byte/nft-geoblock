@@ -12,7 +12,8 @@
 #                also run the update unit on the host's network, to exercise name resolution,
 #                TLS, the download and the conversion under the sandbox: without
 #                PrivateNetwork=, and with GEOBLOCK_NFT pointing at a program that refuses
-#                every call, so that run cannot write a kernel table. It starts from a second
+#                every call, so that run cannot write a kernel table (an apply sends nothing
+#                before nft told its version). It starts from a second
 #                private state that holds the small bundle, so the published dataset always
 #                differs: it downloads the dataset once and must end with saved_not_applied
 #                (exit 5).
@@ -20,8 +21,10 @@
 #     a copy of the binary; then, for nft-geoblock.service, nft-geoblock-reconcile.service and
 #     nft-geoblock-update.service, start one transient unit (`systemd-run --wait --pipe`) that
 #     carries every [Service] directive of the unit file except Type=, ExecStart=,
-#     RemainAfterExit=, StandardOutput=, StandardError=, SyslogIdentifier= and LogsDirectory*=
-#     (the log directory is a bind mount here), and runs the unit's own ExecStart command.
+#     RemainAfterExit=, StandardOutput=, StandardError=, SyslogIdentifier=, LogsDirectory*=
+#     (the log directory is a bind mount here) and RuntimeDirectory*= (it would create
+#     /run/sshd on this host; tests/install/boot-rescue.sh covers it), and runs the unit's own
+#     ExecStart command.
 #     Added to each: PrivateNetwork=yes, so the kernel the command writes is a new, empty
 #     network namespace that ends with the unit; BindPaths= that put the private state at
 #     /var/lib/nft-geoblock and /var/log/nft-geoblock and the binary at
@@ -43,7 +46,7 @@
 #     no unit is killed by its limits (Result=success or exit-code, never oom-kill, signal or
 #     timeout); the log daemon stays active without a restart, writes the record of the
 #     connection (verdict ACCEPT, the country, interface lo) to access.jsonl with only the
-#     access its unit gives it, and stops on request; `nft list tables` of the host is the
+#     access its unit gives it, and stops on request, its `end` event written; `nft list tables` of the host is the
 #     same before and after.
 #   Outputs: one line per unit on stderr, then one JSON line on stdout
 #     {"suite":"systemd-units","ok":bool,"units":[{"unit","exit","result","memory_peak",
@@ -91,7 +94,8 @@ if [ -z "${own}" ] || [ "${own}" = "$1" ]; then echo "refusing: host network nam
 shift
 exec "$@"'
 
-# The `nft` of the online update run: it refuses every call, so nothing reaches the kernel.
+# The `nft` of the online update run: it refuses every call, the version check that precedes an
+# apply among them, so nothing reaches the kernel.
 printf '#!/bin/sh\necho "nft refused by tests/systemd/run.sh: $*" >&2\nexit 1\n' > "${work}/bin/nft-refuse"
 chmod 0755 "${work}/bin/nft-refuse"
 
@@ -134,13 +138,14 @@ unit_properties() {
         key="${line%%=*}" value="${line#*=}"
         case "${key}" in
             Type | RemainAfterExit | StandardOutput | StandardError | SyslogIdentifier | \
-                LogsDirectory | LogsDirectoryMode) ;;
+                LogsDirectory | LogsDirectoryMode | RuntimeDirectory | RuntimeDirectoryMode | \
+                RuntimeDirectoryPreserve) ;;
             ExecStart) read -r -a argv <<< "${value}" ;;
             *) props+=(-p "${key}=${value}") ;;
         esac
     done < <(awk '/^\[/ {section = $0} section == "[Service]" && /^[A-Za-z]+=/ {print}' "${file}")
     # The state directory is writable only for a unit that asks for it (ReadWritePaths=).
-    if grep -q '^ReadWritePaths=/var/lib/nft-geoblock$' "${file}"; then
+    if grep -q '^ReadWritePaths=-/var/lib/nft-geoblock$' "${file}"; then
         props+=(-p "BindPaths=${state}/var:/var/lib/nft-geoblock ${state}/log:/var/log/nft-geoblock"
             -p "BindReadOnlyPaths=${work}/bin:/usr/local/nft-geoblock/current/bin")
     else
@@ -264,6 +269,7 @@ print(f"{int(text) / 1048576:.1f}M" if text.isdigit() else "")')"
     [[ "${active}" == active && "${restarts}" == 0 && "${result}" == success ]] || ok=false
     systemctl stop "${daemon_unit}.service" || status=$?
     [[ "${status}" -eq 0 ]] || ok=false
+    tail -n 1 "${state}/log/ops.jsonl" | grep -q '"command":"logd","step":"end","ok":true' || ok=false
     max="$(sed -n 's/^MemoryMax=//p' "${file}")"
     exposure="$(exposure_of "${file}")"
     if [[ "${ok}" != true ]]; then

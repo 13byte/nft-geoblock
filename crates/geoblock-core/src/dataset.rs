@@ -1,7 +1,9 @@
 //! Contract: in-memory value types of a validated dataset and its catalog.
 //! Inputs: ranges per country (loaded and validated by `geoblock-dataset`). Outputs: `CatalogCounts`
-//! with the oracle's `catalog_identity`.
-//! Invariants: `CatalogCounts::sha256` equals
+//! with the oracle's `catalog_identity`; `restricted_to`, the part of a dataset that says
+//! everything about given addresses.
+//! Invariants: whether a country lists one of the addresses is the same in a dataset and in
+//! its `restricted_to`, so `verdict::decide` gives a packet from one of them the same decision; `CatalogCounts::sha256` equals
 //! `bundle.catalog_identity` (SHA-256 of `json.dumps([[code, n4, n6], ...], ensure_ascii=True,
 //! separators=(",", ":"))`, codes ascending).
 //! Must not: do I/O or validate file text (that is `geoblock-dataset`'s job).
@@ -13,13 +15,24 @@ use serde_json::Value;
 
 use crate::canon::{Sha256Hex, canonical_json, sha256_hex};
 use crate::country::CountryCode;
-use crate::net::{Family, Range4, Range6};
+use crate::net::{Addr, Family, Range4, Range6};
 
 /// The ranges of one country.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct CountryRanges {
     pub v4: Vec<Range4>,
     pub v6: Vec<Range6>,
+}
+
+impl CountryRanges {
+    /// True when a range contains `addr`.
+    #[must_use]
+    pub fn contains(&self, addr: Addr) -> bool {
+        match addr {
+            Addr::V4(a) => self.v4.iter().any(|range| range.contains(a)),
+            Addr::V6(a) => self.v6.iter().any(|range| range.contains(a)),
+        }
+    }
 }
 
 /// A complete dataset: its content hash and the ranges of every country.
@@ -105,6 +118,37 @@ impl<'de> Deserialize<'de> for CatalogCounts {
 }
 
 impl DatasetRanges {
+    /// The dataset as far as it concerns `addrs`: every country that lists one of them, with
+    /// those it lists as its ranges.
+    #[must_use]
+    pub fn restricted_to(&self, addrs: &[Addr]) -> DatasetRanges {
+        let listed = self.countries.iter().flat_map(|(code, ranges)| {
+            let addrs = addrs.iter().filter(|addr| ranges.contains(**addr));
+            addrs.map(|addr| (*code, *addr))
+        });
+        Self::of_addresses(&self.sha256, listed)
+    }
+
+    /// The dataset `sha256` restricted to the addresses of `listed`, each with a country that
+    /// lists it.
+    pub(crate) fn of_addresses(
+        sha256: &Sha256Hex,
+        listed: impl IntoIterator<Item = (CountryCode, Addr)>,
+    ) -> DatasetRanges {
+        let mut countries: BTreeMap<CountryCode, CountryRanges> = BTreeMap::new();
+        for (code, addr) in listed {
+            let ranges = countries.entry(code).or_default();
+            match addr {
+                Addr::V4(a) => ranges.v4.extend(Range4::new(a, a)),
+                Addr::V6(a) => ranges.v6.extend(Range6::new(a, a)),
+            }
+        }
+        DatasetRanges {
+            sha256: sha256.clone(),
+            countries,
+        }
+    }
+
     /// Per-country counts and catalog identity (`bundle.catalog_stats` + `catalog_identity`).
     #[must_use]
     pub fn catalog(&self) -> CatalogCounts {

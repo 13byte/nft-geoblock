@@ -110,6 +110,9 @@ pub struct KernelSection {
     pub deep_at: Option<UtcSecond>,
     /// The verified table's policy equals the desired one (a reconcile is pending otherwise).
     pub policy_matches_desired: Option<bool>,
+    /// The verified table has this version's layout and the configured log settings (a
+    /// reconcile is pending otherwise).
+    pub settings_match_desired: Option<bool>,
     /// The error the last failed apply recorded (cleared by the next successful one).
     pub last_error: Option<String>,
     pub deep: Option<DeepSummary>,

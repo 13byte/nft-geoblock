@@ -1,8 +1,11 @@
 //! Contract: the country index: which token (`STATIC`, a country code, or `UNKNOWN`) a log
 //! record carries for a source address, the intervals a table can be compiled from
 //! (`compile::plan::compile_index`), and the index file format.
-//! Inputs: the ranges of a dataset (`build`), or the bytes of an index file (`decode`).
-//! Outputs: `CountryIndex` with `token(addr)`; `encode()` bytes; `TableIndex`.
+//! Inputs: the ranges of a dataset (`CountryIndex::build`), or the bytes of an index file, which
+//! the caller gives access to (`IndexBytes`).
+//! Outputs: `IndexFile`, a checked file whose addresses stay where they are; `TableIndex`, one a
+//! table may be compiled from; `CountryIndex`, the whole index in memory, with `token(addr)`
+//! and `encode()`.
 //! Invariants:
 //! - precedence where ranges overlap: the static networks first, then the countries in
 //!   ascending code order (the order the dataset lists them); an address in no range is
@@ -20,16 +23,23 @@
 //!   per token, `u32` IPv4 and `u32` IPv6 interval counts, IPv4 first addresses, last addresses
 //!   (`u32` each) and token ids (`u16`), the same for IPv6 (`u128` addresses), then the SHA-256
 //!   (32 raw bytes) of everything before it;
-//! - `decode` returns `None` for anything `encode` would not have written (wrong magic, length,
+//! - `Layout` is the one place that says where a part of the file is, and `IndexFile::open` the
+//!   one reader of the format: `decode` is `open` with the addresses loaded;
+//! - `open` returns `None` for anything `encode` would not have written (wrong magic, length,
 //!   checksum, disjoint byte, token text, token id, interval order), so a damaged file is
 //!   rebuilt, never trusted; `decode(encode(x)) == x`;
+//! - `open` reads the file through a buffer of `CHUNK` bytes and keeps the tokens and the token
+//!   ids (2 bytes per interval) only. A `TableIndex` reads the addresses again when it is asked
+//!   for some, so its bytes must be those of one unchanging file (`geoblock-dataset` holds one
+//!   descriptor; an index file is only ever replaced by a rename). Bytes that can no longer be
+//!   read, and intervals out of order, give `None`, never a shorter answer;
 //! - the file is keyed by the dataset only, so the magic also names the static networks it
 //!   was built with: `NGBCIDX1` (4.1.0 and older) included Cloudflare's ranges, `NGBCIDX2`
 //!   (4.2.0) had no disjoint byte, and a file of the same dataset written by such a release
 //!   is rebuilt, never trusted.
 //!
-//! Must not: do I/O, or resolve a lookup through anything but the interval arrays; keep the
-//! magic when the static networks change.
+//! Must not: do I/O; resolve a lookup through anything but the intervals; keep the magic when
+//! the static networks change.
 
 use std::collections::BTreeMap;
 use std::iter;
@@ -37,7 +47,7 @@ use std::iter;
 use sha2::{Digest, Sha256};
 
 use crate::canon::Sha256Hex;
-use crate::compile::intervals::{RangeSource, flatten};
+use crate::compile::intervals::{RangeSource, flatten, push_merged};
 use crate::country::CountryCode;
 use crate::dataset::{CatalogCounts, DatasetRanges};
 use crate::net::{Addr, Family, Interval, Range4, Range6};
@@ -54,6 +64,57 @@ pub const TOKEN_STATIC: &str = "STATIC";
 const MAGIC: &[u8; 8] = b"NGBCIDX3";
 const TOKEN_WIDTH: usize = 8;
 const DIGEST_LEN: usize = 32;
+/// Bytes read at a time: a multiple of every column width.
+const CHUNK: usize = 1 << 16;
+
+/// Where the parts of a file are, in the order of the module contract.
+#[derive(Clone, Copy, Debug)]
+struct Layout {
+    counts: usize,
+    first4: usize,
+    last4: usize,
+    token4: usize,
+    first6: usize,
+    last6: usize,
+    token6: usize,
+    /// Also the number of bytes the digest covers.
+    digest: usize,
+    end: usize,
+}
+
+impl Layout {
+    const DATASET: usize = MAGIC.len();
+    const DISJOINT: usize = Self::DATASET + 64;
+    const TOKEN_COUNT: usize = Self::DISJOINT + 1;
+    const TOKENS: usize = Self::TOKEN_COUNT + 2;
+
+    /// Where the interval counts of a file with `tokens` tokens are.
+    fn counts(tokens: usize) -> usize {
+        Self::TOKENS + tokens * TOKEN_WIDTH
+    }
+
+    /// A file with so many tokens and intervals. (Counts no file can have give an `end` no
+    /// file has.)
+    fn new(tokens: usize, n4: usize, n6: usize) -> Layout {
+        let mut end = Self::counts(tokens);
+        let mut part = |count: usize, width: usize| {
+            let at = end;
+            end = end.saturating_add(count.saturating_mul(width));
+            at
+        };
+        Layout {
+            counts: part(2, 4),
+            first4: part(n4, 4),
+            last4: part(n4, 4),
+            token4: part(n4, 2),
+            first6: part(n6, 16),
+            last6: part(n6, 16),
+            token6: part(n6, 2),
+            digest: part(1, DIGEST_LEN),
+            end,
+        }
+    }
+}
 
 /// A token of at most `TOKEN_WIDTH` ASCII upper-case letters.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -109,43 +170,266 @@ pub struct CountryIndex {
     token6: Vec<u16>,
 }
 
-/// Sequential reader over the file bytes.
-struct Reader<'a> {
-    bytes: &'a [u8],
+/// Read access to the bytes of an index file, wherever they are.
+pub trait IndexBytes {
+    /// The number of bytes.
+    fn size(&self) -> usize;
+    /// Fill `out` with the bytes from `at` on; `None` when they are not all there or cannot be
+    /// read.
+    fn read_at(&self, at: usize, out: &mut [u8]) -> Option<()>;
 }
 
-impl<'a> Reader<'a> {
-    fn take(&mut self, len: usize) -> Option<&'a [u8]> {
-        let (head, rest) = self.bytes.split_at_checked(len)?;
-        self.bytes = rest;
-        Some(head)
+impl IndexBytes for &[u8] {
+    fn size(&self) -> usize {
+        self.len()
     }
 
-    fn u16(&mut self) -> Option<u16> {
-        Some(u16::from_le_bytes(self.take(2)?.try_into().ok()?))
-    }
-
-    fn u32(&mut self) -> Option<u32> {
-        Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
-    }
-
-    fn column<T, const N: usize>(
-        &mut self,
-        count: usize,
-        read: fn([u8; N]) -> T,
-    ) -> Option<Vec<T>> {
-        let raw = self.take(count.checked_mul(N)?)?;
-        Some(raw.as_chunks::<N>().0.iter().copied().map(read).collect())
+    fn read_at(&self, at: usize, out: &mut [u8]) -> Option<()> {
+        out.copy_from_slice(self.get(at..at.checked_add(out.len())?)?);
+        Some(())
     }
 }
 
-/// True when the intervals are well formed, ascending and disjoint, with known token ids.
-fn consistent<A: Copy + Ord>(first: &[A], last: &[A], token: &[u16], tokens: usize) -> bool {
-    first.len() == last.len()
-        && first.len() == token.len()
-        && first.iter().zip(last).all(|(a, b)| a <= b)
-        && last.iter().zip(first.iter().skip(1)).all(|(a, b)| a < b)
-        && token.iter().all(|id| usize::from(*id) < tokens)
+fn array<const N: usize>(bytes: &impl IndexBytes, at: usize) -> Option<[u8; N]> {
+    let mut out = [0; N];
+    bytes.read_at(at, &mut out)?;
+    Some(out)
+}
+
+/// The `count` values from `at` on.
+fn column<T, const N: usize>(
+    bytes: &impl IndexBytes,
+    at: usize,
+    count: usize,
+    value: fn([u8; N]) -> T,
+) -> Option<Vec<T>> {
+    let mut out = Vec::with_capacity(count);
+    let mut buffer = vec![0; CHUNK];
+    while out.len() < count {
+        let part = buffer.get_mut(..CHUNK.min((count - out.len()) * N))?;
+        bytes.read_at(at + out.len() * N, part)?;
+        out.extend(part.as_chunks::<N>().0.iter().copied().map(value));
+    }
+    Some(out)
+}
+
+/// The SHA-256 of the first `len` bytes.
+fn digest(bytes: &impl IndexBytes, len: usize) -> Option<[u8; DIGEST_LEN]> {
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0; CHUNK];
+    let mut at = 0;
+    while at < len {
+        let part = buffer.get_mut(..CHUNK.min(len - at))?;
+        bytes.read_at(at, part)?;
+        hasher.update(&*part);
+        at += part.len();
+    }
+    Some(hasher.finalize().into())
+}
+
+/// The intervals of one family, ascending, with the token id of each: `first` and `last` are
+/// where the columns begin. `None` when they cannot be read or are not ascending and disjoint
+/// (what was visited until then is void).
+fn scan<R: Interval, const N: usize>(
+    bytes: &impl IndexBytes,
+    (first, last): (usize, usize),
+    ids: &[u16],
+    value: fn([u8; N]) -> R::Addr,
+    mut visit: impl FnMut(u16, R),
+) -> Option<()> {
+    let (mut firsts, mut lasts) = (vec![0; CHUNK], vec![0; CHUNK]);
+    let mut previous: Option<R::Addr> = None;
+    for (index, ids) in ids.chunks(CHUNK / N).enumerate() {
+        let firsts = firsts.get_mut(..ids.len() * N)?;
+        let lasts = lasts.get_mut(..ids.len() * N)?;
+        bytes.read_at(first + index * CHUNK, firsts)?;
+        bytes.read_at(last + index * CHUNK, lasts)?;
+        let bounds = firsts.as_chunks::<N>().0.iter();
+        for ((first, last), id) in bounds.zip(lasts.as_chunks::<N>().0).zip(ids) {
+            let (first, last) = (value(*first), value(*last));
+            if first > last || previous.is_some_and(|previous| previous >= first) {
+                return None;
+            }
+            previous = Some(last);
+            visit(*id, R::spanning(first, last));
+        }
+    }
+    Some(())
+}
+
+/// The token id of the interval that holds `addr` (`Some(None)`: none does), by one binary
+/// search over the columns that begin at `first` and `last`; `None` when they cannot be read.
+fn find<A: Ord, const N: usize>(
+    bytes: &impl IndexBytes,
+    (first, last): (usize, usize),
+    ids: &[u16],
+    value: fn([u8; N]) -> A,
+    addr: &A,
+) -> Option<Option<u16>> {
+    let (mut low, mut high) = (0, ids.len());
+    while low < high {
+        let middle = low + (high - low) / 2;
+        if value(array(bytes, first + middle * N)?) <= *addr {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    let Some(index) = low.checked_sub(1) else {
+        return Some(None);
+    };
+    let holds = value(array(bytes, last + index * N)?) >= *addr;
+    Some(ids.get(index).copied().filter(|_| holds))
+}
+
+/// Write `values` one after the other from `at` on.
+fn put<const N: usize>(out: &mut [u8], at: usize, values: impl IntoIterator<Item = [u8; N]>) {
+    let slots = out[at..].as_chunks_mut::<N>().0;
+    for (slot, value) in slots.iter_mut().zip(values) {
+        *slot = value;
+    }
+}
+
+/// An intact index file (see the module contract), its addresses not in memory.
+#[derive(Clone, Debug)]
+pub struct IndexFile<B> {
+    bytes: B,
+    layout: Layout,
+    dataset_sha256: Sha256Hex,
+    disjoint: bool,
+    tokens: Vec<Token>,
+    token4: Vec<u16>,
+    token6: Vec<u16>,
+}
+
+impl<B: IndexBytes> IndexFile<B> {
+    /// Check `bytes`; `None` unless they are exactly what `CountryIndex::encode` writes.
+    #[must_use]
+    pub fn open(bytes: B) -> Option<IndexFile<B>> {
+        if array(&bytes, 0)? != *MAGIC {
+            return None;
+        }
+        let dataset: [u8; 64] = array(&bytes, Layout::DATASET)?;
+        let dataset_sha256 = Sha256Hex::parse(core::str::from_utf8(&dataset).ok()?).ok()?;
+        let disjoint = match array(&bytes, Layout::DISJOINT)? {
+            [0] => false,
+            [1] => true,
+            _ => return None,
+        };
+        let token_count = usize::from(u16::from_le_bytes(array(&bytes, Layout::TOKEN_COUNT)?));
+        let count = |at: usize| usize::try_from(u32::from_le_bytes(array(&bytes, at)?)).ok();
+        let counts = Layout::counts(token_count);
+        let (n4, n6) = (count(counts)?, count(counts + 4)?);
+        // The length bounds every count before anything is allocated for it.
+        let layout = Layout::new(token_count, n4, n6);
+        if layout.end != bytes.size()
+            || digest(&bytes, layout.digest)? != array(&bytes, layout.digest)?
+        {
+            return None;
+        }
+        let padded = column(&bytes, Layout::TOKENS, token_count, |padded: [u8; 8]| {
+            padded
+        })?;
+        let file = IndexFile {
+            tokens: padded
+                .iter()
+                .map(|padded| Token::from_padded(padded))
+                .collect::<Option<_>>()?,
+            token4: column(&bytes, layout.token4, n4, u16::from_le_bytes)?,
+            token6: column(&bytes, layout.token6, n6, u16::from_le_bytes)?,
+            bytes,
+            layout,
+            dataset_sha256,
+            disjoint,
+        };
+        let mut ids = file.token4.iter().chain(&file.token6);
+        if !ids.all(|id| usize::from(*id) < token_count) {
+            return None;
+        }
+        file.scan4(|_, _| {})?;
+        file.scan6(|_, _| {})?;
+        Some(file)
+    }
+
+    /// The dataset this index was built from.
+    #[must_use]
+    pub fn dataset_sha256(&self) -> &Sha256Hex {
+        &self.dataset_sha256
+    }
+
+    fn scan4(&self, visit: impl FnMut(u16, Range4)) -> Option<()> {
+        let columns = (self.layout.first4, self.layout.last4);
+        scan(
+            &self.bytes,
+            columns,
+            &self.token4,
+            u32::from_le_bytes,
+            visit,
+        )
+    }
+
+    fn scan6(&self, visit: impl FnMut(u16, Range6)) -> Option<()> {
+        let columns = (self.layout.first6, self.layout.last6);
+        scan(
+            &self.bytes,
+            columns,
+            &self.token6,
+            u128::from_le_bytes,
+            visit,
+        )
+    }
+
+    /// The whole index in memory; `None` when the addresses cannot be read any more.
+    #[must_use]
+    pub fn load(self) -> Option<CountryIndex> {
+        let (bytes, layout) = (&self.bytes, self.layout);
+        let (n4, n6) = (self.token4.len(), self.token6.len());
+        Some(CountryIndex {
+            first4: column(bytes, layout.first4, n4, u32::from_le_bytes)?,
+            last4: column(bytes, layout.last4, n4, u32::from_le_bytes)?,
+            first6: column(bytes, layout.first6, n6, u128::from_le_bytes)?,
+            last6: column(bytes, layout.last6, n6, u128::from_le_bytes)?,
+            dataset_sha256: self.dataset_sha256,
+            disjoint: self.disjoint,
+            tokens: self.tokens,
+            token4: self.token4,
+            token6: self.token6,
+        })
+    }
+
+    /// The index as the source of a table for the dataset `catalog` describes; `None` when
+    /// it could give another table than the ranges (see the module contract).
+    #[must_use]
+    pub fn into_table_index(self, catalog: &CatalogCounts) -> Option<TableIndex<B>> {
+        (self.disjoint && self.describes(catalog)).then(|| TableIndex {
+            file: self,
+            catalog: catalog.clone(),
+        })
+    }
+
+    /// True when the tokens are `STATIC` and the countries of `catalog`, in the order `build`
+    /// gives them ids, and each country has intervals in exactly the families in which
+    /// `catalog` counts ranges for it. (No country of a disjoint index is hidden by another
+    /// source, so ranges and intervals go together.)
+    fn describes(&self, catalog: &CatalogCounts) -> bool {
+        let countries = catalog.counts.keys();
+        let expected = iter::once(TOKEN_STATIC).chain(countries.clone().map(CountryCode::as_str));
+        let used = |ids: &[u16]| {
+            let mut used = vec![false; self.tokens.len()];
+            for id in ids {
+                if let Some(used) = used.get_mut(usize::from(*id)) {
+                    *used = true;
+                }
+            }
+            used
+        };
+        let families = used(&self.token4).into_iter().zip(used(&self.token6));
+        self.tokens.iter().map(Token::as_str).eq(expected)
+            && countries.zip(families.skip(1)).all(|(code, (v4, v6))| {
+                catalog.has_family(*code, Family::V4) == v4
+                    && catalog.has_family(*code, Family::V6) == v6
+            })
+    }
 }
 
 impl CountryIndex {
@@ -200,40 +484,6 @@ impl CountryIndex {
         (self.first4.len(), self.first6.len())
     }
 
-    /// The index as the source of a table for the dataset `catalog` describes; `None` when
-    /// it could give another table than the ranges (see the module contract).
-    #[must_use]
-    pub fn into_table_index(self, catalog: &CatalogCounts) -> Option<TableIndex> {
-        (self.disjoint && self.describes(catalog)).then(|| TableIndex {
-            index: self,
-            catalog: catalog.clone(),
-        })
-    }
-
-    /// True when the tokens are `STATIC` and the countries of `catalog`, in the order `build`
-    /// gives them ids, and each country has intervals in exactly the families in which
-    /// `catalog` counts ranges for it. (No country of a disjoint index is hidden by another
-    /// source, so ranges and intervals go together.)
-    fn describes(&self, catalog: &CatalogCounts) -> bool {
-        let countries = catalog.counts.keys();
-        let expected = iter::once(TOKEN_STATIC).chain(countries.clone().map(CountryCode::as_str));
-        let used = |ids: &[u16]| {
-            let mut used = vec![false; self.tokens.len()];
-            for id in ids {
-                if let Some(used) = used.get_mut(usize::from(*id)) {
-                    *used = true;
-                }
-            }
-            used
-        };
-        let families = used(&self.token4).into_iter().zip(used(&self.token6));
-        self.tokens.iter().map(Token::as_str).eq(expected)
-            && countries.zip(families.skip(1)).all(|(code, (v4, v6))| {
-                catalog.has_family(*code, Family::V4) == v4
-                    && catalog.has_family(*code, Family::V6) == v6
-            })
-    }
-
     fn token_text(&self, id: Option<&u16>) -> &str {
         id.and_then(|id| self.tokens.get(usize::from(*id)))
             .map_or(TOKEN_UNKNOWN, Token::as_str)
@@ -272,134 +522,110 @@ impl CountryIndex {
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
         let (n4, n6) = self.interval_counts();
-        let mut out = Vec::with_capacity(
-            MAGIC.len()
-                + 64
-                + 11
-                + self.tokens.len() * TOKEN_WIDTH
-                + n4 * 10
-                + n6 * 34
-                + DIGEST_LEN,
+        let layout = Layout::new(self.tokens.len(), n4, n6);
+        let mut out = vec![0; layout.end];
+        put(&mut out, 0, [*MAGIC]);
+        let dataset = self.dataset_sha256.as_str().bytes();
+        put(&mut out, Layout::DATASET, dataset.map(|byte| [byte]));
+        put(&mut out, Layout::DISJOINT, [[u8::from(self.disjoint)]]);
+        let tokens = u16::try_from(self.tokens.len()).unwrap_or(u16::MAX);
+        put(&mut out, Layout::TOKEN_COUNT, [tokens.to_le_bytes()]);
+        let tokens = self.tokens.iter().map(|token| token.bytes);
+        put(&mut out, Layout::TOKENS, tokens);
+        let counts = [n4, n6].map(|n| u32::try_from(n).unwrap_or(u32::MAX).to_le_bytes());
+        put(&mut out, layout.counts, counts);
+        put(
+            &mut out,
+            layout.first4,
+            self.first4.iter().map(|a| a.to_le_bytes()),
         );
-        out.extend_from_slice(MAGIC);
-        out.extend_from_slice(self.dataset_sha256.as_str().as_bytes());
-        out.push(u8::from(self.disjoint));
-        out.extend_from_slice(
-            &u16::try_from(self.tokens.len())
-                .unwrap_or(u16::MAX)
-                .to_le_bytes(),
+        put(
+            &mut out,
+            layout.last4,
+            self.last4.iter().map(|a| a.to_le_bytes()),
         );
-        for token in &self.tokens {
-            out.extend_from_slice(&token.bytes);
-        }
-        out.extend_from_slice(&u32::try_from(n4).unwrap_or(u32::MAX).to_le_bytes());
-        out.extend_from_slice(&u32::try_from(n6).unwrap_or(u32::MAX).to_le_bytes());
-        for value in self.first4.iter().chain(&self.last4) {
-            out.extend_from_slice(&value.to_le_bytes());
-        }
-        for value in &self.token4 {
-            out.extend_from_slice(&value.to_le_bytes());
-        }
-        for value in self.first6.iter().chain(&self.last6) {
-            out.extend_from_slice(&value.to_le_bytes());
-        }
-        for value in &self.token6 {
-            out.extend_from_slice(&value.to_le_bytes());
-        }
-        let digest = Sha256::digest(&out);
-        out.extend_from_slice(&digest);
+        put(
+            &mut out,
+            layout.token4,
+            self.token4.iter().map(|id| id.to_le_bytes()),
+        );
+        put(
+            &mut out,
+            layout.first6,
+            self.first6.iter().map(|a| a.to_le_bytes()),
+        );
+        put(
+            &mut out,
+            layout.last6,
+            self.last6.iter().map(|a| a.to_le_bytes()),
+        );
+        put(
+            &mut out,
+            layout.token6,
+            self.token6.iter().map(|id| id.to_le_bytes()),
+        );
+        let digest = Sha256::digest(&out[..layout.digest]);
+        put(
+            &mut out,
+            layout.digest,
+            digest.into_iter().map(|byte| [byte]),
+        );
         out
     }
 
     /// The index stored in `bytes`; `None` unless they are exactly what `encode` writes.
     #[must_use]
     pub fn decode(bytes: &[u8]) -> Option<CountryIndex> {
-        let (body, digest) = bytes.split_at_checked(bytes.len().checked_sub(DIGEST_LEN)?)?;
-        if Sha256::digest(body).as_slice() != digest {
-            return None;
-        }
-        let mut reader = Reader { bytes: body };
-        if reader.take(MAGIC.len())? != MAGIC {
-            return None;
-        }
-        let dataset_sha256 = Sha256Hex::parse(core::str::from_utf8(reader.take(64)?).ok()?).ok()?;
-        let disjoint = match reader.take(1)? {
-            [0] => false,
-            [1] => true,
-            _ => return None,
-        };
-        let token_count = usize::from(reader.u16()?);
-        let tokens: Vec<Token> = reader
-            .take(token_count.checked_mul(TOKEN_WIDTH)?)?
-            .as_chunks::<TOKEN_WIDTH>()
-            .0
-            .iter()
-            .map(|padded| Token::from_padded(padded))
-            .collect::<Option<_>>()?;
-        let n4 = usize::try_from(reader.u32()?).ok()?;
-        let n6 = usize::try_from(reader.u32()?).ok()?;
-        let index = CountryIndex {
-            dataset_sha256,
-            disjoint,
-            first4: reader.column(n4, u32::from_le_bytes)?,
-            last4: reader.column(n4, u32::from_le_bytes)?,
-            token4: reader.column(n4, u16::from_le_bytes)?,
-            first6: reader.column(n6, u128::from_le_bytes)?,
-            last6: reader.column(n6, u128::from_le_bytes)?,
-            token6: reader.column(n6, u16::from_le_bytes)?,
-            tokens,
-        };
-        let sound = reader.bytes.is_empty()
-            && consistent(
-                &index.first4,
-                &index.last4,
-                &index.token4,
-                index.tokens.len(),
-            )
-            && consistent(
-                &index.first6,
-                &index.last6,
-                &index.token6,
-                index.tokens.len(),
-            );
-        sound.then_some(index)
+        IndexFile::open(bytes)?.load()
     }
 }
 
-/// An index that gives the same table as the ranges of its dataset, with the catalog it was
-/// checked against. Only `CountryIndex::into_table_index` makes one.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct TableIndex {
-    index: CountryIndex,
+/// An index file that gives the same table as the ranges of its dataset, with the catalog it was
+/// checked against. Only `IndexFile::into_table_index` makes one.
+#[derive(Clone, Debug)]
+pub struct TableIndex<B> {
+    file: IndexFile<B>,
     catalog: CatalogCounts,
 }
 
-/// The intervals whose token id `kept` marks, ascending.
-fn kept_intervals<'a, R: Interval>(
-    first: &'a [R::Addr],
-    last: &'a [R::Addr],
-    token: &'a [u16],
-    kept: &'a [bool],
-) -> impl Iterator<Item = R> + 'a {
-    first
-        .iter()
-        .zip(last)
-        .zip(token)
-        .filter(|(_, id)| kept.get(usize::from(**id)).is_some_and(|kept| *kept))
-        .map(|((first, last), _)| R::spanning(*first, *last))
-}
-
-impl TableIndex {
+impl<B: IndexBytes> TableIndex<B> {
     /// The dataset the index was built from.
     #[must_use]
     pub fn dataset_sha256(&self) -> &Sha256Hex {
-        &self.index.dataset_sha256
+        &self.file.dataset_sha256
     }
 
     /// The catalog of the dataset.
     #[must_use]
     pub fn catalog(&self) -> &CatalogCounts {
         &self.catalog
+    }
+
+    /// `DatasetRanges::restricted_to` of the ranges the index was built from; `None` when the
+    /// addresses cannot be read any more.
+    #[must_use]
+    pub fn restricted_to(&self, addrs: &[Addr]) -> Option<DatasetRanges> {
+        let IndexFile {
+            bytes,
+            layout,
+            token4,
+            token6,
+            ..
+        } = &self.file;
+        let (columns4, columns6) = ((layout.first4, layout.last4), (layout.first6, layout.last6));
+        let mut found = Vec::new();
+        for addr in addrs {
+            let id = match addr {
+                Addr::V4(a) => find(bytes, columns4, token4, u32::from_le_bytes, a),
+                Addr::V6(a) => find(bytes, columns6, token6, u128::from_le_bytes, a),
+            }?;
+            // Id 0 is `STATIC`, the countries of the catalog follow (`describes`).
+            let country = id.and_then(|id| usize::from(id).checked_sub(1));
+            if let Some(code) = country.and_then(|n| self.catalog.counts.keys().nth(n)) {
+                found.push((*code, *addr));
+            }
+        }
+        Some(DatasetRanges::of_addresses(self.dataset_sha256(), found))
     }
 
     /// `keep` of every source, by token id (`describes`: `STATIC`, then the countries of the
@@ -417,16 +643,35 @@ impl TableIndex {
             .collect()
     }
 
-    /// The IPv4 intervals of the sources `kept` (`by_token`) marks, ascending.
-    pub(crate) fn intervals4<'a>(&'a self, kept: &'a [bool]) -> impl Iterator<Item = Range4> + 'a {
-        let index = &self.index;
-        kept_intervals(&index.first4, &index.last4, &index.token4, kept)
+    /// For each of `kept` (`by_token`) the IPv4 intervals of the sources it marks, ascending and
+    /// merged where they touch, in one read of the file; `None` when it cannot be read any more.
+    pub(crate) fn select4<const S: usize>(&self, kept: [&[bool]; S]) -> Option<[Vec<Range4>; S]> {
+        let mut out = [const { Vec::new() }; S];
+        self.file
+            .scan4(|id, range| sort_in(&mut out, kept, id, range))?;
+        Some(out)
     }
 
-    /// The IPv6 intervals of the sources `kept` (`by_token`) marks, ascending.
-    pub(crate) fn intervals6<'a>(&'a self, kept: &'a [bool]) -> impl Iterator<Item = Range6> + 'a {
-        let index = &self.index;
-        kept_intervals(&index.first6, &index.last6, &index.token6, kept)
+    /// `select4` for IPv6.
+    pub(crate) fn select6<const S: usize>(&self, kept: [&[bool]; S]) -> Option<[Vec<Range6>; S]> {
+        let mut out = [const { Vec::new() }; S];
+        self.file
+            .scan6(|id, range| sort_in(&mut out, kept, id, range))?;
+        Some(out)
+    }
+}
+
+/// Append `range`, whose token id is `id`, to every one of `out` whose `kept` marks the id.
+fn sort_in<R: Interval, const S: usize>(
+    out: &mut [Vec<R>; S],
+    kept: [&[bool]; S],
+    id: u16,
+    range: R,
+) {
+    for (out, kept) in out.iter_mut().zip(kept) {
+        if kept.get(usize::from(id)).is_some_and(|kept| *kept) {
+            push_merged(out, range);
+        }
     }
 }
 
@@ -436,7 +681,7 @@ mod tests {
 
     use proptest::prelude::*;
 
-    use super::{CountryIndex, TOKEN_STATIC, TOKEN_UNKNOWN};
+    use super::{CountryIndex, IndexFile, TOKEN_STATIC, TOKEN_UNKNOWN};
     use crate::canon::Sha256Hex;
     use crate::country::CountryCode;
     use crate::dataset::{CountryRanges, DatasetRanges};
@@ -588,7 +833,8 @@ mod tests {
             ("KR", &["192.0.2.0/24"], &["2001:db8:1::/48"]),
             ("US", &["198.51.100.0/24"], &[]),
         ]);
-        let index = CountryIndex::build(&data);
+        let bytes = CountryIndex::build(&data).encode();
+        let index = IndexFile::open(bytes.as_slice()).unwrap();
         let gives = |rows: &[(&str, u64, u64)]| {
             let catalog = rows
                 .iter()

@@ -31,7 +31,6 @@ pub enum ApplyMode {
 pub enum VerifyTier {
     Quick,
     Shallow,
-    Deep,
     None,
 }
 

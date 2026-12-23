@@ -7,7 +7,7 @@
 #     any apply; reconcile; status; allow AU (mutation fields, the table replaced) and its repeat
 #     (unchanged); block KR (protected_country); writer lock held by another process
 #     (cli_helper.py hold-lock) -> reconcile and block exit 4 lock_busy naming the holder; failing
-#     kernel apply (GEOBLOCK_NFT shim refusing `-f`) on block AU -> exit 5 saved_not_applied, the
+#     kernel apply (ngbt_refuse_apply) on block AU -> exit 5 saved_not_applied, the
 #     table byte-identical, status 3, reconcile repairs; doctor (ok, sections, the four log
 #     files); explain for protected / blocked / static / unknown, both families; counters; check;
 #     render (the removed --policy flag is a usage error); a deleted rule -> doctor exit 3
@@ -128,22 +128,10 @@ printf '{"check":"lock-busy-block-wait-seconds","ok":%s,"exit":0,"want_exit":0,"
     "$([[ ${lock_wait} -ge 25 && ${lock_wait} -le 40 ]] && echo true || echo false)" "${lock_wait}" \
     | tee -a "${results}"
 
-# A failing kernel apply: the nft shim refuses `-f` and passes reads through.
-cat > "${state}/bin/nft-fail" <<'SHIM'
-#!/usr/bin/env bash
-# Contract: test shim; refuses every `nft -f` (apply), runs every other nft call unchanged.
-for arg in "$@"; do
-    if [[ "${arg}" == -f ]]; then
-        echo "nft-fail shim: apply refused" >&2
-        exit 1
-    fi
-done
-exec /usr/sbin/nft "$@"
-SHIM
-chmod 0755 "${state}/bin/nft-fail"
+# A kernel that refuses the apply.
 nft -s list table inet geoblock > "${state}/table-before.nft"
-x block-AU-apply-fails 5 env GEOBLOCK_NFT="${state}/bin/nft-fail" "${bin}" block AU --json
-chk "$(err_env saved_not_applied 5)"
+x block-AU-apply-fails 5 ngbt_while_applies_are_refused "${bin}" block AU --json
+chk "$(err_env saved_not_applied 5)" '"chain early" in __import__("json").dumps(d["error"])'
 nft -s list table inet geoblock > "${state}/table-after.nft"
 printf '{"check":"failed-apply-keeps-table","ok":%s,"exit":0,"want_exit":0,"failed":[]}\n' \
     "$(cmp -s "${state}/table-before.nft" "${state}/table-after.nft" && echo true || echo false)" \
@@ -202,7 +190,7 @@ chk "${ok_env}" '"delete table inet geoblock" in __import__("json").dumps(d["dat
 x render-policy-removed 2 ngbr render --policy
 chk 'd["ok"] is False and d["error"]["exit_code"] == 2'
 
-handle="$(nft -a list chain inet geoblock input | awk '/iifname "lo" accept/ {print $NF}')"
+handle="$(nft -a list chain inet geoblock input | awk '/iif "lo" goto local/ {print $NF}')"
 nft delete rule inet geoblock input handle "${handle}"
 x doctor-drift 3 ngbr doctor
 chk "${ok_env}" 'd["data"]["ok"] is False' \

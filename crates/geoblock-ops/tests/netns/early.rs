@@ -7,13 +7,17 @@
 //!   open to an accepted one; UDP to the same port is not filtered;
 //! - a connection from a blocked source that is routed through the host without DNAT passes;
 //! - the host's own TCP connections and UDP exchanges with an address of a blocked country work;
-//! - the host's connections to its own addresses work under the drop default, which blocks
-//!   those addresses as sources.
+//! - the host's connections to its own addresses work, also from an address the policy blocks,
+//!   and are counted only when it is one of the protected country;
+//! - a TCP packet whose header is cut before the flags is judged by `early` like a SYN: from a
+//!   blocked source it is dropped and counted there, once, and never gets past connection
+//!   tracking; from an accepted one it is counted by `input`, which logs nothing because it
+//!   opens no connection.
 //!
 //! Inputs: the fake host + peer topology, extended here by a third namespace `inner` behind the
 //! fake host (documentation addresses) and two foreign tables: `published` (the DNAT rules) and
 //! `watcher`, which counts the SYNs from the peer before the owned table sees them and again at
-//! priority `filter`, after connection tracking and DNAT.
+//! priority `filter`, after connection tracking and DNAT, and there the cut TCP packets as well.
 //! Invariants: every packet a step causes is accounted for: the counters of the watcher and of
 //! every chain of the owned table must equal the sum of what the steps so far expect, so a
 //! packet counted twice, or in another chain, fails the step or the next one.
@@ -21,7 +25,7 @@
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader};
-use std::net::{IpAddr, SocketAddr, TcpStream};
+use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
@@ -85,6 +89,16 @@ try:
     sys.exit(0 if s.recv(64) == b"served" else 1)
 except OSError:
     sys.exit(1)
+"#;
+
+/// Sends one TCP packet that ends after 10 bytes of its header, 3 before the flags.
+const CUT: &str = r#"
+import socket, struct, sys
+source, target, port = sys.argv[1:]
+family = socket.AF_INET6 if ":" in target else socket.AF_INET
+s = socket.socket(family, socket.SOCK_RAW, socket.IPPROTO_TCP)
+s.bind((source, 0))
+s.sendto(struct.pack("!HHIH", 40000, int(port), 1, 0), (target, 0))
 "#;
 
 /// Stops the server when the scenario ends, also by a failed assertion.
@@ -195,6 +209,7 @@ table inet published {{
 table inet watcher {{
 	counter arrived {{ }}
 	counter tracked {{ }}
+	counter cut {{ }}
 	chain before {{
 		type filter hook prerouting priority raw - 10; policy accept;
 		iifname "ngbt0" tcp flags & (fin | syn | rst | ack) == syn counter name "arrived"
@@ -202,6 +217,8 @@ table inet watcher {{
 	chain after {{
 		type filter hook prerouting priority filter; policy accept;
 		iifname "ngbt0" tcp flags & (fin | syn | rst | ack) == syn counter name "tracked"
+		iifname "ngbt0" ip length < 40 meta l4proto tcp counter name "cut"
+		iifname "ngbt0" ip6 length < 20 meta l4proto tcp counter name "cut"
 	}}
 }}
 NFT
@@ -210,12 +227,13 @@ NFT
 }
 
 /// Packets counted since some moment: SYNs from the peer before the owned table and after
-/// connection tracking, and per policy chain (log rule, verdict rule). Chains without a packet
+/// connection tracking, cut TCP packets there, and per policy chain (log rule, verdict rule). Chains without a packet
 /// are left out.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 struct Seen {
     arrived: u64,
     tracked: u64,
+    cut: u64,
     chains: BTreeMap<String, (u64, u64)>,
 }
 
@@ -242,6 +260,7 @@ fn observe(env: &Env) -> Seen {
     Seen {
         arrived: watched("arrived"),
         tracked: watched("tracked"),
+        cut: watched("cut"),
         chains: chains.collect(),
     }
 }
@@ -271,6 +290,21 @@ impl<'a> Ledger<'a> {
             packets.1 += 1;
         }
         self.settle(what);
+    }
+
+    /// `src` sends a cut TCP packet to the host. `chain` drops it before connection tracking
+    /// when `src` is blocked, and accepts it unlogged in `input` otherwise.
+    fn cut(&mut self, default: &str, src: &str, chain: &str, blocked: bool) {
+        let (host, _, digit) = targets(src);
+        sh(&format!(
+            "ip netns exec peer python3 -c '{CUT}' {src} {host} {PORT}"
+        ));
+        let chain = format!("{chain}{digit}");
+        let packets = self.expected.chains.entry(chain).or_default();
+        packets.0 += u64::from(blocked);
+        packets.1 += 1;
+        self.expected.cut += u64::from(!blocked);
+        self.settle(&format!("{default} default, {src} sends a cut TCP packet"));
     }
 
     /// Waits until the counters are the expected ones.
@@ -351,9 +385,9 @@ fn targets(src: &str) -> (&'static str, &'static str, char) {
 fn check<'a>(env: &'a Env, policy: &Policy) -> Ledger<'a> {
     use Protocol::{Tcp, Udp};
     let mut ledger = Ledger::new(env);
-    for (src, chain) in policy.accepted {
+    for (src, policy_chain) in policy.accepted {
         let (host, inner, digit) = targets(src);
-        let chain = format!("{chain}{digit}");
+        let chain = format!("{policy_chain}{digit}");
         let what = |step: &str| format!("{} default, {src} {step}", policy.default);
         // The listener of the fake host closes without a greeting: connecting is the point.
         assert!(crate::support::reachable(src), "{}", what("to the host"));
@@ -370,10 +404,12 @@ fn check<'a>(env: &'a Env, policy: &Policy) -> Ledger<'a> {
             what("routed")
         );
         ledger.add(&what("routed"), 1, 1, None);
+        ledger.cut(policy.default, src, policy_chain, false);
     }
-    for (src, chain) in policy.blocked {
+    for (src, policy_chain) in policy.blocked {
+        ledger.cut(policy.default, src, policy_chain, true);
         let (host, inner, digit) = targets(src);
-        let chain = format!("{chain}{digit}");
+        let chain = format!("{policy_chain}{digit}");
         let what = |step: &str| format!("{} default, {src} {step}", policy.default);
         for (port, step) in [(PORT, "to the host"), (PUBLISHED, "to the published port")] {
             assert!(!served(Tcp, Some(src), host, port, BRIEF), "{}", what(step));
@@ -405,7 +441,44 @@ fn check<'a>(env: &'a Env, policy: &Policy) -> Ledger<'a> {
             ledger.settle(&what);
         }
     }
+    check_loopback(&mut ledger, policy.default);
     ledger
+}
+
+/// The host connects to own addresses of KR, which is protected, of CN, which every policy here
+/// blocks, and of a network no country lists: `lo` lets all of them in, and only the protected one
+/// is counted.
+fn check_loopback(ledger: &mut Ledger<'_>, default: &str) {
+    for (address, chain) in [
+        ("198.18.16.77", Some("allow4")),
+        ("2001:db8:10::77", Some("allow6")),
+        ("198.18.96.77", None),
+        ("2001:db8:50::77", None),
+        ("192.0.2.1", None),
+    ] {
+        // The last one is the fake host's address towards `inner`.
+        let added = address != "192.0.2.1";
+        let change = |action: &str| {
+            let options = if address.contains(':') { "nodad" } else { "" };
+            sh(&format!("ip addr {action} {address} dev lo {options}"));
+        };
+        if added {
+            change("add");
+        }
+        let listener = TcpListener::bind((address, PORT)).unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        assert_eq!(stream.local_addr().unwrap().ip().to_string(), address);
+        ledger.add(
+            &format!("{default} default, the host to its own {address}"),
+            0,
+            0,
+            chain,
+        );
+        drop((stream, listener));
+        if added {
+            change("del");
+        }
+    }
 }
 
 /// The host connects to its own addresses. The policy blocks them as sources, so only the
@@ -430,7 +503,7 @@ fn allow(env: &Env, codes: &[&str], now: i64) {
         .map(|code| Mutation::SetAllow(CountryCode::from_canonical(code).unwrap()))
         .collect();
     let mut store = Store::open(&env.ctx.settings).unwrap();
-    store.apply(&mutations, at(now), None).unwrap();
+    store.apply(&mutations, None).unwrap();
     drop(store);
     let mut log = env.oplog("reconcile");
     let report = reconcile(&env.ctx, &mut log, ReconcileOptions::default(), at(now)).unwrap();

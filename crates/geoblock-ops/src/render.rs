@@ -40,7 +40,7 @@ pub struct CheckReport {
 pub fn render(ctx: &Ctx, now: UtcSecond) -> Result<NftScript, OpsError> {
     let store = Store::open_read_only(&ctx.settings)?;
     let desired = desired(&ctx.settings, &store, now)?;
-    let source = TableSource::load(&ctx.settings, &desired)?;
+    let source = TableSource::load(&ctx.settings, &desired, None)?;
     Ok(render_full(&source.compile(&ctx.settings, &desired)?)?)
 }
 

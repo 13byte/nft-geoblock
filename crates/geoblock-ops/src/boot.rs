@@ -85,7 +85,7 @@ fn restore_policy(
         ..ReconcileOptions::default()
     };
     Ok(
-        reconcile_locked(ctx, &mut store, lock, oplog, options, now)?
+        reconcile_locked(ctx, &mut store, lock, oplog, options, None, now)?
             .report
             .apply,
     )

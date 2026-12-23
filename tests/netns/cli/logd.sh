@@ -99,6 +99,11 @@ events() {
         python3 -c 'import json, sys
 print(sum(1 for l in sys.stdin if (e := json.loads(l))["command"] == "logd" and e["step"] == sys.argv[1]))' "$1"
 }
+# stop_logd: SIGTERM, as the unit stops the daemon; its exit status.
+stop_logd() {
+    kill "${logd_pid}"
+    wait "${logd_pid}"
+}
 # records <stream>: the number of records the stream holds.
 records() {
     "${bin}" logs --json --stream "$1" --lines 100000 2> /dev/null | wc -l
@@ -229,8 +234,8 @@ x logd-rate-removed 0 ngbr reconcile
 chk "${ok_env}" 'd["data"]["apply"]["mode"] == "full"'
 
 # --- Without the daemon ---------------------------------------------------------------------
-kill "${logd_pid}"
-wait "${logd_pid}" 2> /dev/null || true
+x logd-stop 0 stop_logd
+plain "$([[ ${got} -eq 0 && "$(events end)" -ge 1 ]] && echo true || echo false)"
 before="$(records drop):$(records access)"
 x logd-stopped 0 true
 probes="$(for src in 198.18.16.9 198.18.32.9; do

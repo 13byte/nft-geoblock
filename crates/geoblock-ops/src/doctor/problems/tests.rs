@@ -33,6 +33,7 @@ fn healthy() -> DoctorReport {
     report.dataset.catalog_bound = Some(true);
     report.kernel.state = KernelState::Healthy;
     report.kernel.policy_matches_desired = Some(true);
+    report.kernel.settings_match_desired = Some(true);
     report.hooks.owned_priority = Some(-5);
     report.units.units = super::super::UNITS
         .iter()
@@ -172,11 +173,24 @@ fn a_lost_event_of_the_log_daemon_among_the_recent_operations_is_a_warning() {
 }
 
 #[test]
-fn a_pending_policy_after_a_failed_apply_is_an_error() {
-    let mut r = healthy();
-    r.kernel.policy_matches_desired = Some(false);
-    r.kernel.last_error = Some("nft -f failed".to_owned());
-    assert_eq!(codes(&r), one("kernel_policy_pending", Severity::Error));
+fn a_pending_policy_or_setting_after_a_failed_apply_is_an_error() {
+    type Change = fn(&mut DoctorReport);
+    let pending: [(&str, Change); 2] = [
+        ("kernel_policy_pending", |r| {
+            r.kernel.policy_matches_desired = Some(false);
+        }),
+        ("kernel_settings_pending", |r| {
+            r.kernel.settings_match_desired = Some(false);
+        }),
+    ];
+    for (code, change) in pending {
+        let mut r = healthy();
+        change(&mut r);
+        assert_eq!(codes(&r), one(code, Severity::Warning));
+        r.kernel.last_error = Some("nft -f failed".to_owned());
+        assert_eq!(codes(&r), one(code, Severity::Error));
+        assert!(derive(&r)[0].message.ends_with("nft -f failed"));
+    }
     let mut r = healthy();
     r.kernel.last_error = Some("nft -f failed".to_owned());
     assert!(codes(&r).is_empty(), "a stale error alone is no problem");

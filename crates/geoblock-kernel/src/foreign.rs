@@ -9,8 +9,13 @@
 //! `DOCKER*` chains (the split `scripts/netns-test.sh` uses for the host digests).
 //! `full_digest` covers every table's whole listing (`sha256`), volatile parts included.
 //! Invariants: listings are stateless (`-s`), so counters never change the view; the strict
-//! part only removes whole chain blocks and keeps nft's one-blank-line item separation.
-//! Must not: write the kernel; list the owned table.
+//! part only removes whole chain blocks and keeps nft's one-blank-line item separation. Each
+//! table is listed by its name; one whose name nft cannot read (a keyword, a leading digit, a
+//! blank: other programs create such tables over netlink) is taken out of a listing of its
+//! family, which gives the same text. A table that is gone by the time it is listed is left out;
+//! any other failure to list one is an error.
+//! Must not: write the kernel; list the owned table by name, or keep any of it from a listing of
+//! the family; give nft a name that is not one word (nft reads its arguments as command text).
 
 use geoblock_core::script::{OWNED_TABLE_FAMILY, OWNED_TABLE_NAME};
 use serde::Serialize;
@@ -125,6 +130,31 @@ fn filter_items<'a>(text: &'a str, keep: impl Fn(&[&'a str]) -> Option<Vec<&'a s
     out
 }
 
+/// The listing of `table`; `None` when the table is gone.
+fn listing(
+    programs: &Programs,
+    table: &TableId,
+    elements: bool,
+) -> Result<Option<Vec<u8>>, KernelError> {
+    let by_name =
+        nft::has_plain_name(table).then(|| nft::list_table(programs, table, elements).map(Some));
+    let listed = match by_name {
+        Some(listed) if !listed.as_ref().is_err_and(nft::is_syntax_error) => listed,
+        _ => nft::list_table_of_ruleset(programs, table, elements),
+    };
+    if matches!(listed, Ok(Some(_))) {
+        return listed;
+    }
+    if nft::list_tables(programs).is_ok_and(|tables| !tables.contains(table)) {
+        return Ok(None);
+    }
+    listed?;
+    Err(KernelError::parse(
+        "nft list ruleset",
+        format!("table {} {} is not in it", table.family, table.name),
+    ))
+}
+
 /// Lists every foreign table.
 ///
 /// # Errors
@@ -137,7 +167,9 @@ pub fn view(programs: &Programs, elements: bool) -> Result<ForeignView, KernelEr
         if table.family == OWNED_TABLE_FAMILY && table.name == OWNED_TABLE_NAME {
             continue;
         }
-        let raw = nft::list_table(programs, &table, elements)?;
+        let Some(raw) = listing(programs, &table, elements)? else {
+            continue;
+        };
         let text = String::from_utf8(raw)
             .map_err(|_| KernelError::parse("nft table listing", "not UTF-8"))?;
         // Without elements, a dynamic set's `# count N` annotation is element state too.

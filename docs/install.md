@@ -93,8 +93,8 @@ How it writes:
 - Running the command again changes nothing: each path is reported `unchanged`, the
   configuration file `keep`.
 - A path that holds something it cannot replace (a unit masked with `systemctl mask`, a
-  directory where a file or a link belongs) fails the command with `install_failed` before
-  anything is written. Another link, or a file where a link belongs, is replaced.
+  directory where a file or a link belongs, a link to nowhere where a directory belongs) fails
+  the command with `install_failed` before anything is written. Another link, or a file where a link belongs, is replaced.
 
 Options:
 
@@ -102,7 +102,9 @@ Options:
   systemd for the log daemon's process.
 - `--json` prints the report as data: per path `create`, `replace`, `unchanged` or `keep`.
 - `--root DIR` installs below `DIR`, for an image or a package. It needs no root, writes
-  nothing outside `DIR`, keeps no operation log and does not ask systemd to reload.
+  nothing outside `DIR`, keeps no operation log and does not ask systemd to reload. A link in
+  that tree that leads out of it (`usr/local -> /var/usrlocal`) fails the command before
+  anything is written: make it a relative one.
 
 ## Upgrading
 
@@ -144,6 +146,10 @@ Upgrading is the same command from the new binary, or `install.sh` again.
   longer completes, nor does the data connection of active FTP where a connection tracking
   helper is configured for it.
 
+- From 5.0.1 or older: the table has another layout (4), which decides the same with fewer set
+  lookups per packet. The next reconcile replaces the table (`table layout changed`), as a policy
+  command does. Until then the old table filters on, and `status` calls it healthy.
+
 ### Over an installation made by hand
 
 On a host where the binary was copied to `/usr/local/nft-geoblock/current/bin/` by hand, as
@@ -164,8 +170,10 @@ Run the `admin install` of the release to return to:
 systemctl restart nft-geoblock-logd.service
 ```
 
-The policy and `config.toml` are kept. Going back from this release to 4.x, the next reconcile
-replaces the table, and then:
+The policy and `config.toml` are kept, and the next reconcile (the timer runs it every minute)
+replaces the table by one of that release's layout. To 5.0.1 nothing else changes; until that
+reconcile its `status` and `doctor` report `drift`, because they do not know the newer layout.
+Going back to 4.x changes more:
 
 - TCP ports published with DNAT are open to every country again.
 - Every dropped packet is recorded unless `drop_log_rate` is set (the commented line

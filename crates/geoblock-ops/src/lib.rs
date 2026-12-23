@@ -5,7 +5,8 @@
 //! (`Serialize` reports) or `OpsError`.
 //! Inputs: `Ctx` (settings + program paths), an `OpLog` for writers, `now`.
 //! Invariants: writers take the writer lock themselves; the kernel is written only through
-//! `geoblock_kernel::nft::apply` with scripts rendered by `geoblock-core`.
+//! `geoblock_kernel::nft::replace` (the full table) and `geoblock_kernel::nft::apply` (the rescue
+//! table, a script rendered by `geoblock-core`).
 //! Must not: parse arguments, print, or exit the process.
 
 #![forbid(unsafe_code)]
@@ -20,6 +21,7 @@ mod desired;
 mod doctor;
 mod error;
 mod explain;
+mod inforce;
 mod install;
 mod legacy;
 mod list;
@@ -41,12 +43,11 @@ mod update;
 
 pub use boot::{BootReport, boot_rescue, boot_restore};
 pub use config::{ConfigEntry, ConfigReport, config_report};
-pub use ctx::{Ctx, Origin};
+pub use ctx::Ctx;
 pub use doctor::{
-    ConfigSection, DatabaseSection, DatasetSection, DeepSummary, DoctorReport, FileFacts,
-    ForeignTableEntry, ForeignTablesSection, HooksSection, KernelSection, LockSection,
-    LogPipelineSection, OperationsSection, PathEntry, PathsSection, PerFamily, PolicySection,
-    SshSection, UNITS, UnitsSection, VersionSection, doctor,
+    ConfigSection, DatabaseSection, DatasetSection, DoctorReport, FileFacts, ForeignTablesSection,
+    HooksSection, KernelSection, LockSection, LogPipelineSection, OperationsSection, PathEntry,
+    PathsSection, PerFamily, PolicySection, SshSection, UnitsSection, VersionSection, doctor,
 };
 pub use error::{Code, ErrorClass, OpsError};
 pub use explain::{Explanation, MatchedRule, explain};
@@ -56,7 +57,7 @@ pub use install::{
 };
 pub use legacy::{LegacyFile, LegacyLoggingReport, LegacyOutcome, remove_legacy_logging};
 pub use list::{CountryRow, list};
-pub use logd::{LOGD_COMMAND, LogdReport, Tally, logd};
+pub use logd::logd;
 pub use mutate::{MutationReport, PolicyRequest, apply_request};
 pub use reconcile::reconcile;
 pub use recover::{MigrateDbReport, RecoverReport, migrate_db, recover_publication};

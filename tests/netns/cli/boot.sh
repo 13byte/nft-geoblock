@@ -5,7 +5,9 @@
 #     good: a valid dataset and stored policy -> the policy table (mode full), status exit 0.
 #     corrupt: the published country-ranges.json and country-index.bin (a table can be
 #     compiled from either) are damaged -> the rescue table (mode rescue, degraded): only
-#     established, lo, private sources and the sshd ports (shim: 22) pass; status exit 3.
+#     established, lo, private sources and the sshd ports (shim: 22) pass; status exit 3. With
+#     another sshd (port 2222) in a valid configuration file and an empty GEOBLOCK_SSHD the
+#     rescue table opens 2222 and not 22.
 #     invalid: the configuration file, which also names the place of the database, has an
 #     unknown key -> the same rescue table (detail `rescue: invalid_config: ...`), a `rescue`
 #     step in the operation log of the environment's log directory, every other command fails
@@ -16,8 +18,9 @@
 #     configured one: a shim (port 2222) that an invalid file names, together with the log
 #     directory of that file, or that the environment names next to a refused nft and a file
 #     with a misplaced `sshd`, gives a table that opens 2222 and not 22; without that
-#     variable the misplaced key, and an sshd that is refused in the file or not UTF-8 in the
-#     environment, give exit 1 and no table. With the file repaired
+#     variable the misplaced key, an sshd set in an inline table, on the line of its table or
+#     after a byte order mark in a file that is not TOML, and an sshd that is refused in the
+#     file or not UTF-8 in the environment, give exit 1 and no table. With the file repaired
 #     `reconcile` replaces the rescue table with the policy and status is healthy.
 #     Checked by listing markers and by real connections from the peer namespace with
 #     `nft-geoblock admin probe-tcp` (KR and US sources to port 22 connect, to port 2222 do
@@ -160,6 +163,12 @@ database_digest() {
 x "boot-${variant}-table-absent" 1 nft list table inet geoblock
 chk
 
+# Another sshd than the environment's shim (port 22), for a configuration file to name.
+sshd="${state}/bin/sshd-2222"
+printf '#!/usr/bin/env bash\n# Contract: test shim for sshd -T: port 2222.\necho "port 2222"\n' \
+    > "${sshd}"
+chmod 0755 "${sshd}"
+
 if [[ "${variant}" == corrupt ]]; then
     file="${GEOBLOCK_VAR_DIR}/datasets/${sha}/country-ranges.json"
     chmod u+w "${file}"
@@ -227,6 +236,15 @@ else
     probe private-2222 10.9.9.9 198.18.0.1:2222 True
 fi
 
+if [[ "${variant}" == corrupt ]]; then
+    # An empty variable does not hide the sshd a valid file names.
+    nft delete table inet geoblock || true
+    write_config '[programs]' "sshd = \"${sshd}\""
+    want_ports='[2222]' rescued boot-corrupt-empty-sshd dataset_bundle_invalid GEOBLOCK_SSHD=
+    probe empty-sshd-us-2222 198.18.32.9 198.18.0.1:2222 True
+    probe empty-sshd-us-22 198.18.32.9 198.18.0.1:22 False
+fi
+
 if [[ "${variant}" == invalid ]]; then
     # Every other way the configuration can be refused ends in the same table.
     nft delete table inet geoblock || true
@@ -246,10 +264,6 @@ if [[ "${variant}" == invalid ]]; then
     nft delete table inet geoblock || true
 
     # The ports are those of the configured sshd, never of another one.
-    sshd="${state}/bin/sshd-2222"
-    printf '#!/usr/bin/env bash\n# Contract: test shim for sshd -T: port 2222.\necho "port 2222"\n' \
-        > "${sshd}"
-    chmod 0755 "${sshd}"
     write_config "${good_config[@]}" "log_dir = \"${state}/file-log\"" '[logging]' 'keep_file = 3' \
         '[programs]' "sshd = \"${sshd}\""
     want_ports='[2222]' rescued boot-invalid-file-sshd invalid_config -u GEOBLOCK_SSHD -u GEOBLOCK_LOG_DIR
@@ -266,6 +280,12 @@ if [[ "${variant}" == invalid ]]; then
     probe env-sshd-us-2222 198.18.32.9 198.18.0.1:2222 True
     nft delete table inet geoblock || true
     no_rescue boot-invalid-misplaced-sshd invalid_config paths.sshd -u GEOBLOCK_SSHD
+    write_config "programs = { sshd = \"${sshd}\" }" 'not toml'
+    no_rescue boot-invalid-inline-sshd invalid_config 'sshd of line 1' -u GEOBLOCK_SSHD
+    write_config "[programs] sshd = \"${sshd}\""
+    no_rescue boot-invalid-one-line-sshd invalid_config 'sshd of line 1' -u GEOBLOCK_SSHD
+    write_config $'\xef\xbb\xbf'"programs.sshd = \"${sshd}\"" 'not toml'
+    no_rescue boot-invalid-bom-sshd invalid_config 'sshd of line 1' -u GEOBLOCK_SSHD
     cp "${sshd}" "${state}/bin/loose-sshd"
     chmod 0777 "${state}/bin/loose-sshd"
     write_config "${good_config[@]}" '[programs]' "sshd = \"${state}/bin/loose-sshd\""

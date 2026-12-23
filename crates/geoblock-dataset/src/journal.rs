@@ -20,8 +20,7 @@ use serde_json::Value;
 
 use crate::error::DatasetError;
 use crate::fsutil::{
-    create_dir_all, fsync_dir, hidden_sibling, parent_of, remove_file_if_present, rename,
-    write_synced,
+    create_dir_all, fsync_dir, hidden_sibling, parent_of, remove_file_if_present, replace_file,
 };
 
 /// The journal document.
@@ -131,9 +130,7 @@ pub(crate) fn write(path: &Path, journal: &Journal) -> Result<(), DatasetError> 
     create_dir_all(parent)?;
     let temporary = hidden_sibling(path, &format!(".{}", std::process::id()));
     remove_file_if_present(&temporary)?;
-    write_synced(&temporary, &journal.to_json_bytes()?)?;
-    rename(&temporary, path)?;
-    fsync_dir(parent)
+    replace_file(path, &temporary, &journal.to_json_bytes()?)
 }
 
 /// Oracle `_clear_publication_journal` (publisher: absent is fine) and the store variant

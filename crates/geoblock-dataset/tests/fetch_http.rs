@@ -18,7 +18,10 @@ use common::{Fixture, load_vector};
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use geoblock_core::time::UtcSecond;
-use geoblock_dataset::{DatasetError, HttpMethod, USER_AGENT, UpdateOutcome, UpdateRun, update};
+use geoblock_dataset::{
+    DatasetError, HttpMethod, SourceInfo, USER_AGENT, UpdateOutcome, UpdateRun, Validators,
+    encode_dataset, load_active_bundle, publish, update,
+};
 use geoblock_state::WriterLock;
 
 /// One canned response.
@@ -478,4 +481,75 @@ fn stale_candidates_are_reaped_before_a_download() {
         .collect();
     left.sort();
     assert_eq!(left, ["candidate-new_0002.mmdb.gz", "operator.mmdb"]);
+}
+
+/// Damage the active bundle of `state`.
+fn damage(state: &Fixture, kind: &str) {
+    let bundle = std::fs::canonicalize(&state.settings.dataset_current).expect("bundle");
+    match kind {
+        "ranges" => std::fs::write(bundle.join("country-ranges.json"), b"{").expect("damage"),
+        "metadata" => std::fs::write(bundle.join("dataset-meta.json"), b"{").expect("damage"),
+        _ => std::fs::remove_dir_all(&bundle).expect("damage"),
+    }
+}
+
+/// Publish a dataset other than the served one, with the entity tag `"v0"`.
+fn publish_fixture(state: &mut Fixture) {
+    let old = encode_dataset(common::raw(&[(
+        "KR",
+        &["203.0.113.0/24"],
+        &["2001:db8:1::/48"],
+    )]))
+    .expect("encode");
+    let source = SourceInfo {
+        source_url: "fixture".to_owned(),
+        validators: Validators {
+            etag: Some("\"v0\"".to_owned()),
+            ..Validators::default()
+        },
+        raw_sha256: old.sha256.clone(),
+        compressed_sha256: None,
+        last_check: String::new(),
+    };
+    let lock = WriterLock::acquire(&state.settings, Some(Duration::ZERO)).expect("lock");
+    publish(
+        &state.settings,
+        &mut state.store,
+        &lock,
+        &old,
+        &source,
+        now(),
+    )
+    .expect("publish");
+}
+
+/// A damaged active bundle is what the check does not call unchanged, so the run downloads:
+/// the same file again and a newer one both have to repair the host.
+#[test]
+fn an_update_replaces_a_damaged_active_bundle() {
+    let mut failures = Vec::new();
+    for kind in ["ranges", "metadata", "directory"] {
+        for newer in [false, true] {
+            let server = Server::start();
+            let mut state = Fixture::unlocked("fetch-repair");
+            let settings = state.settings.clone();
+            if newer {
+                publish_fixture(&mut state);
+            } else {
+                let (head, get) = served(&crafted_gz(), "\"v1\"");
+                server.set(head, get);
+                run(&mut state, &server).result.expect("first");
+            }
+            damage(&state, kind);
+            let (head, get) = served(&crafted_gz(), "\"v1\"");
+            server.set(head, get);
+            let repair = run(&mut state, &server);
+            if let Err(error) = &repair.result {
+                failures.push(format!("{kind}, newer={newer}: {error}"));
+            } else if let Err(error) = load_active_bundle(&settings) {
+                failures.push(format!("{kind}, newer={newer}: still damaged: {error}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

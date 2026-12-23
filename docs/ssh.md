@@ -42,7 +42,9 @@ values (client address and port, server address and port) are an established TCP
 - **Checked:** every policy command (`allow`, `block`, `remove`, `allow-all`, `block-all`).
 - **Checked:** the apply of `reconcile`, `update` and `admin boot-restore` when it enforces
   the protected countries for the first time: nothing was ever applied on the host, or
-  `protected_countries` changed since the table in force was built.
+  `protected_countries` changed since the table in force was built. When no readable record of
+  that table exists (it is from 3.0 or the Python implementation), it is taken to protect
+  `KR`, as those did.
 - **Never checked:** any other apply by `reconcile`, `update` or `admin boot-restore` (an
   expired temporary rule, a new dataset, drift, a reboot). Who is logged in never keeps the
   kernel from following the stored policy.
@@ -57,12 +59,30 @@ values (client address and port, server address and port) are an established TCP
 - Refused only when the change is what shuts the session out: a source that the table in
   force already drops (you blocked it on purpose with `--allow-lockout`) does not hold later
   changes back.
-- On a host where nothing is applied yet, every source counts as accepted.
+- The table in force is the one in the kernel, not the stored policy. A policy command is
+  therefore refused too when it would be the first to apply something that is stored already
+  and shuts the session out: a temporary allow that has expired, a dataset published with
+  `update --no-apply`, or a `block` with `--allow-lockout` that was saved but not applied
+  (`saved_not_applied`). Allow the source, or repeat with `--allow-lockout`.
+- Without a table of this tool, and with the rescue table, every source counts as accepted.
+- The table 5.0.1 wrote (layout 3) is judged like one of this version, so the first command
+  after an upgrade is checked too.
+- When the kernel cannot be read (`nft` cannot list the table or look an address up), its
+  table is of any other layout, or the table is gone, another one or has other rules, chains or
+  sets by the end of the check, the stored policy does not stand for it: a session the new table
+  would drop counts as accepted so far. A policy command is then refused, and the message
+  says that the table in force could not be read, and why. The timers and the boot unit see no
+  session, so this never holds them back.
 - Never locked out: sessions from a protected country, from the private networks, and
-  loopback sessions (a loopback source or the host's own address). The dataset is loaded
-  only when a source needs a country lookup.
-- The established session itself always stays open (established connections are accepted
-  first); what the check protects is the next login.
+  loopback sessions (a loopback source or the host's own address). The dataset is consulted
+  only when a source needs a country lookup: its country index file, or its ranges when that
+  file is missing, damaged or cannot stand for them. The answer is the same.
+- The established session itself stays open (established connections are accepted first); what
+  the check protects is the next login. The exception is the first apply on a host where nothing
+  used connection tracking before: the kernel does not know the open sessions then, and drops
+  what a blocked source sends until the host itself has sent something on that connection. The
+  session the command runs in gets the command's output and goes on; an idle one from a blocked
+  source hangs, because its keystrokes never arrive.
 - The check only refuses. It never chooses or changes the protected countries: an address
   seen in a session may be a VPN or a jump host.
 
@@ -70,14 +90,18 @@ values (client address and port, server address and port) are an established TCP
 
 `nft-geoblock doctor` lists the sources of the live sessions with the verdict of the current
 policy (`ssh.sessions`) and reports `ssh_session_blocked` for one that could not log in again.
-When a source cannot be looked up because the active dataset is damaged, `ssh.sessions_error`
-holds the cause and the problem is `ssh_sessions_unknown` (severity `error`): until the dataset
-is repaired every policy command without `--allow-lockout` fails for the same reason.
+When a source cannot be looked up because neither the country index file nor the ranges of the
+active dataset can be used, `ssh.sessions_error` holds the cause and the problem is
+`ssh_sessions_unknown` (severity `error`): until the dataset is
+repaired (`nft-geoblock update` replaces it) every policy command
+without `--allow-lockout` fails for the same reason. Damaged ranges next to an intact index
+file are found by `nft-geoblock doctor --deep` (`dataset_unavailable`).
 
 ## SSH ports and the rescue table
 
 The tool never configures a management port. It asks sshd: the effective ports are the `port`
-and `listenaddress` lines of `sshd -T`.
+and `listenaddress` lines of `sshd -T` (run with `-C` naming a connection, because OpenSSH
+refuses a configuration with `Match LocalPort` without it).
 
 In normal operation SSH needs no special rule: a source is accepted or dropped by its country
 on every port, and the protected countries are always accepted. The ports matter at boot.
@@ -108,8 +132,9 @@ sshd it asks for the ports:
 - None, when the configured one is not a usable program path, or when the file leaves unclear
   which one is meant: `programs` is not a table or holds an unknown key, a key `sshd` stands
   anywhere but directly in `[programs]`, or the file is not TOML and a line begins with the
-  key `sshd` (or `programs.sshd`). Boot then installs nothing and fails. A `GEOBLOCK_SSHD`
-  settles every doubt about the file.
+  key `sshd` (or `programs.sshd`) or sets it in an inline table `programs = { ... }` or
+  behind `[programs]` on the same line; a byte order mark before the first line changes
+  nothing. Boot then installs nothing and fails. A `GEOBLOCK_SSHD` settles every doubt about the file.
 - The built-in `/usr/sbin/sshd`, when neither names one. That is also the case when no file is
   found, when others can write the file, when it is refused for another reason (its owner, its
   size) or cannot be read, and when it is not TOML and has no such line.
@@ -118,6 +143,10 @@ sshd it asks for the ports:
 then `doctor` fails with `invalid_config` like every other command. `nft-geoblock reconcile`
 (the timer runs it about every minute) replaces the rescue table with the policy once the cause
 is fixed.
+
+`sshd -T` fails without the directory `/run/sshd`, which on Debian 12 and Ubuntu only
+`ssh.service` creates, after this unit. The boot unit therefore creates it when it is missing
+(empty, root:root 0755), and leaves it in place when it stops.
 
 When the sshd ports cannot be determined, boot installs nothing and fails, leaving the host
 unfiltered rather than unreachable.

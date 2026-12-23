@@ -2,11 +2,12 @@
 //! Inputs: the process variables (to locate the file), the file's text.
 //! Outputs: `Loaded` (where the file is, whether it exists, its settings lowered into variable
 //! names and values) and `Loaded::variables`, the map `Settings::from_map` and
-//! `geoblock_kernel::Programs::from_map` resolve from: built-in default < file < environment;
+//! `geoblock_kernel::Programs::from_map` resolve from: built-in default < file < environment
+//! (`overrides`: an empty variable of a path or a program counts as unset);
 //! `rescue_variables`, for the boot rescue only, after `load` or what is resolved from it failed.
 //! Location: `GEOBLOCK_CONFIG` when set (the file must then exist); else
 //! `/etc/nft-geoblock/config.toml` when the state directory is the default one (`GEOBLOCK_VAR_DIR`
-//! unset or `/var/lib/nft-geoblock`), else `<GEOBLOCK_VAR_DIR>/config.toml`, so pointing only the
+//! unset, empty or `/var/lib/nft-geoblock`), else `<GEOBLOCK_VAR_DIR>/config.toml`, so pointing only the
 //! state directory elsewhere (a test, a harness, a second instance) never reads the host's
 //! `/etc`. Without `GEOBLOCK_CONFIG` an absent file means "every default".
 //! Invariants: parsing is strict: an unknown table or key, a value of the wrong type, an
@@ -23,8 +24,9 @@
 //! nothing. What leaves unclear which sshd a trusted file means is an error, because no other
 //! sshd may be asked for the ports to keep open: an invalid `programs.sshd`, `programs` that is
 //! no table or holds an unknown key, a key `sshd` anywhere but there, and in a file that is not TOML
-//! a line that sets `sshd` or `programs.sshd`. A `GEOBLOCK_SSHD` that is not empty settles it,
-//! and then none of these is an error.
+//! a line that sets `sshd` or `programs.sshd` (also in an inline table `programs = { ... }`,
+//! behind `[programs]` on the same line, or after a byte order mark). A `GEOBLOCK_SSHD` that is
+//! not empty settles it, and then none of these is an error.
 //! Must not: read the environment itself, resolve settings (that is `Settings::from_map`),
 //! write anything.
 
@@ -206,6 +208,13 @@ pub const KEYS: [Key; 25] = [
 pub fn rescue_keys() -> impl Iterator<Item = &'static Key> {
     KEYS.iter()
         .filter(|key| matches!(key.table, "paths" | "programs"))
+}
+
+/// Whether the process variable `var` with `value` overrides the file: an empty one names no
+/// path and no program, so it counts as unset.
+#[must_use]
+pub fn overrides(var: &str, value: &str) -> bool {
+    !value.is_empty() || !rescue_keys().any(|key| key.var == var)
 }
 
 /// The two sanity keys of `code` with their variables: `dataset.sanity.<CC>.min_ipv4_ranges`
@@ -464,8 +473,6 @@ impl ConfigFile {
 pub struct Loaded {
     /// Where the file is looked for.
     pub path: PathBuf,
-    /// The path was named by `GEOBLOCK_CONFIG`.
-    pub explicit: bool,
     /// The file exists (and was valid).
     pub present: bool,
     pub file: ConfigFile,
@@ -478,21 +485,10 @@ impl Loaded {
         let mut merged = self.file.variables.clone();
         merged.extend(
             env.iter()
+                .filter(|(name, value)| overrides(name, value))
                 .map(|(name, value)| (name.clone(), value.clone())),
         );
         merged
-    }
-
-    /// Where the value of `var` comes from.
-    #[must_use]
-    pub fn source(&self, env: &BTreeMap<String, String>, var: &str) -> Source {
-        if env.contains_key(var) {
-            Source::Env
-        } else if self.file.variables.contains_key(var) {
-            Source::File
-        } else {
-            Source::Default
-        }
     }
 }
 
@@ -502,7 +498,8 @@ pub fn locate(env: &BTreeMap<String, String>) -> (PathBuf, bool) {
     if let Some(path) = env.get(CONFIG_VAR).filter(|path| !path.is_empty()) {
         return (PathBuf::from(path), true);
     }
-    let path = match env.get("GEOBLOCK_VAR_DIR").map(PathBuf::from) {
+    let var_dir = env.get("GEOBLOCK_VAR_DIR").filter(|path| !path.is_empty());
+    let path = match var_dir.map(Path::new) {
         Some(var_dir) if var_dir != Path::new(DEFAULT_VAR_DIR) => var_dir.join(CONFIG_FILE_NAME),
         _ => PathBuf::from(DEFAULT_CONFIG_PATH),
     };
@@ -580,7 +577,6 @@ pub fn load(env: &BTreeMap<String, String>) -> Result<Loaded, StateError> {
     };
     Ok(Loaded {
         path,
-        explicit,
         present: content.is_some(),
         file,
     })
@@ -631,23 +627,33 @@ fn check_sshd(document: &Table) -> Result<(), String> {
 }
 
 /// Whether `line`, of a file that is not TOML, begins with the key `sshd` or `programs.sshd`,
-/// each part bare or quoted, and a blank or `=` after it.
+/// each part bare or quoted, and a blank or `=` after it, or gives `programs` such a key
+/// `sshd` in an inline table or behind `[programs]`.
 fn sets_sshd(line: &str) -> bool {
     const BLANKS: [char; 2] = [' ', '\t'];
-    let part = |text: &str, name: &str| -> Option<String> {
+    /// What follows the key `name` at the start of `text`, without the blanks around it.
+    fn after<'a>(text: &'a str, name: &str) -> Option<&'a str> {
         ["", "\"", "'"].iter().find_map(|quote| {
-            text.strip_prefix(&format!("{quote}{name}{quote}"))
-                .map(str::to_owned)
+            text.trim_start_matches(BLANKS)
+                .strip_prefix(quote)?
+                .strip_prefix(name)?
+                .strip_prefix(quote)
         })
+    }
+    let is_sshd =
+        |text: &str| after(text, "sshd").is_some_and(|rest| rest.starts_with([' ', '\t', '=']));
+    let header = line.trim_start_matches(BLANKS).strip_prefix('[');
+    if let Some(rest) = header.and_then(|text| after(text, "programs")) {
+        let rest = rest.trim_start_matches(BLANKS).strip_prefix(']');
+        return rest.is_some_and(is_sshd);
+    }
+    let Some(rest) = after(line, "programs").map(|rest| rest.trim_start_matches(BLANKS)) else {
+        return is_sshd(line);
     };
-    let line = line.trim_start_matches(BLANKS);
-    let key = part(line, "programs")
-        .and_then(|rest| {
-            let name = rest.trim_start_matches(BLANKS).strip_prefix('.')?;
-            Some(name.trim_start_matches(BLANKS).to_owned())
-        })
-        .unwrap_or_else(|| line.to_owned());
-    part(&key, "sshd").is_some_and(|rest| rest.starts_with([' ', '\t', '=']))
+    match rest.strip_prefix('.') {
+        Some(name) => is_sshd(name),
+        None => rest.starts_with('=') && rest.split(['{', ',']).skip(1).any(is_sshd),
+    }
 }
 
 /// What the boot rescue can use of the file `env` locates (see the module contract): the
@@ -670,6 +676,8 @@ pub fn rescue_variables(
         Ok(document) => document,
         Err(message) => {
             let text = String::from_utf8_lossy(&content);
+            // TOML allows a byte order mark at the start.
+            let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
             return match text.lines().position(sets_sshd) {
                 Some(index) if !sshd_is_set => Err(invalid_config(
                     &path,
@@ -707,7 +715,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::{
-        ConfigFile, KEYS, Kind, MAX_CONFIG_BYTES, Source, load, locate, refusal, rescue_keys,
+        ConfigFile, KEYS, Kind, MAX_CONFIG_BYTES, load, locate, refusal, rescue_keys,
         rescue_variables,
     };
     use crate::error::Code;
@@ -1019,7 +1027,8 @@ systemctl = "/opt/bin/systemctl"
             ]),
             (PathBuf::from("/c.toml"), true)
         );
-        assert_eq!(path(&[("GEOBLOCK_CONFIG", "")]), (etc, false));
+        assert_eq!(path(&[("GEOBLOCK_CONFIG", "")]), (etc.clone(), false));
+        assert_eq!(path(&[("GEOBLOCK_VAR_DIR", "")]), (etc, false));
     }
 
     #[test]
@@ -1032,14 +1041,9 @@ systemctl = "/opt/bin/systemctl"
 
         // No file: every default.
         let loaded = load(&env).unwrap();
-        assert!(!loaded.present && !loaded.explicit);
+        assert!(!loaded.present);
         assert_eq!(loaded.path, var.join("config.toml"));
         assert_eq!(loaded.variables(&env), env);
-        assert_eq!(loaded.source(&env, "GEOBLOCK_VAR_DIR"), Source::Env);
-        assert_eq!(
-            loaded.source(&env, "GEOBLOCK_PROTECTED_COUNTRIES"),
-            Source::Default
-        );
 
         write_config(
             &var.join("config.toml"),
@@ -1052,12 +1056,6 @@ systemctl = "/opt/bin/systemctl"
         assert_eq!(settings.protected.iter().next().unwrap().as_str(), "US");
         assert!((settings.reconcile_deep_interval - 60.0).abs() < 1e-9);
         assert_eq!(settings.var_dir, var, "the environment wins over the file");
-        assert_eq!(
-            loaded.source(&env, "GEOBLOCK_PROTECTED_COUNTRIES"),
-            Source::File
-        );
-        assert_eq!(loaded.source(&env, "GEOBLOCK_VAR_DIR"), Source::Env);
-        assert_eq!(loaded.source(&env, "GEOBLOCK_LOG_DIR"), Source::Default);
 
         let mut env = env;
         env.insert("GEOBLOCK_PROTECTED_COUNTRIES".to_owned(), "JP".to_owned());
@@ -1068,10 +1066,25 @@ systemctl = "/opt/bin/systemctl"
         let settings = Settings::from_map(&loaded.variables(&env)).unwrap();
         assert_eq!(settings.protected.iter().next().unwrap().as_str(), "JP");
         assert!((settings.reconcile_deep_interval - 5.0).abs() < 1e-9);
-        assert_eq!(
-            loaded.source(&env, "GEOBLOCK_PROTECTED_COUNTRIES"),
-            Source::Env
-        );
+    }
+
+    #[test]
+    fn every_number_of_seconds_the_file_accepts_is_a_usable_lock_timeout() {
+        for (seconds, endless) in [
+            ("0", false),
+            ("9223372036854775807", false),
+            ("1e20", true),
+            ("1e300", true),
+        ] {
+            let text = format!("[reconcile]\nlock_timeout = {seconds}\n");
+            let file = ConfigFile::parse(&text).unwrap();
+            let settings = Settings::from_map(file.variables()).unwrap();
+            assert_eq!(
+                settings.reconcile_lock_timeout.is_none(),
+                endless,
+                "{seconds}"
+            );
+        }
     }
 
     #[test]
@@ -1182,6 +1195,11 @@ systemctl = "/opt/bin/systemctl"
                 &BTreeMap::new(),
             ),
             (
+                format!("{paths}[ programs ]\tsshd = \"/opt/sshd\"\n"),
+                "the file is not TOML, so the sshd of line 3 is unclear",
+                &BTreeMap::new(),
+            ),
+            (
                 format!("{paths}[programs]\n \t\"sshd\"\t/opt/sshd\n"),
                 not_toml,
                 &BTreeMap::new(),
@@ -1213,6 +1231,38 @@ systemctl = "/opt/bin/systemctl"
     }
 
     #[test]
+    fn a_line_that_sets_programs_sshd_is_seen_in_every_spelling() {
+        let dir = TempDir::new("config-rescue-spelling");
+        let file = dir.path().join("config.toml");
+        let env = map(&[("GEOBLOCK_CONFIG", &file.display().to_string())]);
+        for (line, sets) in [
+            ("programs = { sshd = \"/opt/sshd\" }", true),
+            (
+                "\"programs\"={nft = \"/opt/nft\",'sshd'=\"/opt/sshd\"}",
+                true,
+            ),
+            ("\u{feff}programs.sshd = \"/opt/sshd\"", true),
+            // The nearest lines that do not name an sshd.
+            ("programs = { nft = \"/opt/sshd\" }", false),
+            ("\u{feff}programs.nft = \"/opt/sshd\"", false),
+        ] {
+            // Alone the line is TOML and means what it says ...
+            write_config(&file, &format!("{line}\n"));
+            let variables = rescue_variables(&env).unwrap();
+            assert_eq!(variables.contains_key("GEOBLOCK_SSHD"), sets, "{line:?}");
+            // ... and in a file that is not TOML it leaves unclear which sshd is meant.
+            write_config(&file, &format!("{line}\nnot toml\n"));
+            match rescue_variables(&env) {
+                Ok(variables) => assert!(!sets && variables.is_empty(), "{line:?}"),
+                Err(error) => {
+                    assert!(sets, "{line:?}: {error}");
+                    assert!(error.to_string().contains("the sshd of line 1"), "{error}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn the_boot_rescue_takes_nothing_from_a_file_it_cannot_trust_or_parse() {
         let dir = TempDir::new("config-rescue-none");
         let file = dir.path().join("config.toml");
@@ -1229,7 +1279,8 @@ systemctl = "/opt/bin/systemctl"
         nothing("writable by others");
         write_config(
             &file,
-            "[programs\n# sshd = \"/opt/sshd\"\nsshd_config = \"/x\"\nnft = \"/opt/sshd\"\n",
+            "[programs\n# sshd = \"/opt/sshd\"\nsshd_config = \"/x\"\nnft = \"/opt/sshd\"\n\
+             [programs] nft = \"/opt/sshd\"\n",
         );
         nothing("not TOML, and no line sets sshd");
         let padding = "#".repeat(usize::try_from(MAX_CONFIG_BYTES).unwrap());

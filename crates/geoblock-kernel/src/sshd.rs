@@ -1,5 +1,6 @@
 //! Contract: effective SSH listener ports, ported from the oracle's `ssh.py`.
-//! Inputs: `sshd -T` output (pure parser), or `Programs` to run `sshd -T`.
+//! Inputs: `sshd -T` output (pure parser), or `Programs` to run `sshd -T` (with
+//! `-C` naming a connection, see `CONNECTION`).
 //! Outputs: `ManagementPorts` (sorted, de-duplicated, never empty) from `port` and
 //! `listenaddress` lines.
 //! Invariants: same accept/reject decisions and messages as `parse_effective_ssh_ports`:
@@ -183,13 +184,23 @@ pub fn parse_effective_ssh_ports(text: &str) -> Result<ManagementPorts, KernelEr
         .ok_or_else(|| invalid("effective sshd configuration has no TCP port"))
 }
 
+/// The connection `sshd -T` is told to judge `Match` blocks for. Without it OpenSSH refuses a
+/// configuration with `Match LocalPort`; `Port` and `ListenAddress` cannot stand in a `Match`
+/// block, so the ports are the same for every connection.
+const CONNECTION: &str = "user=root,host=localhost,addr=127.0.0.1,laddr=127.0.0.1,lport=22";
+
 /// Runs `sshd -T` and parses its ports.
 ///
 /// # Errors
 /// `ProgramMissing`/`Timeout`/`Io` from running sshd; `SshConfig` when it exits non-zero or its
 /// output is malformed.
 pub fn effective_ports(programs: &Programs) -> Result<ManagementPorts, KernelError> {
-    let output = exec::run(&programs.sshd, &["-T"], None, SSHD_TIMEOUT)?;
+    let output = exec::run(
+        &programs.sshd,
+        &["-T", "-C", CONNECTION],
+        None,
+        SSHD_TIMEOUT,
+    )?;
     if !output.success() {
         let source = if output.stderr.is_empty() {
             &output.stdout
@@ -242,6 +253,28 @@ mod tests {
                 ),
             }
         }
+    }
+
+    /// What OpenSSH 8.9 to 10.6 does with a `Match LocalPort` block: `sshd -T` fails unless
+    /// `-C` describes a connection (`tests/install/boot-rescue.sh` asks real ones).
+    #[test]
+    fn a_match_on_the_local_port_does_not_hide_the_ports() {
+        use std::os::unix::fs::PermissionsExt;
+        let sshd =
+            std::env::temp_dir().join(format!("geoblock-kernel-sshd-match-{}", std::process::id()));
+        std::fs::write(
+            &sshd,
+            "#!/bin/sh\nfor a in \"$@\"; do case $a in *lport=*) echo 'port 22'; echo 'port 2222'; \
+             exit 0;; esac; done\necho \"'Match LocalPort' in configuration but 'lport' not in \
+             connection test specification.\" >&2\nexit 255\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&sshd, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut programs = Programs::from_map(&std::collections::BTreeMap::new()).unwrap();
+        programs.sshd = sshd.clone();
+        let ports = effective_ports(&programs);
+        std::fs::remove_file(&sshd).unwrap();
+        assert_eq!(ports.unwrap().as_slice(), [22, 2222]);
     }
 
     #[test]

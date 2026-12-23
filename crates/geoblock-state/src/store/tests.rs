@@ -195,9 +195,7 @@ fn schema_initialization_is_atomic() {
 fn invalid_persisted_expiry_is_rejected_on_open_and_on_migration() {
     let dir = TempDir::new("store-badexp");
     let (mut store, path) = fixture(&dir);
-    store
-        .apply(&[allow_override("KR", FUTURE)], at(NOW), None)
-        .unwrap();
+    store.apply(&[allow_override("KR", FUTURE)], None).unwrap();
     drop(store);
     raw(&path)
         .execute_batch("UPDATE overrides SET expires_at='tomorrow'")
@@ -245,13 +243,10 @@ fn permanent_policy_supersedes_a_temporary_override() {
                 expires_at: at(FUTURE),
                 reason: "maintenance".to_owned(),
             }],
-            at(NOW),
             None,
         )
         .unwrap();
-    let outcome = store
-        .apply(&[Mutation::SetAllow(cc("US"))], at(NOW), None)
-        .unwrap();
+    let outcome = store.apply(&[Mutation::SetAllow(cc("US"))], None).unwrap();
     assert_eq!((outcome.policies, outcome.overrides), (1, 1));
     let snapshot = store.snapshot().unwrap();
     assert!(snapshot.overrides.is_empty());
@@ -269,7 +264,6 @@ fn apply_bumps_once_checks_the_revision_and_rolls_back_everything_on_failure() {
     let outcome = store
         .apply(
             &[Mutation::SetAllow(cc("US")), allow_override("CN", FUTURE)],
-            at(NOW),
             Some(start),
         )
         .unwrap();
@@ -279,7 +273,7 @@ fn apply_bumps_once_checks_the_revision_and_rolls_back_everything_on_failure() {
     );
     assert_eq!(store.revision().unwrap(), start + 1);
 
-    let error = store.apply(&[], at(NOW), Some(start)).unwrap_err();
+    let error = store.apply(&[], Some(start)).unwrap_err();
     assert_eq!(
         error,
         crate::StateError::RevisionConflict {
@@ -288,7 +282,7 @@ fn apply_bumps_once_checks_the_revision_and_rolls_back_everything_on_failure() {
         }
     );
     // An empty successful operation still bumps (oracle rule).
-    let outcome = store.apply(&[], at(NOW), None).unwrap();
+    let outcome = store.apply(&[], None).unwrap();
     assert_eq!(outcome.revision_new, start + 2);
 
     let before = store.snapshot().unwrap();
@@ -299,7 +293,6 @@ fn apply_bumps_once_checks_the_revision_and_rolls_back_everything_on_failure() {
                 Mutation::ClearOverrides,
                 Mutation::SetAllow(cc("ZZ")),
             ],
-            at(NOW),
             None,
         )
         .unwrap_err();
@@ -327,12 +320,12 @@ fn writes_require_catalog_countries_but_removals_do_not() {
             .unwrap(),
         ),
     ] {
-        let error = store.apply(&[mutation], at(NOW), None).unwrap_err();
+        let error = store.apply(&[mutation], None).unwrap_err();
         assert_eq!(error.code(), Code::UnknownCountry);
     }
     assert_eq!(store.revision().unwrap(), start);
     let outcome = store
-        .apply(&[Mutation::RemovePolicy(cc("ZZ"))], at(NOW), None)
+        .apply(&[Mutation::RemovePolicy(cc("ZZ"))], None)
         .unwrap();
     assert_eq!(outcome.policies, 0);
 }
@@ -364,14 +357,13 @@ fn a_refused_check_rolls_the_whole_operation_back() {
     ];
     // The check sees the rows as they would be committed, with the bumped revision.
     let mut seen = None;
-    let refused: Result<_, StateError> =
-        store.apply_checked(&mutations, at(NOW), None, |snapshot| {
-            seen = Some(snapshot);
-            Err(StateError::InvalidSetting {
-                name: "refused".to_owned(),
-                value: String::new(),
-            })
-        });
+    let refused: Result<_, StateError> = store.apply_checked(&mutations, None, |snapshot| {
+        seen = Some(snapshot);
+        Err(StateError::InvalidSetting {
+            name: "refused".to_owned(),
+            value: String::new(),
+        })
+    });
     assert_eq!(refused.unwrap_err().code(), Code::InvalidSetting);
     let seen = seen.unwrap();
     assert_eq!(seen.revision, before.revision + 1);
@@ -379,8 +371,7 @@ fn a_refused_check_rolls_the_whole_operation_back() {
     assert_eq!(seen.policies.get(&cc("CN")), Some(&Action::Allow));
     assert_eq!(store.snapshot().unwrap(), before, "nothing was stored");
 
-    let accepted: Result<_, StateError> =
-        store.apply_checked(&mutations, at(NOW), None, |_| Ok(()));
+    let accepted: Result<_, StateError> = store.apply_checked(&mutations, None, |_| Ok(()));
     assert_eq!(accepted.unwrap().revision_new, before.revision + 1);
     assert_eq!(store.snapshot().unwrap(), seen);
 }
@@ -396,7 +387,6 @@ fn replace_policies_and_override_kinds_count_like_the_oracle() {
                 allow_override("US", PAST),
                 allow_override("CN", FUTURE),
             ],
-            at(NOW),
             None,
         )
         .unwrap();
@@ -412,25 +402,15 @@ fn replace_policies_and_override_kinds_count_like_the_oracle() {
     let outcome = store
         .apply(
             &[
-                Mutation::DeleteExpiredOverrides,
-                Mutation::RemoveOverride { id: 1 },
-                Mutation::RemoveOverride { id: 99 },
                 Mutation::RemoveOverrides(cc("CN")),
+                Mutation::ClearOverrides,
                 Mutation::ReplacePolicies(map),
                 Mutation::RemovePolicy(cc("US")),
             ],
-            at(NOW),
             None,
         )
         .unwrap();
-    assert_eq!(
-        (
-            outcome.policies,
-            outcome.overrides,
-            outcome.expired_overrides
-        ),
-        (4, 2, 1)
-    );
+    assert_eq!((outcome.policies, outcome.overrides), (4, 3));
     let snapshot = store.snapshot().unwrap();
     assert_eq!(
         snapshot.policies,
@@ -446,7 +426,6 @@ fn delete_expired_overrides_bumps_only_when_something_expired() {
     store
         .apply(
             &[allow_override("US", PAST), allow_override("CN", NOW)],
-            at(NOW),
             None,
         )
         .unwrap();
@@ -465,7 +444,6 @@ fn catalog_replacement_bumps_only_on_identity_change_and_keeps_orphaned_intent()
     store
         .apply(
             &[Mutation::SetAllow(cc("US")), allow_override("CN", FUTURE)],
-            at(NOW),
             None,
         )
         .unwrap();
@@ -532,9 +510,7 @@ fn undecodable_rows_are_errors_not_dropped() {
 fn ensure_protected_policies_materialises_kr_once() {
     let dir = TempDir::new("store-protect");
     let (mut store, _) = fixture(&dir);
-    store
-        .apply(&[allow_override("KR", FUTURE)], at(NOW), None)
-        .unwrap();
+    store.apply(&[allow_override("KR", FUTURE)], None).unwrap();
     let revision = store.revision().unwrap();
     assert_eq!(store.ensure_protected_policies(&kr()).unwrap(), [KR]);
     assert_eq!(store.revision().unwrap(), revision + 1);
@@ -548,9 +524,7 @@ fn ensure_protected_policies_materialises_kr_once() {
     assert_eq!(store.revision().unwrap(), revision + 1);
 
     store.replace_countries(&catalog(&[("US", 1, 1)])).unwrap();
-    store
-        .apply(&[Mutation::RemovePolicy(KR)], at(NOW), None)
-        .unwrap();
+    store.apply(&[Mutation::RemovePolicy(KR)], None).unwrap();
     assert!(
         store.ensure_protected_policies(&kr()).unwrap().is_empty(),
         "KR not in catalog"
@@ -568,7 +542,6 @@ fn snapshot_orders_catalog_and_overrides() {
                 allow_override("CN", PAST),
                 allow_override("US", NOW),
             ],
-            at(NOW),
             None,
         )
         .unwrap();
@@ -618,10 +591,7 @@ fn read_only_store_reads_and_refuses_writes() {
     drop(store);
     let mut reader = Store::open_read_only_at(&path).unwrap();
     assert_eq!(reader.snapshot().unwrap().catalog.counts.len(), 3);
-    assert_eq!(
-        reader.apply(&[], at(NOW), None).unwrap_err().code(),
-        Code::Sqlite
-    );
+    assert_eq!(reader.apply(&[], None).unwrap_err().code(), Code::Sqlite);
 }
 
 #[test]

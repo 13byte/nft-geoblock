@@ -3,10 +3,13 @@
 //! Outputs: `ProbeResult` (connected, first banner line, whether it matched, error, elapsed).
 //! Invariants: never fails (errors are reported in the result); the whole probe (connect and
 //! banner read) is bounded by `timeout`; the banner is read only when a prefix is expected;
-//! without a prefix `matched` equals `connected`.
+//! without a prefix `matched` equals `connected`. A banner ends at a line end, at the end of the
+//! stream or after `BANNER_LIMIT` bytes; a server that greets without a line end and waits is
+//! read until `timeout`, and what it sent is the banner. A read that fails after bytes arrived
+//! keeps them and reports the failure in `error` too.
 //! Must not: send any bytes to the target.
 
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
 
@@ -42,32 +45,56 @@ fn connect(
     Ok(socket.into())
 }
 
-/// Reads up to the first newline (or `BANNER_LIMIT` bytes) before `deadline`.
-fn read_banner(stream: &mut TcpStream, deadline: Instant) -> std::io::Result<String> {
+fn timed_out(error: &std::io::Error) -> bool {
+    matches!(error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock)
+}
+
+/// Reads up to the first newline (or `BANNER_LIMIT` bytes) before `deadline`: the first line,
+/// `None` when nothing arrived, and the error that ended the reading, if any. Running out of time
+/// is one only when nothing arrived.
+fn read_banner(
+    stream: &mut TcpStream,
+    deadline: Instant,
+) -> (Option<String>, Option<std::io::Error>) {
     let mut banner = Vec::new();
     let mut chunk = [0_u8; 128];
+    let mut failure = None;
     while banner.len() < BANNER_LIMIT && !banner.contains(&b'\n') {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::TimedOut,
-                "banner read timed out",
-            ));
+        match read_before(stream, &mut chunk, deadline) {
+            Ok(0) => break,
+            Ok(read) => banner.extend_from_slice(&chunk[..read]),
+            Err(error) if banner.is_empty() => return (None, Some(error)),
+            Err(error) => {
+                failure = Some(error).filter(|error| !timed_out(error));
+                break;
+            }
         }
-        stream.set_read_timeout(Some(remaining))?;
-        let read = stream.read(&mut chunk)?;
-        if read == 0 {
-            break;
-        }
-        banner.extend_from_slice(&chunk[..read]);
     }
     let line = banner
         .split(|byte| *byte == b'\n')
         .next()
         .unwrap_or_default();
-    Ok(String::from_utf8_lossy(line)
+    let line = String::from_utf8_lossy(line)
         .trim_end_matches('\r')
-        .to_owned())
+        .to_owned();
+    (Some(line), failure)
+}
+
+/// One read that waits until `deadline` at most.
+fn read_before(
+    stream: &mut TcpStream,
+    chunk: &mut [u8],
+    deadline: Instant,
+) -> std::io::Result<usize> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(std::io::Error::new(
+            ErrorKind::TimedOut,
+            "banner read timed out",
+        ));
+    }
+    stream.set_read_timeout(Some(remaining))?;
+    stream.read(chunk)
 }
 
 fn elapsed_ms(started: Instant) -> u64 {
@@ -105,21 +132,15 @@ pub fn tcp_probe(
             elapsed_ms: elapsed_ms(started),
         };
     };
-    match read_banner(&mut stream, deadline) {
-        Ok(banner) => ProbeResult {
-            connected: true,
-            matched: banner.starts_with(prefix),
-            banner: Some(banner),
-            error: None,
-            elapsed_ms: elapsed_ms(started),
-        },
-        Err(error) => ProbeResult {
-            connected: true,
-            banner: None,
-            matched: false,
-            error: Some(error.to_string()),
-            elapsed_ms: elapsed_ms(started),
-        },
+    let (banner, error) = read_banner(&mut stream, deadline);
+    ProbeResult {
+        connected: true,
+        matched: banner
+            .as_ref()
+            .is_some_and(|banner| banner.starts_with(prefix)),
+        banner,
+        error: error.map(|error| error.to_string()),
+        elapsed_ms: elapsed_ms(started),
     }
 }
 
@@ -147,6 +168,29 @@ mod tests {
         let result = tcp_probe(None, target, Duration::from_secs(5), Some("SSH-2.0-"));
         assert!(result.connected && result.matched, "{result:?}");
         assert_eq!(result.banner.as_deref(), Some("SSH-2.0-OpenSSH_9.9"));
+    }
+
+    #[test]
+    fn a_banner_without_a_newline_matches_by_its_prefix() {
+        // The server greets without a line end and then waits for the client.
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let target = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream.write_all(b"login: ").unwrap();
+                // Returns when the probe closes the connection.
+                assert_eq!(stream.read(&mut [0_u8; 1]).unwrap(), 0);
+            }
+        });
+        let probe = |prefix| tcp_probe(None, target, Duration::from_secs(1), Some(prefix));
+        let (login, ssh) = (probe("login:"), probe("SSH-"));
+        server.join().unwrap();
+        assert!(login.connected && login.matched, "{login:?}");
+        assert_eq!(login.banner.as_deref(), Some("login: "));
+        assert_eq!(login.error, None);
+        assert!(ssh.connected && !ssh.matched, "{ssh:?}");
+        assert_eq!(ssh.banner, login.banner);
     }
 
     #[test]

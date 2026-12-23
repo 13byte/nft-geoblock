@@ -1,9 +1,10 @@
 //! Contract: `boot_restore` in a private namespace. Table absent: any failure on the way to a
-//! policy table (missing database, missing dataset, leftover install transaction) installs
-//! the rescue table and succeeds degraded; a busy writer lock installs nothing. Table present:
+//! policy table (missing database, missing dataset, leftover install transaction, a full apply
+//! the kernel refuses) installs the rescue table and succeeds degraded; a busy writer lock installs nothing. Table present:
 //! a failure leaves it untouched and returns the error. A working state replaces the rescue
 //! table with the policy. Unknown sshd ports install nothing and fail the boot. A failure after
-//! the full apply committed keeps the committed table. A first apply that would lock out a
+//! the full apply committed keeps the committed table, also with an `nft` that cannot list the
+//! table at all. A first apply that would lock out a
 //! live SSH session installs nothing at all (neither the policy nor the rescue table); once a
 //! table was applied, a boot never looks at sessions. `boot_rescue` (the configuration could
 //! not be loaded; the context comes from the invalid file and the environment): the same rescue
@@ -30,7 +31,7 @@ use geoblock_kernel::sessions::SshSession;
 use geoblock_kernel::sessions::fixture::write_live;
 
 use crate::reconcile::DATASET_A;
-use crate::support::{Env, HOST4, Hook, at, enabled, listen, reachable, sh};
+use crate::support::{Env, HOST4, at, enabled, listen, reachable, sh};
 
 fn boot(env: &Env) -> Result<BootReport, OpsError> {
     boot_with(env, &env.ctx)
@@ -211,13 +212,11 @@ fn rescue_when_absent_and_untouched_when_present() {
     // (f) Absent table, the full apply commits, then reading it back fails: the committed
     // table is kept (no rescue over it) and the error returned.
     let real_nft = sh("command -v nft").trim().to_owned();
-    let applied = env.dir.join("applied");
     let shim = env.dir.join("bin/nft-list-fails");
     std::fs::write(
         &shim,
         format!(
-            "#!/bin/bash\nfor a in \"$@\"; do [[ $a == -f ]] && {{ touch {applied}; exec {real_nft} \"$@\"; }}; done\n[[ -e {applied} ]] && {{ echo 'shim: list fails after apply' >&2; exit 1; }}\nexec {real_nft} \"$@\"\n",
-            applied = applied.display(),
+            "#!/bin/bash\n{real_nft} list table inet geoblock >/dev/null 2>&1 && {{ echo 'shim: list fails after apply' >&2; exit 1; }}\nexec {real_nft} \"$@\"\n",
         ),
     )
     .unwrap();
@@ -234,6 +233,43 @@ fn rescue_when_absent_and_untouched_when_present() {
         listing.text
     );
     assert!(reachable("198.18.16.10"));
+    assert_eq!(foreign_view(ctx, false).unwrap(), foreign);
+
+    // (g) Absent table, the kernel refuses the full apply: the rescue table, then the policy
+    // once the kernel takes it.
+    drop_table();
+    env.refuse_applies(true);
+    let refused = boot(&env).unwrap();
+    env.refuse_applies(false);
+    assert_rescue(ctx, &refused, "netlink_error");
+    assert!(refused.detail.contains("chain early"), "{}", refused.detail);
+    assert!(reachable("10.1.2.3") && !reachable("198.18.16.10"));
+    assert_eq!(foreign_view(ctx, false).unwrap(), foreign);
+    assert_eq!(boot(&env).unwrap().mode, ApplyMode::Full);
+    assert!(reachable("198.18.16.10"));
+    assert_eq!(foreign_view(ctx, false).unwrap(), foreign);
+
+    // (h) An nft that runs but can never list the owned table: the boot fails, with the policy
+    // table installed and not an unfiltered host.
+    drop_table();
+    let shim = env.dir.join("bin/nft-never-lists");
+    std::fs::write(
+        &shim,
+        format!(
+            "#!/bin/bash\n[[ \"$*\" == *'list table inet geoblock'* ]] && {{ echo 'shim: no listing' >&2; exit 1; }}\nexec {real_nft} \"$@\"\n",
+        ),
+    )
+    .unwrap();
+    sh(&format!("chmod 0755 {}", shim.display()));
+    let mut unlisted = ctx.clone();
+    unlisted.programs.nft = shim;
+    let failed = boot_with(&env, &unlisted).unwrap_err();
+    assert_ne!(failed.code(), Code::RescueFailed, "{failed}");
+    assert!(failed.to_string().contains("no listing"), "{failed}");
+    let listing = nft::list_owned(&ctx.programs).unwrap().unwrap();
+    let markers = nft::markers(&listing.text);
+    assert!(!markers.rescue && markers.dataset_sha256.is_some());
+    assert!(reachable("198.18.16.10") && !reachable("198.18.32.10"));
     assert_eq!(foreign_view(ctx, false).unwrap(), foreign);
     eprintln!("ok: rescue paths, busy writer, untouched present table, restore over rescue");
     let _ = std::fs::remove_dir_all(&env.dir);
@@ -291,16 +327,13 @@ fn a_boot_without_a_configuration_installs_the_rescue_table_only() {
 
     // A table that appears between the first look and the lock belongs to another writer.
     let seen = env.dir.join("seen");
-    env.hook(
-        Hook::OnOwnedList,
-        &format!(
-            "if [[ -e {seen} ]]; then {nft} add table inet geoblock; else touch {seen}; fi\n",
-            seen = seen.display(),
-            nft = env.real_nft,
-        ),
-    );
+    env.hook(&format!(
+        "if [[ -e {seen} ]]; then {nft} add table inet geoblock; else touch {seen}; fi\n",
+        seen = seen.display(),
+        nft = env.real_nft,
+    ));
     let raced = boot_unconfigured(&env, &ctx);
-    env.unhook(Hook::OnOwnedList);
+    env.unhook();
     assert_eq!(raced.unwrap_err().code(), invalid);
     let listing = nft::list_owned(&ctx.programs).unwrap().unwrap();
     assert!(!nft::markers(&listing.text).rescue, "{}", listing.text);

@@ -21,7 +21,7 @@ fn classes_follow_the_contract() {
         path: PathBuf::from("/tmp/x"),
         holder_pid: Some(42),
     });
-    assert_eq!(busy.class(), ErrorClass::Busy);
+    assert_eq!(busy.code().class(), ErrorClass::Busy);
     assert_eq!(busy.detail()["holder_pid"], json!(42));
     let cases = [
         (
@@ -98,12 +98,13 @@ fn classes_follow_the_contract() {
         (
             OpsError::SshLockout {
                 sessions: Vec::new(),
+                unread: None,
             },
             ErrorClass::Precondition,
         ),
     ];
     for (error, class) in cases {
-        assert_eq!(error.class(), class, "{}", error.code().as_str());
+        assert_eq!(error.code().class(), class, "{}", error.code().as_str());
     }
 }
 
@@ -116,6 +117,7 @@ fn a_lockout_refusal_names_the_sessions_and_both_ways_out() {
     };
     let error = OpsError::SshLockout {
         sessions: vec![session("203.0.113.5", Some("US"))],
+        unread: None,
     };
     assert_eq!(error.code().as_str(), "ssh_lockout");
     assert_eq!(
@@ -141,6 +143,7 @@ fn a_lockout_refusal_names_the_sessions_and_both_ways_out() {
             session("2001:db8::7", Some("JP")),
             session("203.0.113.9", Some("US")),
         ],
+        unread: None,
     };
     let text = error.to_string();
     assert!(
@@ -153,12 +156,37 @@ fn a_lockout_refusal_names_the_sessions_and_both_ways_out() {
     );
     let error = OpsError::SshLockout {
         sessions: vec![session("198.18.0.1", None)],
+        unread: None,
     };
     let text = error.to_string();
     assert!(text.contains("198.18.0.1 (no country)"), "{text}");
     assert!(
         text.contains("nothing was changed. repeat with --allow-lockout"),
         "{text}"
+    );
+}
+
+#[test]
+fn a_lockout_refusal_says_when_the_table_in_force_could_not_be_read() {
+    let error = OpsError::SshLockout {
+        sessions: vec![LockedOutSession {
+            address: "203.0.113.5".to_owned(),
+            country: Some(CountryCode::from_canonical("US").unwrap()),
+            log_prefix: Some("GEOBLOCK-DROP".to_owned()),
+        }],
+        unread: Some("nft exited with status 1".to_owned()),
+    };
+    let note = "The table in force could not be read, so it counts as accepting them now (nft \
+                exited with status 1). Allow the source first";
+    let text = error.to_string();
+    assert!(
+        text.contains(&format!("nothing was changed. {note}")),
+        "{text}"
+    );
+    let published = OpsError::saved_not_applied(8, None, &error).to_string();
+    assert!(
+        published.contains(&format!("comes from there. {note}")),
+        "{published}"
     );
 }
 
@@ -170,6 +198,7 @@ fn a_refused_apply_of_something_stored_does_not_say_that_nothing_was_changed() {
             country: Some(CountryCode::from_canonical("US").unwrap()),
             log_prefix: Some("GEOBLOCK-DROP".to_owned()),
         }],
+        unread: None,
     };
     let sha = Sha256Hex::parse(&"d".repeat(64)).unwrap();
     let error = OpsError::saved_not_applied(8, Some(sha.clone()), &refusal);
@@ -200,11 +229,11 @@ fn a_refused_apply_of_something_stored_does_not_say_that_nothing_was_changed() {
 fn dataset_wrappers_are_unwrapped_to_the_inner_code() {
     let core = OpsError::from(DatasetError::Core(CoreError::InvalidCidr("x".into())));
     assert_eq!(core.code(), Code::Core(CoreCode::InvalidCidr));
-    assert_eq!(core.class(), ErrorClass::Usage);
+    assert_eq!(core.code().class(), ErrorClass::Usage);
     let state = OpsError::from(DatasetError::State(StateError::LockBusy {
         path: PathBuf::new(),
         holder_pid: None,
     }));
     assert_eq!(state.code(), Code::State(StateCode::LockBusy));
-    assert_eq!(state.class(), ErrorClass::Busy);
+    assert_eq!(state.code().class(), ErrorClass::Busy);
 }

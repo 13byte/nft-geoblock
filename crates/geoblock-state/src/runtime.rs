@@ -60,8 +60,10 @@ pub struct NftProof {
     pub policy_hash: Sha256Hex,
     /// SHA-256 of `nft -s -t list table inet geoblock`.
     pub fingerprint: Sha256Hex,
-    /// Expected digests of the interval sets (from the compiled plan). A proof that names
-    /// anything but one of them does not parse, and reads as no proof.
+    /// Expected digests of the sets (from the compiled plan). A proof that names anything but one
+    /// of them does not parse, and reads as no proof: so do the proofs of layout 4, which name
+    /// `full4` and `near4`, in 5.0.1 and older. Those of layouts 2 and 3 name the other four and
+    /// parse here.
     pub elements: BTreeMap<SetName, SetDigest>,
     /// Element counts the kernel reported for those sets right after the apply (empty when the
     /// kernel does not report counts). The per-tick check compares against these.
@@ -126,12 +128,14 @@ mod tests {
             elements: BTreeMap::from([
                 (SetName::Always4, digest(1)),
                 (SetName::Always6, digest(2)),
+                (SetName::Full4, digest(6)),
+                (SetName::Near4, digest(5)),
                 (SetName::Src4, digest(3)),
                 (SetName::Src6, digest(4)),
             ]),
             kernel_counts: BTreeMap::from([(SetName::Src4, 7), (SetName::Src6, 9)]),
             deep_at: Some(1_764_633_700.5),
-            layout: 3,
+            layout: 4,
             logging: "group=4237 accept=unlimited drop=unlimited".to_owned(),
             protected: None,
         }
@@ -192,7 +196,7 @@ mod tests {
                 .unwrap()
                 .keys()
                 .collect::<Vec<_>>(),
-            ["always4", "always6", "src4", "src6"]
+            ["always4", "always6", "full4", "near4", "src4", "src6"]
         );
         assert_eq!(
             stored["elements"]["src4"],

@@ -109,6 +109,18 @@ fn sweep<R: Interval>(
     }
 }
 
+/// Append `range`, which lies after every range of `out`, merged with the last one when they
+/// touch.
+pub(crate) fn push_merged<R: Interval>(out: &mut Vec<R>, range: R) {
+    if let Some(previous) = out.last_mut()
+        && R::checked_next(previous.last()) == Some(range.first())
+    {
+        *previous = R::spanning(previous.first(), range.last());
+        return;
+    }
+    out.push(range);
+}
+
 /// Flatten the sources of one family (see the module contract).
 pub(crate) fn flatten<R: Interval>(sources: &[(RangeSource, &[R])]) -> Flattened<R> {
     let n = sources.iter().map(|(_, ranges)| ranges.len()).sum();
@@ -182,7 +194,7 @@ mod tests {
         // Small coordinates near both ends of the space so ranges overlap and touch.
         let edge = prop_oneof![0_u32..64, (u32::MAX - 63)..=u32::MAX];
         (edge.clone(), 0_u32..24)
-            .prop_map(|(a, len)| Range4::new(a, a.saturating_add(len)).unwrap_or(Range4::FULL))
+            .prop_map(|(a, len)| Range4::new(a, a.saturating_add(len)).unwrap())
     }
 
     fn sources4() -> impl Strategy<Value = Vec<(RangeSource, Vec<Range4>)>> {
@@ -256,7 +268,7 @@ mod tests {
                 .map(|(i, list)| {
                     let ranges = list
                         .iter()
-                        .map(|&(a, len)| Range6::new(a, a.saturating_add(len)).unwrap_or(Range6::FULL))
+                        .map(|&(a, len)| Range6::new(a, a.saturating_add(len)).unwrap())
                         .collect();
                     (cc(u8::try_from(i).unwrap_or(0)), ranges)
                 })
@@ -316,12 +328,15 @@ mod tests {
     fn full_space_and_empty() {
         assert!(flatten4(&[]).is_empty());
         assert!(flatten4(&[(cc(1), &[])]).is_empty());
-        let full = [Range4::FULL];
-        let low = [Range4::new(0, 9).unwrap_or(Range4::FULL)];
+        let full = [Range4::new(0, u32::MAX).unwrap()];
+        let low = [Range4::new(0, 9).unwrap()];
         let flat = flatten4(&[(cc(1), &low), (cc(2), &full)]);
         assert_eq!(flat.len(), 2);
         assert_eq!(flat[1].0.last(), u32::MAX);
-        let six = flatten6(&[(cc(3), &[Range6::FULL]), (cc(3), &[Range6::FULL])]);
-        assert_eq!(six, vec![(Range6::FULL, cc(3))]);
+        let six = flatten6(&[
+            (cc(3), &[Range6::new(0, u128::MAX).unwrap()]),
+            (cc(3), &[Range6::new(0, u128::MAX).unwrap()]),
+        ]);
+        assert_eq!(six, vec![(Range6::new(0, u128::MAX).unwrap(), cc(3))]);
     }
 }

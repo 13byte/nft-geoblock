@@ -9,7 +9,7 @@ Type=oneshot
 RemainAfterExit=yes
 User=root
 Group=root
-WorkingDirectory=/var/lib/nft-geoblock
+WorkingDirectory=-/var/lib/nft-geoblock
 Environment="GEOBLOCK_VAR_DIR=/var/lib/nft-geoblock"
 Environment="GEOBLOCK_LOG_DIR=/var/log/nft-geoblock"
 Environment="PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
@@ -34,7 +34,13 @@ ProtectHostname=true
 LockPersonality=true
 RestrictSUIDSGID=true
 MemoryDenyWriteExecute=true
-ReadWritePaths=/var/lib/nft-geoblock
+ReadWritePaths=-/var/lib/nft-geoblock
+# A rescue table needs the ports of `sshd -T`, and sshd refuses to start without /run/sshd. On
+# Debian 12 and Ubuntu only ssh.service creates it, long after this unit. Preserve: the
+# directory is sshd's, this unit must not remove it when it stops.
+RuntimeDirectory=sshd
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
 LogsDirectory=nft-geoblock
 LogsDirectoryMode=0750
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW

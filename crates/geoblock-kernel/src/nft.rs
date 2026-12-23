@@ -1,34 +1,46 @@
 //! Contract: the only module that writes nftables, and the reader of the owned table.
-//! Inputs: `Programs`, rendered `NftScript` values (only `geoblock-core` can build them, and its
-//! constructor guarantees they name only `inet geoblock`), raw `nft` output.
-//! Outputs: apply/check results, the stateless owned listing and its fingerprint, rule
+//! Inputs: `Programs`; a `TableBatch` (`crate::netlink`, whose only constructor writes the name
+//! of the owned table) for the full table; rendered `NftScript` values (only `geoblock-core` can
+//! build them, and its constructor guarantees they name only `inet geoblock`) for the rescue
+//! table and for checks; raw `nft` output.
+//! Outputs: replace/apply/check results, the stateless owned listing and its fingerprint, rule
 //! counters, the table list, the input-hook base chains with nft's numeric priorities, and the
-//! markers parsed from a listing (pure).
-//! Invariants: every write goes through `nft -f -` with an `NftScript`; listing reads use
-//! `-s -t` so packet traffic and set elements never change the fingerprint; a missing owned
-//! table is `None`/`TableAbsent`, distinct from any other `nft` failure.
+//! markers and the default verdicts parsed from a listing (pure), whether a set of the
+//! owned table holds an address, and the listing with handles that tells whether the table
+//! stayed the same meanwhile.
+//! Invariants: every write is a `TableBatch` (`replace`, no program involved) or an `NftScript`
+//! through `nft -f -` (`apply`), one transaction each. `replace` first asks `nft` for its
+//! version: without an `nft` that runs nothing is written, so a refusing one (`GEOBLOCK_NFT`, as
+//! the tests set it) keeps the kernel as it is. It asks for nothing more: an `nft` that runs but
+//! cannot list the owned table must not keep a host unfiltered. Listing reads use `-s -t` so packet traffic and set elements never change the
+//! fingerprint; a missing owned table is `None`/`TableAbsent`, distinct from any other `nft` failure.
 //! Must not: accept a script as a plain string, name another table in a write, run
 //! `nft flush ruleset`.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use geoblock_core::action::Verdict;
 use geoblock_core::canon::{Sha256Hex, sha256_hex};
-use geoblock_core::net::Family;
+use geoblock_core::compile::plan::SetName;
+use geoblock_core::net::{Addr, Family};
 use geoblock_core::script::{NftScript, OWNED_TABLE_FAMILY, OWNED_TABLE_NAME, ScriptKind};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::KernelError;
-use crate::exec::{self, Output};
+use crate::exec::{self, Output, STDOUT_CAP};
+use crate::netlink::{TableBatch, commit};
 use crate::programs::Programs;
 
-/// Upper bound for a full apply or a check (a full-size apply takes about 6 s).
+/// Upper bound for `nft` to check, or to apply, the text of a full table.
 pub const APPLY_TIMEOUT: Duration = Duration::from_secs(120);
 /// Upper bound for applying the rescue table (a few rules, no sets), short so the boot path
-/// still installs it in time after a full apply that ran into `APPLY_TIMEOUT`
+/// still installs it in time after a full apply that failed late
 /// (see the timing in the contract of `geoblock_ops::boot`).
 pub const RESCUE_APPLY_TIMEOUT: Duration = Duration::from_secs(30);
+/// Upper bound for `nft --version`, which does not touch the kernel.
+pub const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
 /// Upper bound for one `nft list` (the owned table without elements, the table list, or one
 /// foreign table).
 pub const READ_TIMEOUT: Duration = Duration::from_secs(30);
@@ -56,7 +68,7 @@ pub struct ChainCounters {
     pub rules: Vec<RuleCounter>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct TableId {
     pub family: String,
     pub name: String,
@@ -79,6 +91,21 @@ pub struct Markers {
     pub policy_hash4: Option<Sha256Hex>,
     pub policy_hash6: Option<Sha256Hex>,
     pub rescue: bool,
+}
+
+/// Replaces the owned table by `batch` in one transaction, once `nft` told its version (see the
+/// module contract).
+///
+/// # Errors
+/// `ProgramMissing`, `ProgramFailed`, `Timeout`, `Io` or `OutputParse` when `nft` does not run,
+/// and then nothing was sent; `Netlink` with the errno and the refused object,
+/// and then the previous table is in place (`crate::netlink::commit` for a lost answer).
+pub fn replace(programs: &Programs, batch: TableBatch) -> Result<(), KernelError> {
+    let version = exec::run_checked(&programs.nft, &["--version"], None, VERSION_TIMEOUT)?;
+    if !version.stdout.starts_with(b"nftables ") {
+        return Err(KernelError::parse("nft --version", "this is not nft"));
+    }
+    commit(batch)
 }
 
 /// Applies `script` atomically (`nft -f -`), within `RESCUE_APPLY_TIMEOUT` for the rescue
@@ -194,6 +221,62 @@ pub fn list_owned(programs: &Programs) -> Result<Option<OwnedListing>, KernelErr
     Ok(Some(OwnedListing { text, fingerprint }))
 }
 
+/// The listing of `list_owned` with the handles of the table and of everything in it, `None`
+/// without a table. A table, chain, rule or set that is made again gets another handle, so two
+/// equal listings are of one table that was not replaced, with the same content except for its
+/// elements. An edit that was undone in between does not show.
+///
+/// # Errors
+/// As `list_owned`.
+pub fn list_owned_handles(programs: &Programs) -> Result<Option<String>, KernelError> {
+    read_owned(programs, &["-a", "-s", "-t"])?
+        .map(|output| Ok(stable_listing(&utf8(output.stdout, "nft listing")?)))
+        .transpose()
+}
+
+/// Whether the element set `set` of the owned table holds `address` (`nft get element`).
+/// `false` is certain only when the table was there all the time: nft has the same words for a
+/// table that went away after it read its cache. A caller that relies on it compares
+/// `list_owned_handles` from before and after.
+///
+/// # Errors
+/// Any other `nft` failure, a table or set missing from the start included.
+pub fn owned_set_holds(
+    programs: &Programs,
+    set: SetName,
+    address: Addr,
+) -> Result<bool, KernelError> {
+    let element = format!("{{ {address} }}");
+    let args = [
+        "get",
+        "element",
+        OWNED_TABLE_FAMILY,
+        OWNED_TABLE_NAME,
+        set.as_str(),
+        element.as_str(),
+    ];
+    let output = exec::run(&programs.nft, &args, None, READ_TIMEOUT)?;
+    if output.success() {
+        return Ok(true);
+    }
+    if reports_absent_element(&output.stderr) {
+        return Ok(false);
+    }
+    Err(exec::failure(
+        &programs.nft,
+        output.status,
+        &output.stderr,
+        &output.stdout,
+    ))
+}
+
+/// True when the kernel answered `nft get element` with ENOENT: no such element, or a table or
+/// set that went away under nft. One that was missing before is found by nft itself, which words
+/// it without the first half.
+fn reports_absent_element(stderr: &[u8]) -> bool {
+    String::from_utf8_lossy(stderr).contains("Could not process rule: No such file or directory")
+}
+
 /// Per-chain counters of rules that carry a `counter`, chains sorted by name.
 ///
 /// # Errors
@@ -205,13 +288,14 @@ pub fn owned_counters(programs: &Programs) -> Result<Vec<ChainCounters>, KernelE
     parse_counters(&output.stdout)
 }
 
-/// Every nftables table, sorted by family then name.
+/// Every nftables table, sorted by family then name (`nft -j list tables`: only JSON is
+/// unambiguous for every name the kernel accepts).
 ///
 /// # Errors
-/// Any `nft` failure; `OutputParse` for an unexpected line.
+/// Any `nft` failure; `OutputParse` for unexpected JSON.
 pub fn list_tables(programs: &Programs) -> Result<Vec<TableId>, KernelError> {
-    let output = exec::run_checked(&programs.nft, &["list", "tables"], None, READ_TIMEOUT)?;
-    parse_tables(&utf8(output.stdout, "nft list tables")?)
+    let output = exec::run_checked(&programs.nft, &["-j", "list", "tables"], None, READ_TIMEOUT)?;
+    parse_tables(&output.stdout)
 }
 
 /// Every base chain on the input hook of any table, in listing order, with nft's numeric
@@ -267,35 +351,133 @@ pub(crate) fn parse_input_hooks(json: &[u8]) -> Result<Vec<InputHook>, KernelErr
         .collect()
 }
 
-/// Lists one table (`nft -s [-t] list table <family> <name>`); used by the foreign view.
+fn listing_flags(elements: bool) -> &'static [&'static str] {
+    if elements { &["-s"] } else { &["-s", "-t"] }
+}
+
+/// Lists one table (`nft -s [-t] list table <family> <name>`); used by the foreign view. The
+/// name must be one `has_plain_name` accepts: nft reads its arguments as command text.
 pub(crate) fn list_table(
     programs: &Programs,
     table: &TableId,
     elements: bool,
 ) -> Result<Vec<u8>, KernelError> {
-    let mut args = vec!["-s"];
-    if !elements {
-        args.push("-t");
-    }
+    let mut args = listing_flags(elements).to_vec();
     args.extend(["list", "table", table.family.as_str(), table.name.as_str()]);
     exec::run_checked(&programs.nft, &args, None, READ_TIMEOUT).map(|output| output.stdout)
 }
 
-pub(crate) fn parse_tables(text: &str) -> Result<Vec<TableId>, KernelError> {
-    let mut tables = Vec::new();
-    for line in text.lines().filter(|line| !line.trim().is_empty()) {
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        let ["table", family, name] = fields.as_slice() else {
-            return Err(KernelError::parse(
-                "nft list tables",
-                format!("unexpected line {line:?}"),
-            ));
-        };
-        tables.push(TableId {
-            family: (*family).to_owned(),
-            name: (*name).to_owned(),
-        });
+/// True when the name of `table` is made like an nft identifier, so that it stays one word of a
+/// command. nft still refuses such a name when it is one of its keywords (`is_syntax_error`).
+pub(crate) fn has_plain_name(table: &TableId) -> bool {
+    let mut bytes = table.name.bytes();
+    bytes
+        .next()
+        .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.'))
+}
+
+/// True when nft could not read the command it was given.
+pub(crate) fn is_syntax_error(error: &KernelError) -> bool {
+    matches!(error, KernelError::ProgramFailed { stderr, .. } if stderr.contains("syntax error"))
+}
+
+/// Lists one table whose name nft cannot read, as its part of
+/// `nft -s [-t] list ruleset <family>`; `None` when the listing does not hold it. Everything
+/// else, the owned table among it, is dropped while it arrives.
+pub(crate) fn list_table_of_ruleset(
+    programs: &Programs,
+    table: &TableId,
+    elements: bool,
+) -> Result<Option<Vec<u8>>, KernelError> {
+    let mut args = listing_flags(elements).to_vec();
+    args.extend(["list", "ruleset", table.family.as_str()]);
+    let mut part = TablePart::new(table);
+    let output = exec::stream(&programs.nft, &args, None, READ_TIMEOUT, |chunk| {
+        part.push(chunk);
+    })?;
+    exec::checked(&programs.nft, output)?;
+    if part.overflowed {
+        return Err(KernelError::parse(
+            format!("table {} {}", table.family, table.name),
+            format!("larger than {STDOUT_CAP} bytes"),
+        ));
     }
+    Ok(part.found.then_some(part.text))
+}
+
+/// Picks the block of one table out of a ruleset listing that arrives in pieces: the lines from
+/// `table <family> <name> {` to the next line that is only `}` (what is inside is indented).
+struct TablePart {
+    header: Vec<u8>,
+    line: Vec<u8>,
+    text: Vec<u8>,
+    inside: bool,
+    found: bool,
+    overflowed: bool,
+}
+
+impl TablePart {
+    fn new(table: &TableId) -> Self {
+        Self {
+            header: format!("table {} {} {{", table.family, table.name).into_bytes(),
+            line: Vec::new(),
+            text: Vec::new(),
+            inside: false,
+            found: false,
+            overflowed: false,
+        }
+    }
+
+    fn push(&mut self, chunk: &[u8]) {
+        for piece in chunk.split_inclusive(|byte| *byte == b'\n') {
+            self.line.extend_from_slice(piece);
+            if piece.ends_with(b"\n") {
+                self.end_line();
+                self.line.clear();
+            }
+        }
+    }
+
+    fn end_line(&mut self) {
+        if !self.inside {
+            // After the brace nft may print a comment (`# progname nft`).
+            let rest = self.line.strip_prefix(self.header.as_slice());
+            if !rest.is_some_and(|rest| rest == b"\n" || rest.starts_with(b" # ")) {
+                return;
+            }
+            self.inside = true;
+            self.found = true;
+        }
+        let size = u64::try_from(self.text.len() + self.line.len()).unwrap_or(u64::MAX);
+        if size > STDOUT_CAP {
+            self.overflowed = true;
+        } else {
+            self.text.extend_from_slice(&self.line);
+        }
+        self.inside = self.line != b"}\n";
+    }
+}
+
+#[derive(Deserialize)]
+struct TableListing {
+    nftables: Vec<TableItem>,
+}
+
+#[derive(Deserialize)]
+struct TableItem {
+    table: Option<TableId>,
+}
+
+/// The tables of `nft -j list tables` output, sorted (pure).
+pub(crate) fn parse_tables(json: &[u8]) -> Result<Vec<TableId>, KernelError> {
+    let listing: TableListing = serde_json::from_slice(json)
+        .map_err(|error| KernelError::parse("nft -j list tables", error.to_string()))?;
+    let mut tables: Vec<TableId> = listing
+        .nftables
+        .into_iter()
+        .filter_map(|item| item.table)
+        .collect();
     tables.sort();
     tables.dedup();
     Ok(tables)
@@ -459,6 +641,28 @@ fn parse_policy_marker(body: &str) -> Option<(Sha256Hex, Family)> {
     Some((Sha256Hex::parse(sha).ok()?, family))
 }
 
+/// The verdict of the default chain of `family` in a listing of the owned table (pure): that of
+/// the rule carrying the family's policy marker. `None` without exactly one such rule.
+#[must_use]
+pub fn default_verdict(listing: &str, family: Family) -> Option<Verdict> {
+    let mut found = listing.lines().filter_map(|line| {
+        let (rule, comment) = line.split_once(" comment \"")?;
+        let body = comment.strip_suffix('"')?.strip_prefix(MARKER_PREFIX)?;
+        parse_policy_marker(body)
+            .filter(|(_, marked)| *marked == family)
+            .map(|_| rule)
+    });
+    let rule = found.next()?;
+    if found.next().is_some() {
+        return None;
+    }
+    match rule.split_whitespace().next_back()? {
+        "accept" => Some(Verdict::Accept),
+        "drop" => Some(Verdict::Drop),
+        _ => None,
+    }
+}
+
 /// Parses the owned markers from a listing (pure). Malformed markers are ignored; two markers
 /// of the same kind with different values yield `None` for that kind.
 #[must_use]
@@ -505,6 +709,32 @@ mod tests {
         format!(
             "table inet geoblock {{\n\tchain dflt4 {{\n\t\tcounter accept comment \"nft-geoblock:policy={policy4} family=4\"\n\t}}\n\n\tchain dflt6 {{\n\t\tcounter drop comment \"nft-geoblock:policy={policy6} family=6\"\n\t}}\n\n\tchain input {{\n\t\ttype filter hook input priority filter - 5; policy accept;\n\t\tct state established,related accept comment \"nft-geoblock:dataset={dataset} layout=1\"\n\t}}\n}}\n"
         )
+    }
+
+    #[test]
+    fn default_verdicts_are_those_of_the_marked_rules() {
+        let text = listing(A, B, B);
+        assert_eq!(default_verdict(&text, Family::V4), Some(Verdict::Accept));
+        assert_eq!(default_verdict(&text, Family::V6), Some(Verdict::Drop));
+        assert_eq!(
+            default_verdict("table inet geoblock {\n}\n", Family::V4),
+            None
+        );
+        let twice = format!("{text}{text}");
+        assert_eq!(default_verdict(&twice, Family::V4), None);
+        let limited = text.replace("counter accept", "limit rate 1/second");
+        assert_eq!(default_verdict(&limited, Family::V4), None);
+    }
+
+    /// The words of nft 1.1: the kernel has no such element, or nft no such set.
+    #[test]
+    fn a_missing_element_is_told_from_a_missing_set() {
+        assert!(reports_absent_element(
+            b"Error: Could not process rule: No such file or directory\nget element inet geoblock src4 { 198.51.100.1 }\n"
+        ));
+        assert!(!reports_absent_element(
+            b"Error: No such file or directory\nget element inet geoblock src4 { 198.51.100.1 }\n"
+        ));
     }
 
     #[test]
@@ -602,16 +832,65 @@ mod tests {
         ));
     }
 
+    fn table(family: &str, name: &str) -> TableId {
+        TableId {
+            family: family.into(),
+            name: name.into(),
+        }
+    }
+
     #[test]
     fn tables_are_parsed_and_sorted() {
-        let tables =
-            parse_tables("table ip6 filter\ntable inet geoblock\ntable ip filter\n\n").unwrap();
-        let names: Vec<String> = tables
-            .iter()
-            .map(|table| format!("{} {}", table.family, table.name))
-            .collect();
-        assert_eq!(names, ["inet geoblock", "ip filter", "ip6 filter"]);
-        assert!(parse_tables("table ip\n").is_err());
+        let json = br#"{"nftables": [{"metainfo": {"version": "1.1.7", "json_schema_version": 1}}, {"table": {"family": "ip6", "name": "filter", "handle": 1}}, {"table": {"family": "inet", "name": "geoblock", "handle": 2}}, {"table": {"family": "ip", "name": "my \"table\"", "handle": 3}}]}"#;
+        assert_eq!(
+            parse_tables(json).unwrap(),
+            [
+                table("inet", "geoblock"),
+                table("ip", "my \"table\""),
+                table("ip6", "filter")
+            ]
+        );
+        assert!(parse_tables(b"table ip filter\n").is_err());
+        assert!(parse_tables(br#"{"nftables": [{"table": {"family": "ip"}}]}"#).is_err());
+    }
+
+    /// nft splits its arguments again: a name with a separator would be a command of its own.
+    #[test]
+    fn only_names_that_stay_one_word_are_given_to_nft() {
+        for name in ["filter", "nm-shared-br0", "io.systemd.nat", "_x", "counter"] {
+            assert!(has_plain_name(&table("ip", name)), "{name:?}");
+        }
+        for name in [
+            "",
+            "4in6",
+            "my table",
+            "x;flush ruleset",
+            "x\nflush",
+            "\"q\"",
+            "a{",
+            "\u{fc}",
+        ] {
+            assert!(!has_plain_name(&table("ip", name)), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn a_table_is_picked_out_of_a_ruleset_however_it_is_cut() {
+        let wanted = "table inet 4in6 { # progname nft\n\tset s {\n\t\ttype ipv4_addr\n\t}\n}\n";
+        let ruleset = format!(
+            "table inet 4in6x {{\n\tchain c {{\n\t}}\n}}\n{wanted}table inet geoblock {{\n}}\n"
+        );
+        for size in [1, 7, ruleset.len()] {
+            let picked = |name| {
+                let mut part = TablePart::new(&table("inet", name));
+                for chunk in ruleset.as_bytes().chunks(size) {
+                    part.push(chunk);
+                }
+                (part.found, String::from_utf8(part.text).unwrap())
+            };
+            assert_eq!(picked("4in6"), (true, wanted.to_owned()));
+            assert_eq!(picked("4in"), (false, String::new()));
+        }
     }
 
     #[test]

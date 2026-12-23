@@ -10,7 +10,10 @@
 pub(crate) enum Step {
     /// Bundle files written in the staging directory, before the rename.
     StageWritten,
-    /// Staging directory renamed to `datasets/<sha256>`.
+    /// Staged bundle swapped with a damaged `datasets/<sha256>`, before the damaged one, now
+    /// under the staging name, is removed.
+    DamagedReplaced,
+    /// Bundle in place as `datasets/<sha256>`.
     Staged,
     /// Publication journal durable, before the pointer switch.
     JournalWritten,

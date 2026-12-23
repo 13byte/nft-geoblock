@@ -135,7 +135,7 @@ fn version_and_schema_are_json_documents() {
     let doc = document(&output);
     assert_eq!(doc["command"], "version");
     assert_eq!(doc["data"]["version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(doc["data"]["layout"], 3);
+    assert_eq!(doc["data"]["layout"], 4);
     let keys: Vec<&String> = doc.as_object().unwrap().keys().collect();
     assert_eq!(keys.len(), 4);
 
@@ -847,4 +847,46 @@ fn logs_follow_on_quiet_logs_exits_when_its_reader_goes_away() {
         std::thread::sleep(Duration::from_millis(50));
     };
     assert_eq!(status.code(), Some(0));
+}
+
+/// `nft-geoblock` with `stdout` as its standard output: the exit code and stderr.
+fn with_stdout(args: &[&str], stdout: std::process::Stdio) -> (i32, String) {
+    let output = Command::new(env!("CARGO_BIN_EXE_nft-geoblock"))
+        .env_clear()
+        .args(args)
+        .stdout(stdout)
+        .stderr(std::process::Stdio::piped())
+        .output()
+        .unwrap();
+    (code(&output), String::from_utf8(output.stderr).unwrap())
+}
+
+#[test]
+fn a_reader_that_is_gone_is_no_error_and_changes_no_exit_code() {
+    for (args, expected) in [
+        (&["version"][..], 0),
+        (&["schema", "--json"], 0),
+        (&["nosuch", "--json"], 2),
+    ] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let (code, stderr) = with_stdout(args, writer.into());
+        assert_eq!((code, stderr.as_str()), (expected, ""), "{args:?}");
+    }
+}
+
+#[test]
+fn a_result_that_cannot_be_written_fails_the_command() {
+    let full = || {
+        std::fs::File::options()
+            .write(true)
+            .open("/dev/full")
+            .unwrap()
+    };
+    let (code, stderr) = with_stdout(&["version"], full().into());
+    assert_eq!(code, 1);
+    assert!(stderr.starts_with("error[output_failed]: "), "{stderr}");
+    // With --json the error document cannot be written either: only the exit code tells.
+    let (code, _) = with_stdout(&["version", "--json"], full().into());
+    assert_eq!(code, 1);
 }

@@ -126,7 +126,7 @@ impl Default for LogsOptions {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Source {
     pub stream: Stream,
-    /// Rotated predecessor (`<file>.1`), read for history only.
+    /// Rotated predecessor (`<file>.1`): history, and a rotation that following missed.
     pub previous: PathBuf,
     pub path: PathBuf,
 }

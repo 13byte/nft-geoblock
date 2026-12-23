@@ -611,6 +611,7 @@ fn error_envelopes_match_their_goldens() {
             country: Some(cc("US")),
             log_prefix: Some("GEOBLOCK-DROP".into()),
         }],
+        unread: None,
     });
     let config = CliError::Ops(geoblock_ops::OpsError::State(
         geoblock_state::StateError::InvalidConfig {
@@ -745,6 +746,7 @@ fn doctor_report() -> geoblock_ops::DoctorReport {
             proof_age_seconds: Some(60.5),
             deep_at: None,
             policy_matches_desired: Some(true),
+            settings_match_desired: Some(true),
             last_error: Some("kernel firewall is drift: fingerprint differs".into()),
             deep: None,
         },

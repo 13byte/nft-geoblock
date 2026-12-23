@@ -1,35 +1,40 @@
 //! Contract: the country index file of a bundle (`datasets/<sha256>/country-index.bin`), which
 //! the log daemon reads to name the source country of a logged packet and a full apply to
 //! compile the table.
-//! Inputs: `Settings` paths; for `ensure_active_index` the caller holds the writer lock.
-//! Outputs: `read_active_index`: the index of the active bundle from its file only (`None`
-//! when there is no intact file of this format for this dataset, or when the active pointer is
-//! not a link to a bundle directory below `datasets_dir`, which `validate_bundle` refuses
-//! too); it never reads the ranges, so it says nothing about them; `load_active_index`: the index of the active bundle and where it came from
-//! (`File`, or `Built` from the ranges when the file is absent, damaged or of another dataset;
-//! a built index is not written, so a reader needs no write access); `ensure_active_index`
-//! and `ensure_active_index_from` (for a caller that already holds the active ranges):
-//! whether the file had to be written (it is when `load_active_index` would have had to
+//! Inputs: `Settings` paths; for `ensure_active_index_from` the caller holds the writer lock.
+//! Outputs: `open_active_index`: the index file of the active bundle, checked and held open with
+//! its addresses still on disk (`None` when there is no intact file of this format for this
+//! dataset, or when the active pointer is not a link to a bundle directory below
+//! `datasets_dir`, which `validate_bundle` refuses too); it never reads the ranges, so it says
+//! nothing about them; `load_active_index`: the index of the active bundle in memory and where
+//! it came from (`File`, or `Built` from the ranges when the file is absent, damaged or of another dataset;
+//! a built index is not written, so a reader needs no write access);
+//! `ensure_active_index_from` (for a caller that already holds the active ranges): whether
+//! the file had to be written (it is when `load_active_index` would have had to
 //! build).
 //! Invariants: the file is the bundle's third file, written 0600 through a hidden temporary
-//! file and an atomic rename, after the bundle itself is complete (a publication writes it
-//! before the active pointer moves to the bundle, so a reader that follows the pointer finds
-//! it), and removed with the bundle; it never takes part in the bundle's identity (`validate_bundle` ignores it), so a
-//! bundle published without one, or one whose index is lost, stays valid; an index is used only
-//! when its recorded dataset SHA-256 equals the name of the bundle directory.
+//! file and an atomic rename (a failed write leaves nothing behind), after the bundle itself is
+//! complete (a publication writes it before the active pointer moves to the bundle, so a reader
+//! that follows the pointer finds it), and removed with the bundle; since the file is
+//! only ever replaced by a rename, an open one keeps the bytes that were checked; it never
+//! takes part in the bundle's identity (`validate_bundle` ignores it), so a bundle published without one, or one
+//! whose index is lost, stays valid; an index is used only when its recorded dataset SHA-256
+//! equals the name of the bundle directory.
 //! Must not: change `country-ranges.json`, `dataset-meta.json` or the active pointer.
 
-use std::fs;
+use std::fs::{self, File};
+use std::os::unix::fs::FileExt;
 use std::path::Path;
 
-use geoblock_core::ccindex::CountryIndex;
+use geoblock_core::canon::Sha256Hex;
+use geoblock_core::ccindex::{CountryIndex, IndexBytes, IndexFile};
 use geoblock_core::dataset::DatasetRanges;
 use geoblock_state::Settings;
 use serde::Serialize;
 
 use crate::bundle::{active_dataset_sha, load_active_dataset};
 use crate::error::DatasetError;
-use crate::fsutil::{fsync_dir, hidden_sibling, is_symlink, parent_of, rename, write_synced};
+use crate::fsutil::{hidden_sibling, is_symlink, replace_file};
 
 /// File name of the index inside a bundle directory.
 pub const INDEX_FILE: &str = "country-index.bin";
@@ -51,22 +56,40 @@ pub struct LoadedIndex {
     pub origin: IndexOrigin,
 }
 
-/// The index stored at `path`, when it is intact and belongs to dataset `sha`.
-fn read_index(path: &Path, sha: &geoblock_core::canon::Sha256Hex) -> Option<CountryIndex> {
-    let bytes = fs::read(path).ok()?;
-    CountryIndex::decode(&bytes).filter(|index| index.dataset_sha256() == sha)
+/// An index file held open.
+#[derive(Debug)]
+pub struct IndexHandle {
+    file: File,
+    size: usize,
 }
 
-/// The index of the active bundle, from its file only (see the module contract).
+impl IndexBytes for IndexHandle {
+    fn size(&self) -> usize {
+        self.size
+    }
+
+    fn read_at(&self, at: usize, out: &mut [u8]) -> Option<()> {
+        self.file.read_exact_at(out, u64::try_from(at).ok()?).ok()
+    }
+}
+
+/// The index file at `path`, when it is intact and belongs to dataset `sha`.
+fn open_index(path: &Path, sha: &Sha256Hex) -> Option<IndexFile<IndexHandle>> {
+    let file = File::open(path).ok()?;
+    let size = usize::try_from(file.metadata().ok()?.len()).ok()?;
+    IndexFile::open(IndexHandle { file, size }).filter(|index| index.dataset_sha256() == sha)
+}
+
+/// The index file of the active bundle (see the module contract).
 #[must_use]
-pub fn read_active_index(settings: &Settings) -> Option<CountryIndex> {
+pub fn open_active_index(settings: &Settings) -> Option<IndexFile<IndexHandle>> {
     let sha = active_dataset_sha(settings).ok()??;
     let bundle = active_bundle(settings).ok()?;
     let datasets = fs::canonicalize(&settings.datasets_dir).ok()?;
     if !is_symlink(&settings.dataset_current) || bundle.parent() != Some(datasets.as_path()) {
         return None;
     }
-    read_index(&bundle.join(INDEX_FILE), &sha)
+    open_index(&bundle.join(INDEX_FILE), &sha)
 }
 
 /// The index of the active bundle (see the module contract).
@@ -76,7 +99,8 @@ pub fn read_active_index(settings: &Settings) -> Option<CountryIndex> {
 /// be built and the bundle does not validate.
 pub fn load_active_index(settings: &Settings) -> Result<LoadedIndex, DatasetError> {
     let sha = active_dataset_sha(settings)?.ok_or(DatasetError::DatasetMissing)?;
-    if let Some(index) = read_index(&settings.dataset_current.join(INDEX_FILE), &sha) {
+    let file = open_index(&settings.dataset_current.join(INDEX_FILE), &sha);
+    if let Some(index) = file.and_then(IndexFile::load) {
         return Ok(LoadedIndex {
             index,
             origin: IndexOrigin::File,
@@ -91,10 +115,7 @@ pub fn load_active_index(settings: &Settings) -> Result<LoadedIndex, DatasetErro
 /// Write `index` as the index file of the bundle directory `bundle`.
 pub(crate) fn write_index(bundle: &Path, index: &CountryIndex) -> Result<(), DatasetError> {
     let path = bundle.join(INDEX_FILE);
-    let temporary = hidden_sibling(&path, ".tmp");
-    write_synced(&temporary, &index.encode())?;
-    rename(&temporary, &path)?;
-    fsync_dir(parent_of(&path))
+    replace_file(&path, &hidden_sibling(&path, ".tmp"), &index.encode())
 }
 
 fn active_bundle(settings: &Settings) -> Result<std::path::PathBuf, DatasetError> {
@@ -102,32 +123,18 @@ fn active_bundle(settings: &Settings) -> Result<std::path::PathBuf, DatasetError
         .map_err(|error| DatasetError::io("cannot resolve", &settings.dataset_current, error))
 }
 
-/// Make sure the active bundle has a usable index file; true when one was written.
-///
-/// # Errors
-/// `DatasetMissing` without an active bundle; the bundle's validation errors; `Io` when the
-/// file cannot be written.
-pub fn ensure_active_index(settings: &Settings) -> Result<bool, DatasetError> {
-    let loaded = load_active_index(settings)?;
-    if loaded.origin == IndexOrigin::File {
-        return Ok(false);
-    }
-    write_index(&active_bundle(settings)?, &loaded.index)?;
-    Ok(true)
-}
-
 /// Make sure the bundle directory `bundle`, which holds `dataset`, has its index file; true
 /// when it had to be written.
 pub(crate) fn ensure_index(bundle: &Path, dataset: &DatasetRanges) -> Result<bool, DatasetError> {
-    if read_index(&bundle.join(INDEX_FILE), &dataset.sha256).is_some() {
+    if open_index(&bundle.join(INDEX_FILE), &dataset.sha256).is_some() {
         return Ok(false);
     }
     write_index(bundle, &CountryIndex::build(dataset))?;
     Ok(true)
 }
 
-/// `ensure_active_index` for a caller that holds `dataset`, the validated ranges of the
-/// active bundle (they are not read again).
+/// Make sure the active bundle has a usable index file; true when one was written. `dataset`
+/// holds the validated ranges of the active bundle (they are not read again).
 ///
 /// # Errors
 /// `DatasetMissing` without an active bundle; `InvalidBundle` when `dataset` is not the
@@ -149,12 +156,13 @@ pub fn ensure_active_index_from(
 mod tests {
     use std::fs;
 
+    use geoblock_core::ccindex::{CountryIndex, IndexFile};
     use geoblock_core::net::parse_addr;
+    use geoblock_state::Settings;
     use sha2::{Digest, Sha256};
 
     use super::{
-        INDEX_FILE, IndexOrigin, ensure_active_index, ensure_active_index_from, load_active_index,
-        read_active_index,
+        INDEX_FILE, IndexOrigin, ensure_active_index_from, load_active_index, open_active_index,
     };
     use crate::bundle::{RANGES_FILE, load_active_dataset};
     use crate::error::DatasetError;
@@ -177,6 +185,16 @@ mod tests {
         fx
     }
 
+    /// The index of the active bundle, from its file only.
+    fn read_active_index(settings: &Settings) -> Option<CountryIndex> {
+        open_active_index(settings).and_then(IndexFile::load)
+    }
+
+    /// Write the index file of the active bundle if it needs one; true when it did.
+    fn ensure(settings: &Settings) -> bool {
+        ensure_active_index_from(settings, &load_active_dataset(settings).unwrap()).unwrap()
+    }
+
     #[test]
     fn a_publication_leaves_the_index_in_the_bundle() {
         let mut fx = Fixture::new("index-publish");
@@ -193,7 +211,7 @@ mod tests {
         let loaded = load_active_index(&fx.settings).unwrap();
         assert_eq!(loaded.origin, IndexOrigin::File);
         assert_eq!(loaded.index.dataset_sha256(), &outcome.dataset_sha256);
-        assert!(!ensure_active_index(&fx.settings).unwrap());
+        assert!(!ensure(&fx.settings));
     }
 
     #[test]
@@ -204,8 +222,8 @@ mod tests {
         assert_eq!(built.origin, IndexOrigin::Built);
         assert!(!settings.dataset_current.join(INDEX_FILE).exists());
 
-        assert!(ensure_active_index(settings).unwrap());
-        assert!(!ensure_active_index(settings).unwrap());
+        assert!(ensure(settings));
+        assert!(!ensure(settings));
         let read = load_active_index(settings).unwrap();
         assert_eq!(read.origin, IndexOrigin::File);
         assert_eq!(read.index, built.index);
@@ -235,7 +253,7 @@ mod tests {
     fn a_damaged_or_empty_index_file_is_rebuilt() {
         let fx = published("index-damage");
         let settings = &fx.settings;
-        assert!(ensure_active_index(settings).unwrap());
+        assert!(ensure(settings));
         let path = settings.dataset_current.join(INDEX_FILE);
         let good = fs::read(&path).unwrap();
 
@@ -246,7 +264,7 @@ mod tests {
             load_active_index(settings).unwrap().origin,
             IndexOrigin::Built
         );
-        assert!(ensure_active_index(settings).unwrap());
+        assert!(ensure(settings));
         assert_eq!(fs::read(&path).unwrap(), good);
 
         fs::write(&path, b"").unwrap();
@@ -262,7 +280,7 @@ mod tests {
         let settings = &fx.settings;
         let path = settings.dataset_current.join(INDEX_FILE);
         assert_eq!(read_active_index(settings), None, "no file");
-        assert!(ensure_active_index(settings).unwrap());
+        assert!(ensure(settings));
         let index = load_active_index(settings).unwrap().index;
 
         // The ranges are gone: only the file is read.
@@ -307,7 +325,7 @@ mod tests {
         // upgrade the bundle (same dataset) still holds one, intact and of the right dataset.
         let fx = published("index-old-format");
         let settings = &fx.settings;
-        assert!(ensure_active_index(settings).unwrap());
+        assert!(ensure(settings));
         let path = settings.dataset_current.join(INDEX_FILE);
         let current = fs::read(&path).unwrap();
         for magic in [b"NGBCIDX1", b"NGBCIDX2"] {
@@ -323,7 +341,7 @@ mod tests {
                 load_active_index(settings).unwrap().origin,
                 IndexOrigin::Built
             );
-            assert!(ensure_active_index(settings).unwrap());
+            assert!(ensure(settings));
             assert_eq!(fs::read(&path).unwrap(), current);
             assert_eq!(
                 load_active_index(settings).unwrap().origin,
@@ -339,7 +357,6 @@ mod tests {
         let dataset = load_active_dataset(settings).unwrap();
         assert!(ensure_active_index_from(settings, &dataset).unwrap());
         assert!(!ensure_active_index_from(settings, &dataset).unwrap());
-        assert!(!ensure_active_index(settings).unwrap());
         assert_eq!(
             load_active_index(settings).unwrap().origin,
             IndexOrigin::File
@@ -364,7 +381,7 @@ mod tests {
             Err(DatasetError::DatasetMissing)
         ));
         assert!(matches!(
-            ensure_active_index(&fx.settings),
+            ensure_active_index_from(&fx.settings, &dataset_b().ranges),
             Err(DatasetError::DatasetMissing)
         ));
     }

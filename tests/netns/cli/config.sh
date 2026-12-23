@@ -17,7 +17,11 @@
 #       drop US and a first `reconcile` are refused (exit 6, ssh_lockout naming the address
 #       and US), nothing is stored, no table exists; a first command that allows US applies
 #       the table (AU and US accepted, KR dropped, in the kernel and by probes); doctor lists
-#       the session with its verdict; `block US` is refused and `block US --allow-lockout`
+#       the session with its verdict; the check gives the same answers from the country index
+#       with damaged ranges (`block US` refused, a change that allows US applied and proven by
+#       probes) and from the ranges with the index missing or damaged (the apply writes it
+#       again); with both damaged a command fails with dataset_bundle_invalid and changes
+#       nothing; `block US` is refused and `block US --allow-lockout`
 #       applied, after which an unrelated change is not refused and doctor reports
 #       ssh_session_blocked;
 #     the file now protects AU and KR: reconcile replaces the whole table (the always sets
@@ -243,6 +247,62 @@ chk 'd["ok"] is False and d["error"]["code"] == "ssh_lockout"' \
     "d['error']['detail']['sessions'] == ${lockout_us}"
 x guard-remove-refused 6 ngbr remove US
 chk 'd["ok"] is False and d["error"]["code"] == "ssh_lockout"'
+
+# The same check from the country index and from the ranges. The fixture bundle has no index
+# file: the commands above were answered from the ranges, and the first apply wrote it.
+index="${GEOBLOCK_VAR_DIR}/datasets/${sha}/country-index.bin"
+ranges="${GEOBLOCK_VAR_DIR}/datasets/${sha}/country-ranges.json"
+cp -- "${index}" "${state}/index.good"
+cp -- "${ranges}" "${state}/ranges.good"
+# guard_answers <case>: blocking US is refused; a change that keeps US and adds BR (which turns the default to accept) is applied
+# (US and BR get in, KR does not), and one without BR again.
+guard_answers() {
+    x "guard-$1-refused" 6 ngbr block US
+    chk 'd["ok"] is False and d["error"]["code"] == "ssh_lockout"' \
+        "d['error']['detail']['sessions'] == ${lockout_us}"
+    x "guard-$1-bulk-refused" 6 ngbr block-all --except JP
+    chk 'd["ok"] is False and d["error"]["code"] == "ssh_lockout"' \
+        "d['error']['detail']['sessions'] == ${lockout_us}"
+    x "guard-$1-accepted" 0 ngbr block-all --except JP --except US --except BR
+    chk "${ok_env}" 'd["data"]["apply"]["mode"] == "full"' \
+        'd["data"]["apply"]["kernel_state"] == "healthy"'
+    x "guard-$1-probes" 0 true
+    plain "$(connects 198.18.32.9 && connects 198.18.64.9 && ! connects 198.18.16.9 &&
+        echo true || echo false)"
+    x "guard-$1-back" 0 ngbr block-all --except JP --except US
+    chk "${ok_env}" 'd["data"]["apply"]["mode"] == "full"'
+}
+printf 'damaged' > "${ranges}"
+guard_answers index
+x guard-index-explain 0 ngbr explain "${us_source}"
+chk "${ok_env}" 'd["data"]["country"] == "US" and d["data"]["verdict"] == "accept"'
+x guard-index-doctor 0 ngbr doctor
+chk "${ok_env}" 'd["data"]["ssh"]["sessions_error"] is None' \
+    'not any(p["code"] == "dataset_unavailable" for p in d["data"]["problems"])'
+x guard-index-doctor-deep 3 ngbr doctor --deep
+chk "${ok_env}" 'any(p["code"] == "dataset_unavailable" for p in d["data"]["problems"])'
+cp -- "${state}/ranges.good" "${ranges}"
+for damage in missing damaged; do
+    rm -f -- "${index}"
+    [[ "${damage}" == missing ]] || head -c 100 "${state}/index.good" > "${index}"
+    guard_answers "index-${damage}"
+    x "guard-index-${damage}-rewritten" 0 cmp -- "${index}" "${state}/index.good"
+    plain "$([[ ${got} -eq 0 ]] && echo true || echo false)"
+done
+printf 'damaged' > "${ranges}"
+printf 'damaged' > "${index}"
+before="$(nft -s list table inet geoblock | sha256sum)"
+x guard-unanswered 1 ngbr allow BR
+chk 'd["ok"] is False and d["error"]["code"] == "dataset_bundle_invalid"'
+x guard-unanswered-doctor 3 ngbr doctor
+chk "${ok_env}" \
+    "[p['severity'] for p in d['data']['problems'] if p['code'] == 'ssh_sessions_unknown'] == ['error']"
+x guard-unanswered-unchanged 0 ngbr list
+chk "${ok_env}" "(${actions})['BR'] == 'block' and (${actions})['US'] == 'allow'" \
+    "'$(nft -s list table inet geoblock | sha256sum)' == '${before}'"
+cp -- "${state}/ranges.good" "${ranges}"
+cp -- "${state}/index.good" "${index}"
+
 x guard-unrelated-change 0 ngbr allow BR
 chk "${ok_env}" 'd["data"]["apply"]["mode"] == "full"'
 x guard-block-waived 0 ngbr block US --allow-lockout

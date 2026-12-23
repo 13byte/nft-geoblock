@@ -9,7 +9,7 @@
 //! `[now - interval, now]` on the real clock; after re-taking the lock the result is recorded
 //! only if the proof still describes the same apply (`at`, fingerprint, policy, dataset);
 //! a match stamps `deep_at`; a mismatch records drift and drops the proof in one write, then
-//! runs exactly one full apply (`repaired`, which stays in the report); when that apply fails,
+//! runs exactly one full apply (`repaired`, which stays in the report), whoever is logged in; when that apply fails,
 //! no proof is left to trust and the drift record (status and detail) is written again, with
 //! the apply failure as `last_error`. A successful repair is dumped again in the same run,
 //! without the lock; under the lock, if its proof is still current, a match stamps `deep_at`
@@ -169,11 +169,14 @@ fn record(
         SetName::join(&deep.mismatched)
     );
     record::drift_without_proof(store, &detail, now)?;
+    // The repair restores the policy phase 1 of this run enforced: the SSH pre-check, due again
+    // because the proof is gone, must not hold it back.
     let options = ReconcileOptions {
         force_full: true,
+        allow_lockout: true,
         ..ReconcileOptions::default()
     };
-    if let Err(error) = reconcile_locked(ctx, store, lock, oplog, options, now) {
+    if let Err(error) = reconcile_locked(ctx, store, lock, oplog, options, None, now) {
         // The failed apply recorded its own observation; the drift found above still holds.
         let recorded = record::failure(store, "drift", &detail, &error.to_string(), now);
         oplog.step(

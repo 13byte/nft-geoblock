@@ -119,17 +119,18 @@ fn run_inner(
         };
     let mut trackers = Vec::with_capacity(sources.len());
     for source in sources {
-        let resume = if options.since_start {
-            None
-        } else {
+        let mut tracker = Tracker::new(source);
+        if !options.since_start {
             let (lines, resume) =
                 history(source, options.lines, |bytes| show(source.stream, bytes))?;
             for text in &lines {
                 write_line(out, text)?;
             }
-            resume
-        };
-        trackers.push(Tracker::new(source.stream, source.path.clone(), resume));
+            if let Some(resume) = resume {
+                tracker.resume(resume);
+            }
+        }
+        trackers.push(tracker);
     }
     report_malformed(err, &malformed);
     if !options.follow && !options.since_start {

@@ -81,6 +81,9 @@ depends on the step: `StepDetail` in `crates/geoblock-ops/src/steplog.rs`, `Logd
 `logd/mod.rs` beside it for the log daemon, `start` and `end` in
 `crates/geoblock-state/src/oplog.rs`). Logging never fails a command.
 
+`bytes` of the steps `render` and `nft_apply` is the size of the netlink message that carries
+the whole table to the kernel. Up to 5.0.1 it was the size of the script given to `nft`.
+
 ## Reading them
 
 `nft-geoblock logs [--stream drop|access|ops|update|all] [--lines N] [--follow]` reads this
@@ -89,6 +92,9 @@ newest `--lines` records (continuing into `<file>.1`), then with `--follow` new 
 
 - `--follow` follows rotation by rename and by copy-truncate. A file rotated away is still
   read until it has been quiet for 10 s, because its writer appends to it until it reopens.
+  A file that was rotated away before it was ever read (two rotations within half a second,
+  or while the reader of stdout paused) is read from `<file>.1`; the files before that one
+  are not followed any more, their records are in `<file>.2.gz` and older.
   Following ends (exit 0) as soon as the reader of stdout is gone, also while the logs are
   quiet.
 - Without `--json` each record is one human line, the stored wall-clock time unconverted:
@@ -131,6 +137,8 @@ connection accepted for the host itself becomes a record.
 - Not recorded: accepted connections to a port published with DNAT that are forwarded (a
   container), loopback, and packets to a multicast address. A dropped connection to such a
   port is in `drop.jsonl`, with the published port as `dport`.
+- Recorded although it uses loopback: a connection of the host to one of its own addresses that
+  a protected country lists. The protected countries are looked at before the interface.
 - A rate limits the records of one source address and source port. It does not bound the
   total: a client's connections normally use different source ports, and each gets its record.
 - With a rate set, at most 65,536 pairs of address and port are tracked at a time for each
@@ -157,6 +165,10 @@ never packets: filtering is not affected.
 
 - The daemon counts what was lost (gaps in the kernel's sequence numbers, and its
   buffer-overrun errors) and writes a `lost` event to `ops.jsonl`, at most every 10 seconds.
+- When the daemon is stopped (SIGTERM, as the unit does, or SIGINT) it writes the packets it has
+  read, reports the losses it has not reported yet and ends within about a second. Packets
+  logged by then that it has not read (normally the last 100 ms) are neither recorded nor
+  counted.
 - `doctor` reports `log_records_lost` while such an event is among the recent operations.
 - On the development host no record was lost up to about 760,000 logged packets per second,
   the most the test could send.

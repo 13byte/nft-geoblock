@@ -17,7 +17,7 @@ use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use geoblock_core::canon::Sha256Hex;
 use geoblock_core::country::CountryCode;
@@ -40,12 +40,8 @@ pub const META_FILE: &str = "dataset-meta.json";
 /// A bundle that passed `validate_bundle`.
 #[derive(Clone, Debug)]
 pub struct ValidatedBundle {
-    /// Resolved bundle directory (`datasets/<sha256>`).
-    pub path: PathBuf,
     /// The ranges, in canonical order.
     pub ranges: DatasetRanges,
-    /// The metadata.
-    pub meta: BundleMeta,
     /// Counts and catalog identity derived from the ranges.
     pub catalog: CatalogCounts,
 }
@@ -191,29 +187,36 @@ pub fn validate_bundle(
     {
         return Err(identity_error());
     }
-    let ranges_path = resolved.join(RANGES_FILE);
+    let contents = read_contents(&resolved)?;
+    if name != contents.0.sha256 {
+        return Err(DatasetError::invalid("dataset bundle identity is invalid"));
+    }
+    let (ranges, _, catalog) = contents;
+    Ok(ValidatedBundle { ranges, catalog })
+}
+
+/// The ranges, metadata and catalog of the bundle files in `directory`, which agree with each
+/// other. The directory's name is not looked at: a staged bundle does not have its own yet.
+pub(crate) fn read_contents(
+    directory: &Path,
+) -> Result<(DatasetRanges, BundleMeta, CatalogCounts), DatasetError> {
+    let ranges_path = directory.join(RANGES_FILE);
     let ranges_bytes = fs::read(&ranges_path)
         .map_err(|error| DatasetError::io("cannot read GeoIP dataset", &ranges_path, error))?;
     let ranges = parse_dataset(&ranges_bytes)?;
-    let meta_path = resolved.join(META_FILE);
+    let meta_path = directory.join(META_FILE);
     let meta_bytes = fs::read(&meta_path)
         .map_err(|error| DatasetError::io("cannot read dataset metadata", &meta_path, error))?;
     let meta = BundleMeta::parse(&meta_bytes)?;
     let catalog = ranges.catalog();
-    if name != ranges.sha256
-        || meta.dataset_sha256 != ranges.sha256
+    if meta.dataset_sha256 != ranges.sha256
         || meta.bundle_sha256 != ranges.sha256
         || meta.catalog_identity != catalog.sha256
         || meta.catalog != catalog
     {
         return Err(DatasetError::invalid("dataset bundle identity is invalid"));
     }
-    Ok(ValidatedBundle {
-        path: resolved,
-        ranges,
-        meta,
-        catalog,
-    })
+    Ok((ranges, meta, catalog))
 }
 
 /// Validate the bundle behind `dataset-current` (oracle `main._dataset_available` and

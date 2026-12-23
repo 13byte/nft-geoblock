@@ -17,7 +17,8 @@ A setting is resolved in this order, the later one winning:
 1. the built-in default,
 2. the configuration file `/etc/nft-geoblock/config.toml` (TOML; `config/config.toml` is a
    template with the common keys and their defaults),
-3. the `GEOBLOCK_*` environment variable of the setting.
+3. the `GEOBLOCK_*` environment variable of the setting. An empty variable of a path or a
+   program counts as unset.
 
 `nft-geoblock config` prints every effective value with its source (`default`, `file` or
 `env`); it needs no root. `nft-geoblock doctor` reports the file that was read and the
@@ -188,9 +189,9 @@ The file must be a regular file owned by root (or the user running the command) 
 writable by group or others.
 
 The file never falls back to a default. The environment keeps the Python implementation's
-lenient fallback for `GEOBLOCK_RECONCILE_DEEP_INTERVAL` (an unusable value means the
-default), but an unusable log rate is an error from either source: a typo must not become
-"no limit".
+lenient fallback for `GEOBLOCK_RECONCILE_DEEP_INTERVAL` (an unusable value means the built-in
+default, and `nft-geoblock config` shows it with the source `default`), but an unusable log
+rate is an error from either source: a typo must not become "no limit".
 
 ## Which file is read
 

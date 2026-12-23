@@ -10,6 +10,7 @@ use core::fmt;
 
 use serde::{Serialize, Serializer};
 
+use crate::action::Verdict;
 use crate::country::CountryCode;
 
 /// Every failure `geoblock-core` can report. Matched explicitly by callers (no `non_exhaustive`).
@@ -42,6 +43,9 @@ pub enum CoreError {
     /// A protected country lacks IPv4 or IPv6 ranges in the dataset (oracle
     /// `_always_allowed_countries`); no table may be built without them.
     ProtectedCountryWithoutRanges(CountryCode),
+    /// This /16 network of the compiled sets `near4` and `full4` does not agree with `always4` and
+    /// `src4`: the table would give the verdict `given` to addresses that get the other one.
+    UncoveredNetwork { network: String, given: Verdict },
     /// A policy rule names a country that is not in the dataset catalog (oracle `_policy_shape`).
     PolicyCountryNotInDataset(CountryCode),
 }
@@ -62,12 +66,13 @@ pub enum Code {
     ForeignTableInScript,
     OverlappingIntervals,
     ProtectedCountryWithoutRanges,
+    UncoveredNetwork,
     PolicyCountryNotInDataset,
 }
 
 impl Code {
     /// Every code, in declaration order.
-    pub const ALL: [Code; 14] = [
+    pub const ALL: [Code; 15] = [
         Self::InvalidCountryCode,
         Self::ProtectedCountry,
         Self::InvalidAction,
@@ -81,6 +86,7 @@ impl Code {
         Self::ForeignTableInScript,
         Self::OverlappingIntervals,
         Self::ProtectedCountryWithoutRanges,
+        Self::UncoveredNetwork,
         Self::PolicyCountryNotInDataset,
     ];
 
@@ -101,6 +107,7 @@ impl Code {
             Self::ForeignTableInScript => "foreign_table_in_script",
             Self::OverlappingIntervals => "overlapping_intervals",
             Self::ProtectedCountryWithoutRanges => "protected_country_without_ranges",
+            Self::UncoveredNetwork => "uncovered_network",
             Self::PolicyCountryNotInDataset => "policy_country_not_in_dataset",
         }
     }
@@ -130,6 +137,7 @@ impl CoreError {
             Self::ForeignTableInScript(_) => Code::ForeignTableInScript,
             Self::OverlappingIntervals(_) => Code::OverlappingIntervals,
             Self::ProtectedCountryWithoutRanges(_) => Code::ProtectedCountryWithoutRanges,
+            Self::UncoveredNetwork { .. } => Code::UncoveredNetwork,
             Self::PolicyCountryNotInDataset(_) => Code::PolicyCountryNotInDataset,
         }
     }
@@ -184,6 +192,16 @@ impl fmt::Display for CoreError {
                 f,
                 "always-allowed country {code} requires non-empty IPv4 and IPv6 ranges"
             ),
+            Self::UncoveredNetwork { network, given } => {
+                let (does, verdict) = match given {
+                    Verdict::Accept => ("accept", "blocked"),
+                    Verdict::Drop => ("drop", "accepted"),
+                };
+                write!(
+                    f,
+                    "the compiled table would {does} {verdict} addresses in {network}/16"
+                )
+            }
             Self::PolicyCountryNotInDataset(code) => write!(
                 f,
                 "policy references countries missing from the dataset: {code}"

@@ -186,7 +186,13 @@ impl fmt::Display for KernelError {
             }
             Self::OutputParse { what, detail } => write!(f, "cannot parse {what}: {detail}"),
             Self::Netlink { errno, context } => {
-                write!(f, "netlink {context} failed: errno {errno}")
+                write!(f, "netlink {context} failed: errno {errno}")?;
+                // `io::Error` says "<text> (os error <n>)".
+                let text = std::io::Error::from_raw_os_error(*errno).to_string();
+                match text.split_once(" (os error") {
+                    Some((text, _)) if *errno != 0 => write!(f, " ({text})"),
+                    _ => Ok(()),
+                }
             }
             Self::SetMissing { table, set } => {
                 write!(f, "set {set} does not exist in table {table}")

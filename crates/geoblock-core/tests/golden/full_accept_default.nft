@@ -18,6 +18,16 @@ table inet geoblock {
 		}
 	}
 
+	set full4 {
+		type ipv4_addr
+		size 1
+	}
+
+	set near4 {
+		type ipv4_addr
+		size 1
+	}
+
 	set src4 {
 		type ipv4_addr
 		flags interval
@@ -65,22 +75,32 @@ table inet geoblock {
 		counter accept comment "nft-geoblock:policy=ddcdcaf401c5f794b6fb1e90af16bf2e4309f37cdcdc4a1cd4dc114b8fa68583 family=6"
 	}
 
-	chain early {
-		type filter hook prerouting priority raw; policy accept;
-		meta l4proto != tcp accept
-		tcp flags & (fin | syn | rst | ack) != syn accept
-		iifname "lo" accept
+	chain local {
+		ip saddr @always4 goto allow4
+		ip6 saddr @always6 goto allow6
+		accept
+	}
+
+	chain syn {
+		iif "lo" accept
 		fib daddr type != local accept
 		ip saddr @src4 goto deny4
 		ip6 saddr @src6 goto deny6
 	}
 
+	chain early {
+		type filter hook prerouting priority raw; policy accept;
+		meta l4proto != tcp accept
+		tcp flags & (fin | syn | rst | ack) != syn accept
+		goto syn
+	}
+
 	chain input {
 		type filter hook input priority filter - 5; policy accept;
-		ct state established,related accept comment "nft-geoblock:dataset=dd56de4137951d9c92681b03416ec15f886b4482a27e3a517d32f085244cbe5d layout=3"
+		ct state established,related accept comment "nft-geoblock:dataset=dd56de4137951d9c92681b03416ec15f886b4482a27e3a517d32f085244cbe5d layout=4"
+		iif "lo" goto local
 		ip saddr @always4 goto allow4
 		ip6 saddr @always6 goto allow6
-		iifname "lo" accept
 		ip saddr @src4 goto deny4
 		ip6 saddr @src6 goto deny6
 		meta nfproto ipv4 goto dflt4

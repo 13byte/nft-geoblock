@@ -1,6 +1,7 @@
 //! Contract: every state path and knob of the tool, resolved once from `GEOBLOCK_*` variables
 //! (program paths are resolved by `geoblock-kernel` from the same map). The configuration file
 //! is not read here: `config` lowers it into the same variables, below the environment's.
+//! An empty path variable counts as unset.
 //! Inputs: a map of variable names to values (`from_map`, pure).
 //! Outputs: `Settings` with public fields; defaults and derivations follow the oracle's
 //! `settings.py`, `locking.py`, `policy.py` and `main.py` (a derived default follows the
@@ -70,6 +71,8 @@ pub const DEFAULT_KR_MIN_IPV4_THRESHOLD: i64 = 1000;
 pub const DEFAULT_KR_MAX_IPV4_ADDRESSES: u64 = 268_435_456;
 /// Default of `GEOBLOCK_PROC_DIR`.
 pub const DEFAULT_PROC_DIR: &str = "/proc";
+/// The variable holding the seconds between two deep checks.
+pub const DEEP_INTERVAL_VAR: &str = "GEOBLOCK_RECONCILE_DEEP_INTERVAL";
 /// The variable holding the protected countries.
 pub const PROTECTED_COUNTRIES_VAR: &str = "GEOBLOCK_PROTECTED_COUNTRIES";
 
@@ -181,12 +184,15 @@ pub struct Settings {
     pub proc_dir: PathBuf,
 }
 
+/// The path `name` holds; an unset or empty variable is `default`.
 fn path_or(
     env: &BTreeMap<String, String>,
     name: &str,
     default: impl FnOnce() -> PathBuf,
 ) -> PathBuf {
-    env.get(name).map_or_else(default, PathBuf::from)
+    env.get(name)
+        .filter(|path| !path.is_empty())
+        .map_or_else(default, PathBuf::from)
 }
 
 /// The text of the process variable `name`; one that is not UTF-8 is `InvalidSetting`.
@@ -204,13 +210,20 @@ fn invalid(name: &str, value: &str) -> StateError {
     }
 }
 
+/// The deep interval `raw` sets, in seconds; `None` when it is unusable (the built-in default
+/// then applies, whatever the file says).
+#[must_use]
+pub fn deep_interval(raw: &str) -> Option<f64> {
+    raw.trim().parse::<f64>().ok().filter(|value| *value >= 0.0)
+}
+
 /// Default of `GEOBLOCK_RECONCILE_LOCK_TIMEOUT`.
 pub const RECONCILE_LOCK_TIMEOUT: Duration = Duration::from_secs(30);
 /// Default of `GEOBLOCK_UPDATE_LOCK_TIMEOUT`.
 pub const UPDATE_LOCK_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// A lock timeout in seconds: unparsable, negative or NaN values are `InvalidSetting`; `inf`
-/// waits forever.
+/// and any other number beyond the range of `Duration` wait forever.
 fn lock_timeout(
     env: &BTreeMap<String, String>,
     name: &str,
@@ -220,12 +233,11 @@ fn lock_timeout(
         return Ok(Some(default));
     };
     let value = raw.trim().parse::<f64>().map_err(|_| invalid(name, raw))?;
-    if value.is_infinite() && value > 0.0 {
-        return Ok(None);
+    match Duration::try_from_secs_f64(value) {
+        Ok(timeout) => Ok(Some(timeout)),
+        Err(_) if value > 0.0 => Ok(None),
+        Err(_) => Err(invalid(name, raw)),
     }
-    Duration::try_from_secs_f64(value)
-        .map(Some)
-        .map_err(|_| invalid(name, raw))
 }
 
 /// `GEOBLOCK_PROTECTED_COUNTRIES`: codes separated by commas, blanks around them ignored.
@@ -355,11 +367,8 @@ impl Settings {
             )?,
         };
         let reconcile_deep_interval = env
-            .get("GEOBLOCK_RECONCILE_DEEP_INTERVAL")
-            .map_or(Some(DEFAULT_DEEP_INTERVAL_SECONDS), |raw| {
-                raw.trim().parse::<f64>().ok()
-            })
-            .filter(|value| *value >= 0.0)
+            .get(DEEP_INTERVAL_VAR)
+            .and_then(|raw| deep_interval(raw))
             .unwrap_or(DEFAULT_DEEP_INTERVAL_SECONDS);
         let reconcile_lock_timeout = lock_timeout(
             env,
@@ -472,6 +481,15 @@ mod tests {
         assert_eq!(settings.access_log_file, path("/tmp/v/logs/access.jsonl"));
         assert_eq!(settings.ops_log_file, path("/tmp/v/logs/ops.jsonl"));
         assert_eq!(settings.update_log_file, path("/tmp/v/logs/update.jsonl"));
+    }
+
+    #[test]
+    fn an_empty_path_variable_is_as_good_as_unset() {
+        for key in crate::config::rescue_keys() {
+            let settings = Settings::from_map(&map(&[(key.var, "")])).unwrap();
+            let unset = Settings::from_map(&map(&[])).unwrap();
+            assert_eq!(settings, unset, "{}", key.var);
+        }
     }
 
     #[test]

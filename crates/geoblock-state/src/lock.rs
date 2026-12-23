@@ -2,7 +2,7 @@
 //! Inputs: `Settings` (`lock_file`, `install_transaction`), a timeout.
 //! Outputs: `WriterLock` (exclusive `flock` on `<lock_dir>/maintenance.lock`, released on drop)
 //! and `lock_status` (a probe for `doctor` that never locks: `probe` reads the kernel's lock
-//! table).
+//! table). Both name a holder only when that table lists the pid of the owner line.
 //! Invariants: the lock file is opened through `trusted_open` (no symlink anywhere, validated owners and
 //! modes); acquisition polls `try_lock` every 10 ms until the deadline like the oracle (a timeout
 //! beyond the range of `Instant` waits forever, like `None`); after
@@ -56,12 +56,24 @@ fn check_fence(settings: &Settings) -> Result<(), StateError> {
     }
 }
 
-/// The last owner recorded in the lock file, if it is complete and names the file's inode.
-fn read_owner(path: &Path) -> Option<LockOwner> {
-    let Opened { mut file, identity } = open_lock(path, false).ok()?;
+/// The recorded owner of the busy lock `file`, when the kernel names it as a holder: a holder
+/// that wrote no line leaves that of an earlier one.
+fn holder(mut file: &File, identity: (u64, u64), path: &Path) -> Option<LockOwner> {
+    let holders = probe::flock_holders(file, identity).ok()?;
+    let owner = read_owner(&mut file, identity, path).ok()?;
+    owner.filter(|owner| holders.contains(&owner.pid))
+}
+
+/// The last owner recorded in the lock file, if its line is complete and names this file.
+fn read_owner(
+    file: &mut impl Read,
+    identity: (u64, u64),
+    path: &Path,
+) -> Result<Option<LockOwner>, StateError> {
     let mut text = String::new();
-    file.read_to_string(&mut text).ok()?;
-    LockOwner::parse(&text, identity)
+    file.read_to_string(&mut text)
+        .map_err(|e| StateError::io(path, &e))?;
+    Ok(LockOwner::parse(&text, identity))
 }
 
 /// An `flock` held on the lock file; unlocks and deregisters on drop.
@@ -102,7 +114,7 @@ impl WriterLock {
                 Ok(()) => break,
                 Err(TryLockError::WouldBlock) => {
                     if deadline.is_some_and(|d| Instant::now() >= d) {
-                        let holder_pid = read_owner(&path).map(|owner| owner.pid);
+                        let holder_pid = holder(&file, identity, &path).map(|owner| owner.pid);
                         return Err(StateError::LockBusy { path, holder_pid });
                     }
                     std::thread::sleep(POLL);
@@ -143,8 +155,8 @@ fn write_owner(file: &mut File, line: &str) -> std::io::Result<()> {
 pub struct LockStatus {
     /// Some process (possibly this one) holds the lock right now.
     pub held: bool,
-    /// The last owner line written; describes the current holder when `held`, otherwise the
-    /// previous one.
+    /// The last owner line written: the current holder when `held` (`None` when the holder is
+    /// another process than the line names), otherwise the previous one.
     pub owner: Option<LockOwner>,
 }
 
@@ -162,13 +174,12 @@ pub fn lock_status(settings: &Settings) -> Result<LockStatus, StateError> {
         }
         Err(error) => return Err(open_error(path, error)),
     };
-    let held = probe::flock_held(&file, identity)?;
-    let mut text = String::new();
-    file.read_to_string(&mut text)
-        .map_err(|e| StateError::io(path, &e))?;
+    let holders = probe::flock_holders(&file, identity)?;
+    let held = !holders.is_empty();
+    let owner = read_owner(&mut file, identity, path)?;
     Ok(LockStatus {
         held,
-        owner: LockOwner::parse(&text, identity),
+        owner: owner.filter(|owner| !held || holders.contains(&owner.pid)),
     })
 }
 

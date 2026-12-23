@@ -2,26 +2,28 @@
 //! Inputs: program path, argv (without argv[0]), optional stdin bytes, a timeout.
 //! Outputs: `Output { status, stdout, stderr }`. At most `STDOUT_CAP` bytes of stdout are kept
 //! (more is `OutputParse`) and at most `STDERR_CAP` bytes of stderr (the rest is dropped); both
-//! pipes are always read to the end, so the child never blocks on them.
-//! Invariants: no shell; environment reduced to `PATH` and `LC_ALL=C`; stdin is fed from a
-//! writer thread while stdout and stderr are drained concurrently, so a 45 MB script cannot
-//! deadlock on a full pipe; the child leads its own process group, and on timeout that whole
-//! group is killed (`SIGKILL`) and the child reaped before returning, so a helper the child
-//! started cannot keep the pipes open and hold the caller past the timeout. A child in its own
+//! pipes are always read to the end, so the child never blocks on them. `stream` hands stdout to
+//! a function as it arrives instead of keeping it.
+//! Invariants: no shell; environment reduced to `PATH` and `LC_ALL=C`; one loop feeds stdin and
+//! drains stdout and stderr as each pipe is ready, so a 45 MB script cannot deadlock on a full
+//! pipe; the timeout covers the whole run: feeding stdin, reading both pipes to their end and the
+//! child's exit. The child leads its own process group. At the timeout that whole group is
+//! killed (`SIGKILL`) and the child reaped, and the caller returns without waiting for the pipes
+//! again: neither a helper the child left behind nor one that moved to another group can hold it
+//! by keeping a pipe open. The child is reaped only when its pipes are at their end or its group
+//! was killed, so the group id cannot name another group by then. A child in its own
 //! group does not get the terminal's signals: when this process is interrupted, a running child
-//! finishes on its own (an `nft` transaction is atomic either way). Helper
-//! threads are started through `std::thread::Builder`: one that cannot be started is an `Io`
-//! error, returned after the group was killed and the child reaped (never a panic).
+//! finishes on its own (an `nft` transaction is atomic either way).
 //! A child killed by a signal reports status `128 + signal`.
 //! Must not: include stdin content in errors; leave a child unreaped.
 
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
-use std::process::{Child, Command, ExitStatus, Stdio};
-use std::thread::Builder;
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::process::{Pid, Signal, kill_process_group};
 
 use crate::error::{KernelError, trimmed_excerpt};
@@ -40,11 +42,33 @@ pub const STDOUT_CAP: u64 = 256 << 20;
 /// excerpt of `STDERR_LIMIT` bytes).
 pub const STDERR_CAP: u64 = 64 << 10;
 
-/// Bytes read from one pipe, up to a cap; `overflowed` when the pipe carried more.
-#[derive(Debug, Default)]
+/// Most bytes read from a pipe at once (the default capacity of a pipe).
+const CHUNK: usize = 64 << 10;
+
+/// The first bytes of a stream, up to a cap; `overflowed` when it carried more.
+#[derive(Debug)]
 struct Captured {
     bytes: Vec<u8>,
+    cap: u64,
     overflowed: bool,
+}
+
+impl Captured {
+    fn new(cap: u64) -> Self {
+        Self {
+            bytes: Vec::new(),
+            cap,
+            overflowed: false,
+        }
+    }
+
+    fn push(&mut self, chunk: &[u8]) {
+        let kept = u64::try_from(self.bytes.len()).unwrap_or(u64::MAX);
+        let room = usize::try_from(self.cap.saturating_sub(kept)).unwrap_or(usize::MAX);
+        self.bytes
+            .extend_from_slice(&chunk[..room.min(chunk.len())]);
+        self.overflowed |= chunk.len() > room;
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,6 +97,29 @@ pub fn run(
     stdin: Option<&[u8]>,
     timeout: Duration,
 ) -> Result<Output, KernelError> {
+    let mut stdout = Captured::new(STDOUT_CAP);
+    let mut output = stream(program, args, stdin, timeout, |chunk| stdout.push(chunk))?;
+    if stdout.overflowed {
+        return Err(KernelError::parse(
+            format!("{} output", program_name(program)),
+            format!("larger than {STDOUT_CAP} bytes"),
+        ));
+    }
+    output.stdout = stdout.bytes;
+    Ok(output)
+}
+
+/// Like `run`, but gives stdout to `sink` in the pieces it arrives in; `Output::stdout` is empty.
+///
+/// # Errors
+/// As `run`, without the limit on stdout.
+pub(crate) fn stream(
+    program: &Path,
+    args: &[&str],
+    stdin: Option<&[u8]>,
+    timeout: Duration,
+    sink: impl FnMut(&[u8]),
+) -> Result<Output, KernelError> {
     let mut command = base_command(program, args);
     command.stdin(if stdin.is_some() {
         Stdio::piped()
@@ -81,83 +128,48 @@ pub fn run(
     });
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = spawn(command, program)?;
-    let stdin_pipe = child.stdin.take();
-    let stdout_pipe = child.stdout.take();
-    let stderr_pipe = child.stderr.take();
     let deadline = Instant::now() + timeout;
-
-    std::thread::scope(|scope| {
-        let started = (|| {
-            let writer = match (stdin_pipe, stdin) {
-                (Some(mut pipe), Some(data)) => {
-                    Some(Builder::new().spawn_scoped(scope, move || {
-                        let written = pipe.write_all(data);
-                        drop(pipe);
-                        written
-                    })?)
-                }
-                _ => None,
-            };
-            let out_reader = stdout_pipe
-                .map(|pipe| Builder::new().spawn_scoped(scope, move || drain(pipe, STDOUT_CAP)))
-                .transpose()?;
-            let err_reader = stderr_pipe
-                .map(|pipe| Builder::new().spawn_scoped(scope, move || drain(pipe, STDERR_CAP)))
-                .transpose()?;
-            Ok::<_, std::io::Error>((writer, out_reader, err_reader))
-        })();
-        // Threads already started end once the child is gone (EOF or EPIPE); the scope joins them.
-        let (writer, out_reader, err_reader) = match started {
-            Ok(handles) => handles,
-            Err(error) => {
-                reap(&mut child);
-                return Err(thread_error(program, &error));
-            }
-        };
-        let waited = wait_until(&mut child, deadline);
-        let write_result = writer.map(|handle| handle.join());
-        let stdout = joined(out_reader, "reading child stdout")?.unwrap_or_default();
-        let stderr = joined(err_reader, "reading child stderr")?.unwrap_or_default();
-        let waited = waited.map_err(|error| {
-            KernelError::io(format!("waiting for {}", program_name(program)), &error)
-        })?;
-        let Some(status) = waited else {
-            return Err(KernelError::Timeout {
-                program: program_name(program),
-                seconds: timeout.as_secs(),
-            });
-        };
-        let status = status_code(status);
-        match write_result {
-            Some(Err(_)) => {
-                return Err(KernelError::Io {
-                    context: format!("feeding stdin of {}", program_name(program)),
-                    detail: "writer thread panicked".into(),
-                });
-            }
-            // A child that stops reading early fails on its own; only report a write error
-            // when the child claims success.
-            Some(Ok(Err(error)))
-                if status == 0 && error.kind() != std::io::ErrorKind::BrokenPipe =>
-            {
-                return Err(KernelError::io(
-                    format!("feeding stdin of {}", program_name(program)),
-                    &error,
-                ));
-            }
-            _ => {}
+    let mut pipes = Pipes {
+        stdin: child.stdin.take(),
+        stdout: child.stdout.take(),
+        stderr: child.stderr.take(),
+    };
+    let mut stderr = Captured::new(STDERR_CAP);
+    let exchanged = pipes.exchange(stdin.unwrap_or_default(), sink, &mut stderr, deadline);
+    let waited = match exchanged {
+        Ok(Some(written)) => {
+            wait_until(&mut child, deadline).map(|status| Some((status?, written)))
         }
-        if stdout.overflowed {
-            return Err(KernelError::parse(
-                format!("{} output", program_name(program)),
-                format!("larger than {STDOUT_CAP} bytes"),
-            ));
+        Ok(None) => reap(&mut child).map(|_| None),
+        Err(error) => {
+            let _ = reap(&mut child);
+            Err(error)
         }
-        Ok(Output {
-            status,
-            stdout: stdout.bytes,
-            stderr: stderr.bytes,
-        })
+    };
+    let waited = waited
+        .map_err(|error| KernelError::io(format!("running {}", program_name(program)), &error))?;
+    let Some((status, written)) = waited else {
+        return Err(KernelError::Timeout {
+            program: program_name(program),
+            seconds: timeout.as_secs(),
+        });
+    };
+    let status = status_code(status);
+    // A child that stops reading early fails on its own; only report a write error when the
+    // child claims success.
+    if let Err(error) = written
+        && status == 0
+        && error.kind() != ErrorKind::BrokenPipe
+    {
+        return Err(KernelError::io(
+            format!("feeding stdin of {}", program_name(program)),
+            &error,
+        ));
+    }
+    Ok(Output {
+        status,
+        stdout: Vec::new(),
+        stderr: stderr.bytes,
     })
 }
 
@@ -235,33 +247,114 @@ fn status_code(status: ExitStatus) -> i32 {
     }
 }
 
-/// Keeps the first `cap` bytes of `pipe` and reads the rest to the end without keeping it, so
-/// the child never blocks on a full pipe.
-fn drain<R: Read>(mut pipe: R, cap: u64) -> std::io::Result<Captured> {
-    let mut bytes = Vec::new();
-    pipe.by_ref().take(cap).read_to_end(&mut bytes)?;
-    let dropped = std::io::copy(&mut pipe, &mut std::io::sink())?;
-    Ok(Captured {
-        bytes,
-        overflowed: dropped > 0,
-    })
+/// This side of a child's pipes; one that is finished with is closed (`None`).
+struct Pipes {
+    stdin: Option<ChildStdin>,
+    stdout: Option<ChildStdout>,
+    stderr: Option<ChildStderr>,
 }
 
-fn joined<T>(
-    handle: Option<std::thread::ScopedJoinHandle<'_, std::io::Result<T>>>,
-    what: &str,
-) -> Result<Option<T>, KernelError> {
-    let Some(handle) = handle else {
-        return Ok(None);
-    };
-    match handle.join() {
-        Ok(Ok(value)) => Ok(Some(value)),
-        Ok(Err(error)) => Err(KernelError::io(what.to_owned(), &error)),
-        Err(_) => Err(KernelError::Io {
-            context: what.to_owned(),
-            detail: "thread panicked".into(),
-        }),
+impl Pipes {
+    /// Writes `data` to stdin and reads stdout and stderr to their end. `Ok(None)` when that is
+    /// not done by `deadline`; the inner result is how the writing ended.
+    fn exchange(
+        &mut self,
+        data: &[u8],
+        mut stdout: impl FnMut(&[u8]),
+        stderr: &mut Captured,
+        deadline: Instant,
+    ) -> std::io::Result<Option<std::io::Result<()>>> {
+        let mut rest = data;
+        let mut written = Ok(());
+        let mut chunk = vec![0_u8; CHUNK];
+        if let Some(pipe) = &self.stdin {
+            // A write to a blocking pipe waits for room for all of it, past any deadline.
+            rustix::io::ioctl_fionbio(pipe, true)?;
+        }
+        loop {
+            if rest.is_empty() {
+                self.stdin = None;
+            }
+            if self.stdin.is_none() && self.stdout.is_none() && self.stderr.is_none() {
+                return Ok(Some(written));
+            }
+            let Some([write, read_out, read_err]) = self.ready(deadline)? else {
+                return Ok(None);
+            };
+            if write && let Some(pipe) = &mut self.stdin {
+                match pipe.write(rest) {
+                    Ok(count) => rest = &rest[count..],
+                    Err(error) if is_retry(&error) => {}
+                    Err(error) => {
+                        written = Err(error);
+                        self.stdin = None;
+                    }
+                }
+            }
+            if read_out {
+                read_chunk(&mut self.stdout, &mut chunk, &mut stdout)?;
+            }
+            if read_err {
+                read_chunk(&mut self.stderr, &mut chunk, |bytes| stderr.push(bytes))?;
+            }
+        }
     }
+
+    /// Waits until a pipe can be used (or is at its end) and tells which: stdin, stdout, stderr.
+    /// `None` at `deadline`.
+    fn ready(&self, deadline: Instant) -> std::io::Result<Option<[bool; 3]>> {
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(None);
+            }
+            let mut polled = Vec::with_capacity(3);
+            if let Some(pipe) = &self.stdin {
+                polled.push((0, PollFd::new(pipe, PollFlags::OUT)));
+            }
+            if let Some(pipe) = &self.stdout {
+                polled.push((1, PollFd::new(pipe, PollFlags::IN)));
+            }
+            if let Some(pipe) = &self.stderr {
+                polled.push((2, PollFd::new(pipe, PollFlags::IN)));
+            }
+            let (which, mut fds): (Vec<usize>, Vec<PollFd<'_>>) = polled.into_iter().unzip();
+            let left = Timespec::try_from(left).map_err(std::io::Error::other)?;
+            match poll(&mut fds, Some(&left)) {
+                Ok(0) | Err(rustix::io::Errno::INTR) => {}
+                Ok(_) => {
+                    let mut ready = [false; 3];
+                    for (index, fd) in which.into_iter().zip(&fds) {
+                        ready[index] = !fd.revents().is_empty();
+                    }
+                    return Ok(Some(ready));
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+}
+
+fn is_retry(error: &std::io::Error) -> bool {
+    matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted)
+}
+
+/// Reads once from a pipe that is ready; closes it at its end.
+fn read_chunk<R: Read>(
+    pipe: &mut Option<R>,
+    chunk: &mut [u8],
+    mut sink: impl FnMut(&[u8]),
+) -> std::io::Result<()> {
+    let Some(open) = pipe else {
+        return Ok(());
+    };
+    match open.read(chunk) {
+        Ok(0) => *pipe = None,
+        Ok(count) => sink(&chunk[..count]),
+        Err(error) if is_retry(&error) => {}
+        Err(error) => return Err(error),
+    }
+    Ok(())
 }
 
 /// Kills the process group `child` leads. Only for a child that was not reaped yet: until
@@ -285,9 +378,7 @@ fn wait_until(child: &mut Child, deadline: Instant) -> std::io::Result<Option<Ex
         }
         let now = Instant::now();
         if now >= deadline {
-            // The kill fails only when the child already exited; wait reaps it either way.
-            kill_group(child);
-            child.wait()?;
+            reap(child)?;
             return Ok(None);
         }
         std::thread::sleep(pause.min(deadline - now));
@@ -295,17 +386,11 @@ fn wait_until(child: &mut Child, deadline: Instant) -> std::io::Result<Option<Ex
     }
 }
 
-/// Kills the group of a child whose run is being abandoned, and reaps the child.
-fn reap(child: &mut Child) {
+/// Kills the group of a child whose run is over, and reaps the child. The kill fails only when
+/// the group is gone already; the wait reaps the child either way.
+fn reap(child: &mut Child) -> std::io::Result<ExitStatus> {
     kill_group(child);
-    let _ = child.wait();
-}
-
-fn thread_error(program: &Path, error: &std::io::Error) -> KernelError {
-    KernelError::io(
-        format!("starting a thread for {}", program_name(program)),
-        error,
-    )
+    child.wait()
 }
 
 #[cfg(test)]
@@ -388,15 +473,78 @@ mod tests {
             "returned after {:?}",
             started.elapsed()
         );
-        let helper = std::fs::read_to_string(&pid_file).unwrap();
-        let state = std::fs::read_to_string(format!("/proc/{}/stat", helper.trim()))
-            .ok()
-            .and_then(|stat| {
-                let (_, rest) = stat.rsplit_once(") ")?;
-                rest.chars().next()
-            });
-        // Gone, or a zombie its new parent has not reaped yet.
-        assert!(matches!(state, None | Some('Z')), "helper state {state:?}");
+        assert_dies(&pid_file);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Waits until the process whose id `pid_file` holds is gone, or a zombie its new parent has
+    /// not reaped yet: a kill takes effect a moment after it was sent.
+    fn assert_dies(pid_file: &Path) {
+        let pid = std::fs::read_to_string(pid_file).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let state = std::fs::read_to_string(format!("/proc/{}/stat", pid.trim()))
+                .ok()
+                .and_then(|stat| {
+                    let (_, rest) = stat.rsplit_once(") ")?;
+                    rest.chars().next()
+                });
+            if matches!(state, None | Some('Z')) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "helper state {state:?}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn a_helper_that_outlives_the_child_does_not_hold_the_caller_past_the_timeout() {
+        // The child ends with status 0 once its helper runs; the helper keeps stdout and stderr
+        // open for 30 s, or only stdin. With `setsid` it reports from its own session, out of
+        // the child's group, so the timeout cannot kill it.
+        let dir =
+            std::env::temp_dir().join(format!("geoblock-exec-outlive-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let pid_file = dir.join("helper.pid");
+        let report = format!("echo $$ > {0}.new; mv {0}.new {0}", pid_file.display());
+        let wait = format!("until [ -e {} ]; do sleep 0.01; done", pid_file.display());
+        let data = vec![b'z'; 1 << 20];
+        for (helper, stdin) in [
+            (format!("sh -c '{report}; exec sleep 30'"), None),
+            (
+                format!("exec 3<&0; sh -c '{report}; exec sleep 30' >/dev/null 2>&1"),
+                Some(data.as_slice()),
+            ),
+            (format!("setsid sh -c '{report}; exec sleep 30'"), None),
+        ] {
+            let _ = std::fs::remove_file(&pid_file);
+            let script = format!("{helper} & {wait}; exit 0");
+            // On a loaded machine the helper may not have started by the timeout, and then the
+            // run says nothing: again, with more time.
+            for timeout in [500, 2_000, 8_000].map(Duration::from_millis) {
+                let started = Instant::now();
+                let result = run(sh(), &["-c", &script], stdin, timeout);
+                let elapsed = started.elapsed();
+                assert!(
+                    elapsed < timeout + Duration::from_secs(10),
+                    "{helper}: a timeout of {timeout:?} held the caller for {elapsed:?}: {result:?}"
+                );
+                assert_eq!(result.unwrap_err().code(), Code::Timeout, "{helper}");
+                if pid_file.exists() {
+                    break;
+                }
+            }
+            if helper.starts_with("setsid") {
+                let pid = std::fs::read_to_string(&pid_file).unwrap();
+                let pid = Pid::from_raw(pid.trim().parse().unwrap()).unwrap();
+                match rustix::process::kill_process(pid, Signal::KILL) {
+                    Ok(()) | Err(rustix::io::Errno::SRCH) => {}
+                    Err(error) => panic!("{error}"),
+                }
+            }
+            assert_dies(&pid_file);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

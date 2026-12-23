@@ -1,9 +1,10 @@
 //! Contract: derive machine-readable problems from the doctor sections (pure).
 //! Inputs: a `DoctorReport` with its sections filled. Outputs: problems in section order.
 //! Invariants: severities are `error` (the firewall or its state is broken: database, dataset,
-//! policy, kernel not healthy, deep mismatch, a pending policy whose last apply failed and
+//! policy, kernel not healthy, deep mismatch, a pending policy (`kernel_policy_pending`) or
+//! pending log settings or layout (`kernel_settings_pending`) whose last apply failed and
 //! recorded `last_error`, live SSH sessions that cannot be judged), `warning` (degraded or needs
-//! attention, e.g. a pending policy with no recorded failure) or `info`;
+//! attention, e.g. either of them pending with no recorded failure) or `info`;
 //! a dataset without usable metadata and, with `--deep`, a damaged bundle are
 //! `dataset_unavailable`; sets that `--deep` could not compare are `kernel_deep_unavailable`;
 //! a dataset is stale after 45 days; the owned input hook must sit at `filter - 5`; any
@@ -120,23 +121,32 @@ pub(crate) fn derive(report: &DoctorReport) -> Vec<Problem> {
     if let Some(code) = kernel_code {
         out.push(Problem::new(code, Severity::Error, kernel.detail.clone()));
     }
-    if kernel.policy_matches_desired == Some(false) {
-        let problem = match &kernel.last_error {
-            Some(error) => Problem::new(
-                "kernel_policy_pending",
-                Severity::Error,
-                format!(
-                    "the verified table enforces an older policy or dataset and the last apply \
-                     failed: {error}"
+    for (code, matches, what) in [
+        (
+            "kernel_policy_pending",
+            kernel.policy_matches_desired,
+            "enforces an older policy or dataset",
+        ),
+        (
+            "kernel_settings_pending",
+            kernel.settings_match_desired,
+            "has other log settings than the configured ones, or an older layout",
+        ),
+    ] {
+        if matches == Some(false) {
+            out.push(match &kernel.last_error {
+                Some(error) => Problem::new(
+                    code,
+                    Severity::Error,
+                    format!("the verified table {what} and the last apply failed: {error}"),
                 ),
-            ),
-            None => Problem::new(
-                "kernel_policy_pending",
-                Severity::Warning,
-                "the verified table enforces an older policy or dataset; a reconcile is pending",
-            ),
-        };
-        out.push(problem);
+                None => Problem::new(
+                    code,
+                    Severity::Warning,
+                    format!("the verified table {what}; a reconcile is pending"),
+                ),
+            });
+        }
     }
     if let Some(deep) = &kernel.deep {
         if deep.matches == Some(false) {
