@@ -465,6 +465,169 @@ fn foreign_view_is_stable_while_the_owned_table_changes() {
     );
 }
 
+/// Every table but the owned one, as nft lists it by its name.
+fn listed_by_name(names: &[&str], flags: &str) -> Vec<(String, String)> {
+    names
+        .iter()
+        .map(|name| {
+            let text = sh(&format!("nft {flags} list table {name}"));
+            ((*name).to_owned(), nft::stable_listing(&text))
+        })
+        .collect()
+}
+
+/// `(family name, text)` of every table of a view, whose digests must be those of the texts.
+fn texts(view: &foreign::ForeignView) -> Vec<(String, String)> {
+    let mut full = String::new();
+    let texts = view
+        .tables
+        .iter()
+        .map(|table| {
+            let name = format!("{} {}", table.family, table.name);
+            assert_eq!(table.sha256, sha256_hex(table.text.as_bytes()), "{name}");
+            full.push_str(&format!("{name} {}\n", table.sha256.as_str()));
+            (name, table.text.clone())
+        })
+        .collect();
+    assert_eq!(view.full_digest, sha256_hex(full.as_bytes()));
+    texts
+}
+
+/// The kernel takes any table name; nft's command line only an identifier that is no keyword. A
+/// program that talks netlink (or `nft -j`) can create the others. They are listed like every
+/// table, and the text of the others stays what `nft list table` prints.
+#[test]
+#[ignore = "kernel: run through tests/netns/kernel/run.sh"]
+fn the_foreign_view_lists_tables_nft_cannot_name() {
+    if !enabled() {
+        return;
+    }
+    let programs = Programs::from_map(&BTreeMap::new()).unwrap();
+    sh("foreign_setup");
+    load_fixture();
+    let plain = [
+        "inet friends_sandbox",
+        "ip filter",
+        "ip nat",
+        "ip sshguard",
+        "ip6 filter",
+        "ip6 sshguard",
+    ];
+    let view = |elements| texts(&foreign::view(&programs, elements).unwrap());
+    let ordinary = [
+        listed_by_name(&plain, "-s -t"),
+        listed_by_name(&plain, "-s"),
+    ];
+    assert_eq!([view(false), view(true)], ordinary);
+
+    // Tables with the content of `model`, each under a name nft does not read.
+    let odd = [
+        "4in6",
+        "counter",
+        "my table",
+        "q\"x",
+        "x; add table ip injected",
+    ];
+    sh(r#"nft -f - <<'EOF'
+table inet model {
+	set seen {
+		type ipv4_addr
+		flags interval
+		elements = { 192.0.2.0/24, 198.51.100.7 }
+	}
+	chain input {
+		type filter hook input priority 10; policy accept;
+		ip saddr @seen counter drop comment "}"
+	}
+}
+EOF"#);
+    let model = [false, true].map(|elements| {
+        let tables = view(elements);
+        let text = tables.into_iter().find(|(name, _)| name == "inet model");
+        text.unwrap().1
+    });
+    assert!(!model[0].contains("192.0.2.0/24") && model[1].contains("192.0.2.0/24"));
+    let names = serde_json::to_string(&odd).unwrap();
+    sh(&format!(
+        r#"nft -j list table inet model | python3 -c '
+import json, subprocess, sys
+model = json.load(sys.stdin)["nftables"][1:]
+for name in json.loads(sys.argv[1]):
+    commands = []
+    for item in model:
+        (kind, value), = json.loads(json.dumps(item)).items()
+        value["name" if kind == "table" else "table"] = name
+        value.pop("handle")
+        commands.append({{"add": {{kind: value}}}})
+    script = json.dumps({{"nftables": commands}})
+    subprocess.run(["nft", "-j", "-f", "-"], input=script, text=True, check=True)
+' '{names}'
+nft delete table inet model"#
+    ));
+    for (elements, (mut want, model)) in [false, true]
+        .into_iter()
+        .zip(ordinary.into_iter().zip(model))
+    {
+        for name in odd {
+            let text = model.replacen("inet model", &format!("inet {name}"), 1);
+            want.push((format!("inet {name}"), text));
+        }
+        want.sort();
+        assert_eq!(view(elements), want, "elements: {elements}");
+    }
+}
+
+/// Another program may delete its table while the view is taken (sshguard and Docker do when
+/// they stop): that table is no foreign state any more, the others still are. A table that is
+/// there and cannot be listed is an error.
+#[test]
+#[ignore = "kernel: run through tests/netns/kernel/run.sh"]
+fn the_foreign_view_leaves_out_only_a_table_that_is_gone() {
+    use std::os::unix::fs::PermissionsExt as _;
+    if !enabled() {
+        return;
+    }
+    let dir = PathBuf::from(format!("/tmp/ngbk-vanishing-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let shim = dir.join("nft");
+    // Deletes the table `leaving` right after the first listing of the table names, and cannot
+    // list the table `broken`.
+    std::fs::write(
+        &shim,
+        r#"#!/bin/bash
+if [[ "$*" == *"list table ip broken" ]]; then
+    echo "Error: No such file or directory" >&2
+    exit 1
+fi
+/usr/sbin/nft "$@" || exit
+if [[ "$*" == *"list tables" && ! -e "$0.done" ]]; then
+    touch "$0.done"
+    /usr/sbin/nft delete table ip leaving
+fi
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let programs = Programs::from_map(&BTreeMap::from([(
+        "GEOBLOCK_NFT".to_owned(),
+        shim.display().to_string(),
+    )]))
+    .unwrap();
+    sh("nft add table ip leaving\nnft add table ip staying");
+    let left = foreign::view(&programs, false);
+    sh("nft add table ip broken");
+    let broken = foreign::view(&programs, false);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        texts(&left.unwrap()),
+        listed_by_name(&["ip staying"], "-s -t")
+    );
+    assert!(
+        matches!(&broken, Err(KernelError::ProgramFailed { status: 1, .. })),
+        "{broken:?}"
+    );
+}
+
 /// Equal tables are applied until a few dumps had their set replaced under them: such a dump
 /// ends with ENOENT, and the set in force is the expected one all the same.
 #[test]

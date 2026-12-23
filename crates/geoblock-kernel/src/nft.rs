@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::KernelError;
-use crate::exec::{self, Output};
+use crate::exec::{self, Output, STDOUT_CAP};
 use crate::programs::Programs;
 
 /// Upper bound for a full apply or a check (a full-size apply takes about 6 s).
@@ -56,7 +56,7 @@ pub struct ChainCounters {
     pub rules: Vec<RuleCounter>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct TableId {
     pub family: String,
     pub name: String,
@@ -205,13 +205,14 @@ pub fn owned_counters(programs: &Programs) -> Result<Vec<ChainCounters>, KernelE
     parse_counters(&output.stdout)
 }
 
-/// Every nftables table, sorted by family then name.
+/// Every nftables table, sorted by family then name (`nft -j list tables`: only JSON is
+/// unambiguous for every name the kernel accepts).
 ///
 /// # Errors
-/// Any `nft` failure; `OutputParse` for an unexpected line.
+/// Any `nft` failure; `OutputParse` for unexpected JSON.
 pub fn list_tables(programs: &Programs) -> Result<Vec<TableId>, KernelError> {
-    let output = exec::run_checked(&programs.nft, &["list", "tables"], None, READ_TIMEOUT)?;
-    parse_tables(&utf8(output.stdout, "nft list tables")?)
+    let output = exec::run_checked(&programs.nft, &["-j", "list", "tables"], None, READ_TIMEOUT)?;
+    parse_tables(&output.stdout)
 }
 
 /// Every base chain on the input hook of any table, in listing order, with nft's numeric
@@ -267,35 +268,133 @@ pub(crate) fn parse_input_hooks(json: &[u8]) -> Result<Vec<InputHook>, KernelErr
         .collect()
 }
 
-/// Lists one table (`nft -s [-t] list table <family> <name>`); used by the foreign view.
+fn listing_flags(elements: bool) -> &'static [&'static str] {
+    if elements { &["-s"] } else { &["-s", "-t"] }
+}
+
+/// Lists one table (`nft -s [-t] list table <family> <name>`); used by the foreign view. The
+/// name must be one `has_plain_name` accepts: nft reads its arguments as command text.
 pub(crate) fn list_table(
     programs: &Programs,
     table: &TableId,
     elements: bool,
 ) -> Result<Vec<u8>, KernelError> {
-    let mut args = vec!["-s"];
-    if !elements {
-        args.push("-t");
-    }
+    let mut args = listing_flags(elements).to_vec();
     args.extend(["list", "table", table.family.as_str(), table.name.as_str()]);
     exec::run_checked(&programs.nft, &args, None, READ_TIMEOUT).map(|output| output.stdout)
 }
 
-pub(crate) fn parse_tables(text: &str) -> Result<Vec<TableId>, KernelError> {
-    let mut tables = Vec::new();
-    for line in text.lines().filter(|line| !line.trim().is_empty()) {
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        let ["table", family, name] = fields.as_slice() else {
-            return Err(KernelError::parse(
-                "nft list tables",
-                format!("unexpected line {line:?}"),
-            ));
-        };
-        tables.push(TableId {
-            family: (*family).to_owned(),
-            name: (*name).to_owned(),
-        });
+/// True when the name of `table` is made like an nft identifier, so that it stays one word of a
+/// command. nft still refuses such a name when it is one of its keywords (`is_syntax_error`).
+pub(crate) fn has_plain_name(table: &TableId) -> bool {
+    let mut bytes = table.name.bytes();
+    bytes
+        .next()
+        .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.'))
+}
+
+/// True when nft could not read the command it was given.
+pub(crate) fn is_syntax_error(error: &KernelError) -> bool {
+    matches!(error, KernelError::ProgramFailed { stderr, .. } if stderr.contains("syntax error"))
+}
+
+/// Lists one table whose name nft cannot read, as its part of
+/// `nft -s [-t] list ruleset <family>`; `None` when the listing does not hold it. Everything
+/// else, the owned table among it, is dropped while it arrives.
+pub(crate) fn list_table_of_ruleset(
+    programs: &Programs,
+    table: &TableId,
+    elements: bool,
+) -> Result<Option<Vec<u8>>, KernelError> {
+    let mut args = listing_flags(elements).to_vec();
+    args.extend(["list", "ruleset", table.family.as_str()]);
+    let mut part = TablePart::new(table);
+    let output = exec::stream(&programs.nft, &args, None, READ_TIMEOUT, |chunk| {
+        part.push(chunk);
+    })?;
+    exec::checked(&programs.nft, output)?;
+    if part.overflowed {
+        return Err(KernelError::parse(
+            format!("table {} {}", table.family, table.name),
+            format!("larger than {STDOUT_CAP} bytes"),
+        ));
     }
+    Ok(part.found.then_some(part.text))
+}
+
+/// Picks the block of one table out of a ruleset listing that arrives in pieces: the lines from
+/// `table <family> <name> {` to the next line that is only `}` (what is inside is indented).
+struct TablePart {
+    header: Vec<u8>,
+    line: Vec<u8>,
+    text: Vec<u8>,
+    inside: bool,
+    found: bool,
+    overflowed: bool,
+}
+
+impl TablePart {
+    fn new(table: &TableId) -> Self {
+        Self {
+            header: format!("table {} {} {{", table.family, table.name).into_bytes(),
+            line: Vec::new(),
+            text: Vec::new(),
+            inside: false,
+            found: false,
+            overflowed: false,
+        }
+    }
+
+    fn push(&mut self, chunk: &[u8]) {
+        for piece in chunk.split_inclusive(|byte| *byte == b'\n') {
+            self.line.extend_from_slice(piece);
+            if piece.ends_with(b"\n") {
+                self.end_line();
+                self.line.clear();
+            }
+        }
+    }
+
+    fn end_line(&mut self) {
+        if !self.inside {
+            // After the brace nft may print a comment (`# progname nft`).
+            let rest = self.line.strip_prefix(self.header.as_slice());
+            if !rest.is_some_and(|rest| rest == b"\n" || rest.starts_with(b" # ")) {
+                return;
+            }
+            self.inside = true;
+            self.found = true;
+        }
+        let size = u64::try_from(self.text.len() + self.line.len()).unwrap_or(u64::MAX);
+        if size > STDOUT_CAP {
+            self.overflowed = true;
+        } else {
+            self.text.extend_from_slice(&self.line);
+        }
+        self.inside = self.line != b"}\n";
+    }
+}
+
+#[derive(Deserialize)]
+struct TableListing {
+    nftables: Vec<TableItem>,
+}
+
+#[derive(Deserialize)]
+struct TableItem {
+    table: Option<TableId>,
+}
+
+/// The tables of `nft -j list tables` output, sorted (pure).
+pub(crate) fn parse_tables(json: &[u8]) -> Result<Vec<TableId>, KernelError> {
+    let listing: TableListing = serde_json::from_slice(json)
+        .map_err(|error| KernelError::parse("nft -j list tables", error.to_string()))?;
+    let mut tables: Vec<TableId> = listing
+        .nftables
+        .into_iter()
+        .filter_map(|item| item.table)
+        .collect();
     tables.sort();
     tables.dedup();
     Ok(tables)
@@ -602,16 +701,65 @@ mod tests {
         ));
     }
 
+    fn table(family: &str, name: &str) -> TableId {
+        TableId {
+            family: family.into(),
+            name: name.into(),
+        }
+    }
+
     #[test]
     fn tables_are_parsed_and_sorted() {
-        let tables =
-            parse_tables("table ip6 filter\ntable inet geoblock\ntable ip filter\n\n").unwrap();
-        let names: Vec<String> = tables
-            .iter()
-            .map(|table| format!("{} {}", table.family, table.name))
-            .collect();
-        assert_eq!(names, ["inet geoblock", "ip filter", "ip6 filter"]);
-        assert!(parse_tables("table ip\n").is_err());
+        let json = br#"{"nftables": [{"metainfo": {"version": "1.1.7", "json_schema_version": 1}}, {"table": {"family": "ip6", "name": "filter", "handle": 1}}, {"table": {"family": "inet", "name": "geoblock", "handle": 2}}, {"table": {"family": "ip", "name": "my \"table\"", "handle": 3}}]}"#;
+        assert_eq!(
+            parse_tables(json).unwrap(),
+            [
+                table("inet", "geoblock"),
+                table("ip", "my \"table\""),
+                table("ip6", "filter")
+            ]
+        );
+        assert!(parse_tables(b"table ip filter\n").is_err());
+        assert!(parse_tables(br#"{"nftables": [{"table": {"family": "ip"}}]}"#).is_err());
+    }
+
+    /// nft splits its arguments again: a name with a separator would be a command of its own.
+    #[test]
+    fn only_names_that_stay_one_word_are_given_to_nft() {
+        for name in ["filter", "nm-shared-br0", "io.systemd.nat", "_x", "counter"] {
+            assert!(has_plain_name(&table("ip", name)), "{name:?}");
+        }
+        for name in [
+            "",
+            "4in6",
+            "my table",
+            "x;flush ruleset",
+            "x\nflush",
+            "\"q\"",
+            "a{",
+            "\u{fc}",
+        ] {
+            assert!(!has_plain_name(&table("ip", name)), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn a_table_is_picked_out_of_a_ruleset_however_it_is_cut() {
+        let wanted = "table inet 4in6 { # progname nft\n\tset s {\n\t\ttype ipv4_addr\n\t}\n}\n";
+        let ruleset = format!(
+            "table inet 4in6x {{\n\tchain c {{\n\t}}\n}}\n{wanted}table inet geoblock {{\n}}\n"
+        );
+        for size in [1, 7, ruleset.len()] {
+            let picked = |name| {
+                let mut part = TablePart::new(&table("inet", name));
+                for chunk in ruleset.as_bytes().chunks(size) {
+                    part.push(chunk);
+                }
+                (part.found, String::from_utf8(part.text).unwrap())
+            };
+            assert_eq!(picked("4in6"), (true, wanted.to_owned()));
+            assert_eq!(picked("4in"), (false, String::new()));
+        }
     }
 
     #[test]
