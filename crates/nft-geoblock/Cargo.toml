@@ -21,7 +21,6 @@ path = "src/main.rs"
 [dependencies]
 geoblock-core.workspace = true
 geoblock-state.workspace = true
-geoblock-dataset.workspace = true
 geoblock-kernel.workspace = true
 geoblock-ops.workspace = true
 serde.workspace = true
@@ -30,4 +29,4 @@ lexopt = "0.3"
 rustix = { version = "1.1", default-features = false, features = ["std", "fs", "event"] }
 
 [dev-dependencies]
-proptest.workspace = true
+geoblock-dataset.workspace = true

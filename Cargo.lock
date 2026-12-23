@@ -248,7 +248,6 @@ dependencies = [
  "geoblock-core",
  "geoblock-state",
  "maxminddb",
- "proptest",
  "rustix",
  "serde",
  "serde_json",
@@ -278,7 +277,6 @@ dependencies = [
  "geoblock-dataset",
  "geoblock-kernel",
  "geoblock-state",
- "proptest",
  "serde",
  "serde_json",
 ]
@@ -289,7 +287,6 @@ version = "5.0.1"
 dependencies = [
  "geoblock-core",
  "jiff",
- "proptest",
  "rusqlite",
  "rustix",
  "serde",
@@ -505,7 +502,6 @@ dependencies = [
  "geoblock-ops",
  "geoblock-state",
  "lexopt",
- "proptest",
  "rustix",
  "serde",
  "serde_json",
