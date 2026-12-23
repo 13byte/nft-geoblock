@@ -518,7 +518,7 @@ fn interleaved_commits() {
     assert_eq!(writes(&env), 1);
 
     // Another commit lands right before the apply (the shim commits to a foreign table, once,
-    // at the listing that precedes the transaction): the replace is one transaction of its own,
+    // at the version check that precedes the transaction): the replace is one transaction of its own,
     // verified by its read-back.
     env.hook(&format!("{}rm -f \"$0\"\n", commit("ngbt_interleaved")));
     let interleaved = request(&env, allow("DE", None), t).unwrap();
@@ -548,7 +548,7 @@ fn interleaved_commits() {
         "a moving generation must not leave a proof"
     );
 
-    // It moves once, at the second listing (the first is the one before the apply): the
+    // It moves once, at the listing after the apply (the first hook runs before it): the
     // read-back is repeated and the proof holds the stable generation, so the next run trusts
     // the quick tier.
     let seen = env.dir.join("listed");
@@ -796,8 +796,9 @@ fn a_session_is_judged_by_the_table_in_the_kernel() {
     let _ = env.take_nft_calls();
     request(&env, allow("JP", None), t + 120).unwrap();
     let calls = env.take_nft_calls();
-    // An apply lists the table twice; the check would have asked for the set elements as well.
-    assert_eq!(calls, ["-s -t list table inet geoblock"; 2]);
+    // An apply lists the table once; the check would have done so, too, and asked for the set
+    // elements.
+    assert_eq!(calls, ["--version", "-s -t list table inet geoblock"]);
     let _ = std::fs::remove_dir_all(&env.dir);
 }
 

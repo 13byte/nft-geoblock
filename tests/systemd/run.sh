@@ -13,7 +13,7 @@
 #                TLS, the download and the conversion under the sandbox: without
 #                PrivateNetwork=, and with GEOBLOCK_NFT pointing at a program that refuses
 #                every call, so that run cannot write a kernel table (an apply sends nothing
-#                before nft listed the owned table). It starts from a second
+#                before nft told its version). It starts from a second
 #                private state that holds the small bundle, so the published dataset always
 #                differs: it downloads the dataset once and must end with saved_not_applied
 #                (exit 5).
@@ -94,8 +94,8 @@ if [ -z "${own}" ] || [ "${own}" = "$1" ]; then echo "refusing: host network nam
 shift
 exec "$@"'
 
-# The `nft` of the online update run: it refuses every call, the listing that precedes an apply
-# among them, so nothing reaches the kernel.
+# The `nft` of the online update run: it refuses every call, the version check that precedes an
+# apply among them, so nothing reaches the kernel.
 printf '#!/bin/sh\necho "nft refused by tests/systemd/run.sh: $*" >&2\nexit 1\n' > "${work}/bin/nft-refuse"
 chmod 0755 "${work}/bin/nft-refuse"
 

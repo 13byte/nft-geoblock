@@ -2,8 +2,8 @@
 //! Inputs: `GEOBLOCK_NETNS_TESTS=1`, root, a private network namespace prepared by
 //! `tests/netns/ops/scenario.sh` (fake host + peer namespace + foreign objects).
 //! Outputs: per-test state directories under /tmp with shims (`nft` that logs every call and
-//! runs the installed hook, a bash script, before a listing of the owned table (a full apply
-//! lists it right before it sends its transaction and again to verify), with its output
+//! runs the installed hook, a bash script, before a listing of the owned table and before
+//! `nft --version` (which a full apply asks right before it sends its transaction), with its output
 //! discarded and without being logged; `sshd` that prints fixed ports), a kernel that refuses
 //! full applies, the count of full applies from the operation log, published datasets, TCP reachability probes from the peer namespace, a bounded poll, a private proc
 //! directory (`<dir>/proc`, absent until a test writes live SSH sessions into it).
@@ -89,7 +89,7 @@ impl Env {
         std::fs::write(
             &nft,
             format!(
-                "#!/bin/bash\nprintf '%s\\n' \"$*\" >> {log}\nif [[ \"$*\" == *'list table inet geoblock'* && -e {hook} ]]; then\n  bash {hook} </dev/null >/dev/null\nfi\nexec {real_nft} \"$@\"\n",
+                "#!/bin/bash\nprintf '%s\\n' \"$*\" >> {log}\nif [[ ( \"$*\" == *'list table inet geoblock'* || $1 == --version ) && -e {hook} ]]; then\n  bash {hook} </dev/null >/dev/null\nfi\nexec {real_nft} \"$@\"\n",
                 log = nft_log.display(),
                 hook = dir.join(HOOK).display(),
             ),
@@ -124,7 +124,7 @@ impl Env {
         }
     }
 
-    /// Runs `script` (bash) before every listing of the owned table; one that removes `$0` runs
+    /// Runs `script` (bash) before every listing of the owned table and every full apply; one that removes `$0` runs
     /// once.
     pub fn hook(&self, script: &str) {
         std::fs::write(self.dir.join(HOOK), script).unwrap();

@@ -8,10 +8,10 @@
 //! markers and the default verdicts parsed from a listing (pure), and whether a set of the
 //! owned table holds an address.
 //! Invariants: every write is a `TableBatch` (`replace`, no program involved) or an `NftScript`
-//! through `nft -f -` (`apply`), one transaction each. `replace` first lists the owned table:
-//! a kernel `nft` cannot read back is not written, so that nothing is replaced whose proof is
-//! bound to fail, and a refusing `nft` (`GEOBLOCK_NFT`, as the tests set it) keeps the kernel
-//! as it is. Listing reads use `-s -t` so packet traffic and set elements never change the
+//! through `nft -f -` (`apply`), one transaction each. `replace` first asks `nft` for its
+//! version: without an `nft` that runs nothing is written, so a refusing one (`GEOBLOCK_NFT`, as
+//! the tests set it) keeps the kernel as it is. It asks for nothing more: an `nft` that runs but
+//! cannot list the owned table must not keep a host unfiltered. Listing reads use `-s -t` so packet traffic and set elements never change the
 //! fingerprint; a missing owned table is `None`/`TableAbsent`, distinct from any other `nft` failure.
 //! Must not: accept a script as a plain string, name another table in a write, run
 //! `nft flush ruleset`.
@@ -38,6 +38,8 @@ pub const APPLY_TIMEOUT: Duration = Duration::from_secs(120);
 /// still installs it in time after a full apply that failed late
 /// (see the timing in the contract of `geoblock_ops::boot`).
 pub const RESCUE_APPLY_TIMEOUT: Duration = Duration::from_secs(30);
+/// Upper bound for `nft --version`, which does not touch the kernel.
+pub const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
 /// Upper bound for one `nft list` (the owned table without elements, the table list, or one
 /// foreign table).
 pub const READ_TIMEOUT: Duration = Duration::from_secs(30);
@@ -90,18 +92,17 @@ pub struct Markers {
     pub rescue: bool,
 }
 
-/// Replaces the owned table by `batch` in one transaction, after `nft` listed the present table
-/// (see the module contract).
+/// Replaces the owned table by `batch` in one transaction, once `nft` told its version (see the
+/// module contract).
 ///
 /// # Errors
-/// As `list_owned`, and then nothing was sent; `Netlink` with the errno and the refused object,
+/// `ProgramMissing`, `ProgramFailed`, `Timeout`, `Io` or `OutputParse` when `nft` does not run,
+/// and then nothing was sent; `Netlink` with the errno and the refused object,
 /// and then the previous table is in place (`crate::netlink::commit` for a lost answer).
 pub fn replace(programs: &Programs, batch: TableBatch) -> Result<(), KernelError> {
-    if let Some(listing) = list_owned(programs)? {
-        let head = format!("table {OWNED_TABLE_FAMILY} {OWNED_TABLE_NAME} {{");
-        if !listing.text.starts_with(&head) {
-            return Err(KernelError::parse("nft listing", "not the owned table"));
-        }
+    let version = exec::run_checked(&programs.nft, &["--version"], None, VERSION_TIMEOUT)?;
+    if !version.stdout.starts_with(b"nftables ") {
+        return Err(KernelError::parse("nft --version", "this is not nft"));
     }
     commit(batch)
 }

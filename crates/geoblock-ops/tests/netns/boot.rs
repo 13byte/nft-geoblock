@@ -3,7 +3,8 @@
 //! the kernel refuses) installs the rescue table and succeeds degraded; a busy writer lock installs nothing. Table present:
 //! a failure leaves it untouched and returns the error. A working state replaces the rescue
 //! table with the policy. Unknown sshd ports install nothing and fail the boot. A failure after
-//! the full apply committed keeps the committed table. A first apply that would lock out a
+//! the full apply committed keeps the committed table, also with an `nft` that cannot list the
+//! table at all. A first apply that would lock out a
 //! live SSH session installs nothing at all (neither the policy nor the rescue table); once a
 //! table was applied, a boot never looks at sessions. `boot_rescue` (the configuration could
 //! not be loaded; the context comes from the invalid file and the environment): the same rescue
@@ -246,6 +247,29 @@ fn rescue_when_absent_and_untouched_when_present() {
     assert_eq!(foreign_view(ctx, false).unwrap(), foreign);
     assert_eq!(boot(&env).unwrap().mode, ApplyMode::Full);
     assert!(reachable("198.18.16.10"));
+    assert_eq!(foreign_view(ctx, false).unwrap(), foreign);
+
+    // (h) An nft that runs but can never list the owned table: the boot fails, with the policy
+    // table installed and not an unfiltered host.
+    drop_table();
+    let shim = env.dir.join("bin/nft-never-lists");
+    std::fs::write(
+        &shim,
+        format!(
+            "#!/bin/bash\n[[ \"$*\" == *'list table inet geoblock'* ]] && {{ echo 'shim: no listing' >&2; exit 1; }}\nexec {real_nft} \"$@\"\n",
+        ),
+    )
+    .unwrap();
+    sh(&format!("chmod 0755 {}", shim.display()));
+    let mut unlisted = ctx.clone();
+    unlisted.programs.nft = shim;
+    let failed = boot_with(&env, &unlisted).unwrap_err();
+    assert_ne!(failed.code(), Code::RescueFailed, "{failed}");
+    assert!(failed.to_string().contains("no listing"), "{failed}");
+    let listing = nft::list_owned(&ctx.programs).unwrap().unwrap();
+    let markers = nft::markers(&listing.text);
+    assert!(!markers.rescue && markers.dataset_sha256.is_some());
+    assert!(reachable("198.18.16.10") && !reachable("198.18.32.10"));
     assert_eq!(foreign_view(ctx, false).unwrap(), foreign);
     eprintln!("ok: rescue paths, busy writer, untouched present table, restore over rescue");
     let _ = std::fs::remove_dir_all(&env.dir);

@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use geoblock_dataset::fetch::{GET_TOTAL_TIMEOUT, HEAD_TIMEOUT};
 use geoblock_kernel::netlink::RECV_TIMEOUT;
-use geoblock_kernel::nft::{READ_TIMEOUT, RESCUE_APPLY_TIMEOUT};
+use geoblock_kernel::nft::{READ_TIMEOUT, RESCUE_APPLY_TIMEOUT, VERSION_TIMEOUT};
 use geoblock_kernel::sshd::SSHD_TIMEOUT;
 use geoblock_state::settings::{RECONCILE_LOCK_TIMEOUT, UPDATE_LOCK_TIMEOUT};
 
@@ -29,9 +29,9 @@ const LISTING: u64 = secs(READ_TIMEOUT);
 const COUNTS: u64 = 4 * secs(RECV_TIMEOUT);
 /// The kernel's work on the transaction of a full apply (seconds with a full-size dataset). It
 /// happens inside one system call that no timeout can end; this is an allowance.
-const TRANSACTION: u64 = 80;
-/// A full apply: the listing before it, the transaction, the wait for its answer.
-const APPLY: u64 = LISTING + TRANSACTION + secs(RECV_TIMEOUT);
+const TRANSACTION: u64 = 100;
+/// A full apply: `nft --version`, the transaction, the wait for its answer.
+const APPLY: u64 = secs(VERSION_TIMEOUT) + TRANSACTION + secs(RECV_TIMEOUT);
 /// Generation id, listing, counts, generation id.
 const READ_BACK: u64 = GENID + LISTING + COUNTS + GENID;
 const SHALLOW: u64 = LISTING + COUNTS;

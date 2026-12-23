@@ -947,7 +947,7 @@ fn a_refused_replace_keeps_the_table_and_names_the_object() {
     sh(&format!("{refuse}\nngbt_accept_apply"));
     assert_eq!(readings(), before);
 
-    // An nft that cannot read the kernel back, or answers with something else: nothing is sent.
+    // An nft that does not run, or a program that is not nft: nothing is sent.
     let dir = PathBuf::from(format!("/tmp/ngbk-shims-{}", std::process::id()));
     let generation = netlink::genid().unwrap();
     for (name, body) in [("fails", "exit 1"), ("silent", "exit 0")] {
@@ -986,22 +986,10 @@ fn replace_without_the_capability() {
     if !enabled() {
         return;
     }
-    // An `nft` that says the table is absent: this process cannot list it.
-    let dir = PathBuf::from(format!("/tmp/ngbk-absent-{}", std::process::id()));
-    let shim = dir.join("nft");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(
-        &shim,
-        "#!/bin/sh\necho 'Error: No such file or directory' >&2\necho 'list table inet geoblock' >&2\nexit 1\n",
-    )
-    .unwrap();
-    sh(&format!("chmod 0755 {}", shim.display()));
-    let map = BTreeMap::from([("GEOBLOCK_NFT".to_owned(), shim.display().to_string())]);
-    let programs = Programs::from_map(&map).unwrap();
+    let programs = Programs::from_map(&BTreeMap::new()).unwrap();
     let (_, rows) = datasets().remove(1);
     let batch = TableBatch::new(&compiled(rows, LogSettings::default())).unwrap();
     let refused = nft::replace(&programs, batch).unwrap_err();
-    let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(
         refused.to_string(),
         "netlink replace of table inet geoblock (the transaction) failed: errno 1 \
