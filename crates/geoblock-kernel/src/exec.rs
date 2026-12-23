@@ -499,34 +499,50 @@ mod tests {
 
     #[test]
     fn a_helper_that_outlives_the_child_does_not_hold_the_caller_past_the_timeout() {
-        // The child ends at once with status 0; its helper keeps stdout and stderr open for 30 s,
-        // or only stdin. With `setsid` it is out of the child's group, so the timeout cannot
-        // kill it.
+        // The child ends with status 0 once its helper runs; the helper keeps stdout and stderr
+        // open for 30 s, or only stdin. With `setsid` it reports from its own session, out of
+        // the child's group, so the timeout cannot kill it.
         let dir =
             std::env::temp_dir().join(format!("geoblock-exec-outlive-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let pid_file = dir.join("helper.pid");
+        let report = format!("echo $$ > {0}.new; mv {0}.new {0}", pid_file.display());
+        let wait = format!("until [ -e {} ]; do sleep 0.01; done", pid_file.display());
         let data = vec![b'z'; 1 << 20];
         for (helper, stdin) in [
-            ("sleep 30", None),
-            ("exec 3<&0; sleep 30 >/dev/null 2>&1", Some(data.as_slice())),
-            ("setsid sleep 30", None),
+            (format!("sh -c '{report}; exec sleep 30'"), None),
+            (
+                format!("exec 3<&0; sh -c '{report}; exec sleep 30' >/dev/null 2>&1"),
+                Some(data.as_slice()),
+            ),
+            (format!("setsid sh -c '{report}; exec sleep 30'"), None),
         ] {
-            let script = format!("{helper} & echo $! > {}; exit 0", pid_file.display());
-            let started = Instant::now();
-            let result = run(sh(), &["-c", &script], stdin, Duration::from_millis(500));
-            let elapsed = started.elapsed();
+            let _ = std::fs::remove_file(&pid_file);
+            let script = format!("{helper} & {wait}; exit 0");
+            // On a loaded machine the helper may not have started by the timeout, and then the
+            // run says nothing: again, with more time.
+            for timeout in [500, 2_000, 8_000].map(Duration::from_millis) {
+                let started = Instant::now();
+                let result = run(sh(), &["-c", &script], stdin, timeout);
+                let elapsed = started.elapsed();
+                assert!(
+                    elapsed < timeout + Duration::from_secs(10),
+                    "{helper}: a timeout of {timeout:?} held the caller for {elapsed:?}: {result:?}"
+                );
+                assert_eq!(result.unwrap_err().code(), Code::Timeout, "{helper}");
+                if pid_file.exists() {
+                    break;
+                }
+            }
             if helper.starts_with("setsid") {
                 let pid = std::fs::read_to_string(&pid_file).unwrap();
                 let pid = Pid::from_raw(pid.trim().parse().unwrap()).unwrap();
-                rustix::process::kill_process(pid, Signal::KILL).unwrap();
+                match rustix::process::kill_process(pid, Signal::KILL) {
+                    Ok(()) | Err(rustix::io::Errno::SRCH) => {}
+                    Err(error) => panic!("{error}"),
+                }
             }
-            assert!(
-                elapsed < Duration::from_secs(10),
-                "{helper}: a timeout of 500 ms held the caller for {elapsed:?}: {result:?}"
-            );
-            assert_eq!(result.unwrap_err().code(), Code::Timeout, "{helper}");
             assert_dies(&pid_file);
         }
         let _ = std::fs::remove_dir_all(&dir);
