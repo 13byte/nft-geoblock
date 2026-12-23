@@ -131,6 +131,8 @@ connection accepted for the host itself becomes a record.
 - Not recorded: accepted connections to a port published with DNAT that are forwarded (a
   container), loopback, and packets to a multicast address. A dropped connection to such a
   port is in `drop.jsonl`, with the published port as `dport`.
+- Recorded although it uses loopback: a connection of the host to one of its own addresses that
+  a protected country lists. The protected countries are looked at before the interface.
 - A rate limits the records of one source address and source port. It does not bound the
   total: a client's connections normally use different source ports, and each gets its record.
 - With a rate set, at most 65,536 pairs of address and port are tracked at a time for each

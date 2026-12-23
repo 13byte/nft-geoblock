@@ -61,8 +61,12 @@ values (client address and port, server address and port) are an established TCP
 - Never locked out: sessions from a protected country, from the private networks, and
   loopback sessions (a loopback source or the host's own address). The dataset is loaded
   only when a source needs a country lookup.
-- The established session itself always stays open (established connections are accepted
-  first); what the check protects is the next login.
+- The established session itself stays open (established connections are accepted first); what
+  the check protects is the next login. The exception is the first apply on a host where nothing
+  used connection tracking before: the kernel does not know the open sessions then, and drops
+  what a blocked source sends until the host itself has sent something on that connection. The
+  session the command runs in gets the command's output and goes on; an idle one from a blocked
+  source hangs, because its keystrokes never arrive.
 - The check only refuses. It never chooses or changes the protected countries: an address
   seen in a session may be a VPN or a jump host.
 

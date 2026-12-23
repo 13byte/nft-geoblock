@@ -55,7 +55,8 @@ systemctl enable --now nft-geoblock.service nft-geoblock-logd.service \
   from (see [Configuration](#configuration)). There is always at least one, and a dataset in
   which one of them has no ranges is refused.
 - **Always accepted, whatever the policy:** established and related connections (a TCP
-  connection that a blocked source opens itself always counts as new), the loopback interface
+  connection that a blocked source opens itself always counts as new; for connections that were
+  open before the first apply see [First run](#first-run)), the loopback interface
   and private networks (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`,
   `169.254.0.0/16`, `fc00::/7`, `fe80::/10`). Nothing else: Cloudflare's published ranges,
   which 4.1.0 and older also accepted, follow the policy of their country like any address.
@@ -182,6 +183,11 @@ From that moment every country the policy does not allow is dropped. So:
   `/etc/nft-geoblock/config.toml`; the default is `KR`), or the first policy command must
   allow it.
 - Keep a second session open: established connections stay accepted, new ones are filtered.
+- On a host where nothing used connection tracking before (no stateful firewall, no NAT, no
+  Docker), the kernel does not know the connections that are open at the first apply. Each is
+  judged by its next packet: when that comes from a country the policy blocks, it is dropped,
+  and the connection hangs until the host itself sends something on it. This concerns
+  connections the host opened to such a country too. Connections with accepted sources go on.
 
 ```
 nft-geoblock config                    # the effective settings; protected_countries is ["KR"]
