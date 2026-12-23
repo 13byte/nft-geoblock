@@ -2,7 +2,8 @@
 //! Inputs: the process variables (to locate the file), the file's text.
 //! Outputs: `Loaded` (where the file is, whether it exists, its settings lowered into variable
 //! names and values) and `Loaded::variables`, the map `Settings::from_map` and
-//! `geoblock_kernel::Programs::from_map` resolve from: built-in default < file < environment;
+//! `geoblock_kernel::Programs::from_map` resolve from: built-in default < file < environment
+//! (`overrides`: an empty program variable counts as unset);
 //! `rescue_variables`, for the boot rescue only, after `load` or what is resolved from it failed.
 //! Location: `GEOBLOCK_CONFIG` when set (the file must then exist); else
 //! `/etc/nft-geoblock/config.toml` when the state directory is the default one (`GEOBLOCK_VAR_DIR`
@@ -206,6 +207,16 @@ pub const KEYS: [Key; 25] = [
 pub fn rescue_keys() -> impl Iterator<Item = &'static Key> {
     KEYS.iter()
         .filter(|key| matches!(key.table, "paths" | "programs"))
+}
+
+/// Whether the process variable `var` with `value` overrides the file: an empty one names no
+/// program, so it counts as unset.
+#[must_use]
+pub fn overrides(var: &str, value: &str) -> bool {
+    !value.is_empty()
+        || !KEYS
+            .iter()
+            .any(|key| key.table == "programs" && key.var == var)
 }
 
 /// The two sanity keys of `code` with their variables: `dataset.sanity.<CC>.min_ipv4_ranges`
@@ -478,6 +489,7 @@ impl Loaded {
         let mut merged = self.file.variables.clone();
         merged.extend(
             env.iter()
+                .filter(|(name, value)| overrides(name, value))
                 .map(|(name, value)| (name.clone(), value.clone())),
         );
         merged
@@ -486,7 +498,7 @@ impl Loaded {
     /// Where the value of `var` comes from.
     #[must_use]
     pub fn source(&self, env: &BTreeMap<String, String>, var: &str) -> Source {
-        if env.contains_key(var) {
+        if env.get(var).is_some_and(|value| overrides(var, value)) {
             Source::Env
         } else if self.file.variables.contains_key(var) {
             Source::File

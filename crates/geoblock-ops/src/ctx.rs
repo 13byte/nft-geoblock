@@ -18,7 +18,7 @@ use std::path::PathBuf;
 use geoblock_kernel::Programs;
 use geoblock_kernel::programs::PROGRAM_KEYS;
 use geoblock_state::Settings;
-use geoblock_state::config::{self, CONFIG_VAR, SSHD_VAR, Source};
+use geoblock_state::config::{self, CONFIG_VAR, SSHD_VAR, Source, overrides};
 use geoblock_state::settings::variable_text;
 
 use crate::error::OpsError;
@@ -48,6 +48,14 @@ impl Origin {
     }
 }
 
+/// The variables of `env` that say something (`config::overrides`).
+fn set_variables(env: &BTreeMap<String, String>) -> BTreeSet<String> {
+    env.iter()
+        .filter(|(var, value)| overrides(var, value))
+        .map(|(var, _)| var.clone())
+        .collect()
+}
+
 /// Everything an operation reads its configuration from.
 #[derive(Debug, Clone)]
 pub struct Ctx {
@@ -63,7 +71,7 @@ impl Ctx {
             settings: Settings::from_map(env)?,
             programs: Programs::from_map(env)?,
             origin: Origin {
-                env_vars: env.keys().cloned().collect(),
+                env_vars: set_variables(env),
                 ..Origin::default()
             },
         })
@@ -76,7 +84,7 @@ impl Ctx {
         ctx.origin = Origin {
             file_present: loaded.present,
             file_vars: loaded.file.variables().keys().cloned().collect(),
-            env_vars: env.keys().cloned().collect(),
+            env_vars: set_variables(env),
             file: Some(loaded.path),
         };
         Ok(ctx)
@@ -110,7 +118,7 @@ impl Ctx {
             let Some(value) = raw(key.var) else { continue };
             match variable_text(key.var, value) {
                 // As good as unset, so the file's program stays the configured one.
-                Ok(text) if text.is_empty() && key.table == "programs" => {}
+                Ok(text) if !overrides(key.var, &text) => {}
                 Ok(text) => {
                     variables.insert(key.var.to_owned(), text);
                 }
@@ -143,6 +151,7 @@ mod tests {
 
     use geoblock_kernel::Programs;
     use geoblock_state::Settings;
+    use geoblock_state::config::Source;
 
     use super::Ctx;
 
@@ -287,6 +296,23 @@ mod tests {
             OsString::from_vec(b"/x/\xff".to_vec()),
         ));
         assert_eq!(rescue_error(&env), "invalid_setting");
+    }
+
+    #[test]
+    fn an_empty_program_variable_leaves_the_program_of_the_file() {
+        let dir = TempDir::new("empty");
+        let sshd = dir.file("sshd", "#!/bin/sh\n", 0o755);
+        let text = format!("[programs]\nsshd = \"{sshd}\"\n");
+        let config = dir.file("config.toml", &text, 0o644);
+        let pairs = [("GEOBLOCK_CONFIG", config.as_str()), ("GEOBLOCK_SSHD", "")];
+        let rescue = Ctx::for_boot_rescue(&raw(&pairs)).unwrap();
+        assert_eq!(rescue.programs.sshd, Path::new(&sshd));
+        // A valid file means the same sshd as an invalid one: a boot that cannot apply the
+        // policy for another reason asks it for the ports to keep open.
+        let env = pairs.map(|(name, value)| (name.to_owned(), value.to_owned()));
+        let loaded = Ctx::load(&BTreeMap::from(env)).unwrap();
+        assert_eq!(loaded.programs.sshd, Path::new(&sshd));
+        assert_eq!(loaded.origin.source("GEOBLOCK_SSHD"), Source::File);
     }
 
     #[test]
