@@ -159,6 +159,10 @@ never packets: filtering is not affected.
 
 - The daemon counts what was lost (gaps in the kernel's sequence numbers, and its
   buffer-overrun errors) and writes a `lost` event to `ops.jsonl`, at most every 10 seconds.
+- When the daemon is stopped (SIGTERM, as the unit does, or SIGINT) it writes the packets it has
+  read, reports the losses it has not reported yet and ends within about a second. Packets
+  logged by then that it has not read (normally the last 100 ms) are neither recorded nor
+  counted.
 - `doctor` reports `log_records_lost` while such an event is among the recent operations.
 - On the development host no record was lost up to about 760,000 logged packets per second,
   the most the test could send.

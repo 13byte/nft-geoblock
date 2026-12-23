@@ -45,7 +45,7 @@
 #     no unit is killed by its limits (Result=success or exit-code, never oom-kill, signal or
 #     timeout); the log daemon stays active without a restart, writes the record of the
 #     connection (verdict ACCEPT, the country, interface lo) to access.jsonl with only the
-#     access its unit gives it, and stops on request; `nft list tables` of the host is the
+#     access its unit gives it, and stops on request, its `end` event written; `nft list tables` of the host is the
 #     same before and after.
 #   Outputs: one line per unit on stderr, then one JSON line on stdout
 #     {"suite":"systemd-units","ok":bool,"units":[{"unit","exit","result","memory_peak",
@@ -267,6 +267,7 @@ print(f"{int(text) / 1048576:.1f}M" if text.isdigit() else "")')"
     [[ "${active}" == active && "${restarts}" == 0 && "${result}" == success ]] || ok=false
     systemctl stop "${daemon_unit}.service" || status=$?
     [[ "${status}" -eq 0 ]] || ok=false
+    tail -n 1 "${state}/log/ops.jsonl" | grep -q '"command":"logd","step":"end","ok":true' || ok=false
     max="$(sed -n 's/^MemoryMax=//p' "${file}")"
     exposure="$(exposure_of "${file}")"
     if [[ "${ok}" != true ]]; then

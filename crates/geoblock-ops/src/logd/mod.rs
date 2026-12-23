@@ -1,7 +1,7 @@
 //! Contract: `logd`, the log daemon: receive the packets of the table's `log group N` rules
 //! over nflog and write them to `access.jsonl` and `drop.jsonl`.
 //! Inputs: `Ctx` (log directory, dataset paths, the nflog group, the rotation settings), a
-//! `stop` predicate asked about once a second (the unit never stops it this way; tests do).
+//! `stop` predicate asked after every datagram, and about once a second when none arrives.
 //! Outputs: the two packet logs (record schema: `geoblock_core::logline`; rotation:
 //! `files`); events of command `logd` in the operation log: `listen` (group, socket buffer),
 //! `index` whenever a country index is taken into use (its dataset SHA-256, where it came from,
@@ -11,6 +11,8 @@
 //! event that could not be written, as on the same full disk, is tried again until it is);
 //! `LogdReport` when `stop` ends the run.
 //! Invariants:
+//! - once `stop` returns true nothing more is read: what was read is written, the losses not
+//!   reported yet are reported, and a compression under way is left to the next start;
 //! - one datagram is one write per stream, so a line is never interleaved or cut by this
 //!   process; the time of a record is the wall clock at receipt;
 //! - the country of a source comes from the index of the ACTIVE dataset: the pointer is read
@@ -295,11 +297,14 @@ pub fn logd(ctx: &Ctx, stop: &dyn Fn() -> bool) -> Result<LogdReport, OpsError> 
         if kept.elapsed() >= IDLE {
             kept = Instant::now();
             daemon.housekeeping();
-            if stop() {
-                break None;
-            }
+        }
+        if stop() {
+            break None;
         }
     };
+    // The end of the process ends a compression; the next start takes it up again.
+    daemon.access.leave_compression();
+    daemon.drop.leave_compression();
     daemon.report_losses(true);
     match failure {
         Some(error) => {

@@ -273,6 +273,10 @@ fn records_packets_with_their_country() {
                 && access.with_added_extension("2.gz").exists()
         });
         assert!(!access.with_added_extension("3.gz").exists());
+        // The records are in order: with the last one written, all are.
+        eventually("the last connection", || {
+            !from(access, "198.18.64.99").is_empty()
+        });
 
         stop.store(true, Ordering::Relaxed);
         let report = daemon.join().unwrap().unwrap();

@@ -18,9 +18,9 @@
 //!   rotation that failed half way costs no further generation when it is tried again; the
 //!   path must still name the open file, else that file is reopened and nothing moves;
 //! - `<file>.2` is compressed by a background thread, which is joined before the next rotation
-//!   and at drop; an uncompressed `<file>.N` with N above 1 (a crash, a compression that failed
-//!   for want of room) is compressed after the next rotation or at the next open, which also
-//!   removes a `*.gz.tmp`;
+//!   and at drop, unless `leave_compression` was called; an uncompressed
+//!   `<file>.N` with N above 1 (a crash, a compression that failed for want of room) is
+//!   compressed after the next rotation or at the next open, which also removes a `*.gz.tmp`;
 //! - generations beyond `keep` (a lowered setting, files of the 3.0 logrotate configuration)
 //!   are removed at open;
 //! - `check` reopens the file when the path no longer names the open one (deleted or replaced
@@ -202,6 +202,11 @@ impl LogFile {
         if let Some(handle) = self.compressor.take() {
             let _ = handle.join();
         }
+    }
+
+    /// Do not wait for a compression under way when the value is dropped.
+    pub(crate) fn leave_compression(&mut self) {
+        self.compressor = None;
     }
 
     fn reopen(&mut self) -> io::Result<()> {
