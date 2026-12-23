@@ -14,7 +14,8 @@
 //! exclusive `flock` of the file so rotation (rename to `<file>.1` once the file exceeds 8 MiB) is
 //! coordinated between processes and threads; a failed write is truncated away, and a file that
 //! does not end in a newline (an appender died mid-line) gets one before the next line, so a
-//! fragment never swallows the next line; `seq` increases by one per line of an operation;
+//! fragment never swallows the next line; a log file that is a symbolic link is followed, and
+//! rotation renames the link, as the log daemon does with the packet logs; `seq` increases by one per line of an operation;
 //! the first line is step `start`, the last (from `finish`) step `end`.
 //! Must not: panic, block for longer than another appender's single write, read the database.
 
@@ -198,7 +199,7 @@ fn append(path: &Path, line: &str) -> std::io::Result<()> {
         let mut file = open_append(path)?;
         file.lock()?;
         let opened = file.metadata()?;
-        let current = match std::fs::symlink_metadata(path) {
+        let current = match std::fs::metadata(path) {
             Ok(meta) => meta,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => return Err(error),
@@ -624,6 +625,32 @@ mod tests {
             OpLog::start(&settings, "x").finish(true, None);
             assert_eq!(mode(&log_dir), existing);
         }
+    }
+
+    #[test]
+    fn a_log_that_is_a_symbolic_link_gets_every_event_and_rotates() {
+        let dir = TempDir::new("oplog-link");
+        let settings = dir.settings();
+        let target = dir.path().join("elsewhere.jsonl");
+        std::fs::create_dir_all(settings.ops_log_file.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&target, &settings.ops_log_file).unwrap();
+        let commands = || -> Vec<String> {
+            let tail = read_tail(&settings, 10).unwrap();
+            tail.into_iter().map(|event| event.command).collect()
+        };
+        assert_eq!(OpLog::start(&settings, "a").finish(true, None), 0);
+        assert_eq!(commands(), ["a", "a"]);
+        assert_eq!(std::fs::read_to_string(&target).unwrap().lines().count(), 2);
+
+        // Over the limit: the link becomes `.1`, and the new file is a file of its own.
+        let events = std::fs::read(&target).unwrap();
+        let blank = "\n".repeat(usize::try_from(ROTATE_BYTES).unwrap());
+        std::fs::write(&target, [blank.as_bytes(), &events].concat()).unwrap();
+        assert_eq!(OpLog::start(&settings, "b").finish(true, None), 0);
+        assert_eq!(commands(), ["a", "a", "b", "b"]);
+        let link = |path: &std::path::Path| std::fs::symlink_metadata(path).unwrap().is_symlink();
+        assert!(link(&rotated_path(&settings.ops_log_file)));
+        assert!(!link(&settings.ops_log_file));
     }
 
     #[test]
