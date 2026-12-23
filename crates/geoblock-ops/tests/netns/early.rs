@@ -430,7 +430,7 @@ fn allow(env: &Env, codes: &[&str], now: i64) {
         .map(|code| Mutation::SetAllow(CountryCode::from_canonical(code).unwrap()))
         .collect();
     let mut store = Store::open(&env.ctx.settings).unwrap();
-    store.apply(&mutations, at(now), None).unwrap();
+    store.apply(&mutations, None).unwrap();
     drop(store);
     let mut log = env.oplog("reconcile");
     let report = reconcile(&env.ctx, &mut log, ReconcileOptions::default(), at(now)).unwrap();

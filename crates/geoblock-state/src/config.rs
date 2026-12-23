@@ -473,8 +473,6 @@ impl ConfigFile {
 pub struct Loaded {
     /// Where the file is looked for.
     pub path: PathBuf,
-    /// The path was named by `GEOBLOCK_CONFIG`.
-    pub explicit: bool,
     /// The file exists (and was valid).
     pub present: bool,
     pub file: ConfigFile,
@@ -591,7 +589,6 @@ pub fn load(env: &BTreeMap<String, String>) -> Result<Loaded, StateError> {
     };
     Ok(Loaded {
         path,
-        explicit,
         present: content.is_some(),
         file,
     })
@@ -1051,7 +1048,7 @@ systemctl = "/opt/bin/systemctl"
 
         // No file: every default.
         let loaded = load(&env).unwrap();
-        assert!(!loaded.present && !loaded.explicit);
+        assert!(!loaded.present);
         assert_eq!(loaded.path, var.join("config.toml"));
         assert_eq!(loaded.variables(&env), env);
         assert_eq!(loaded.source(&env, "GEOBLOCK_VAR_DIR"), Source::Env);

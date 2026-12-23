@@ -69,7 +69,6 @@ fn state(label: &str, nft: &Path) -> (TempDir, Ctx) {
                     BlockableCountry::new(code("FR"), &ctx.settings.protected).unwrap(),
                 ),
             ],
-            now(),
             None,
         )
         .unwrap();

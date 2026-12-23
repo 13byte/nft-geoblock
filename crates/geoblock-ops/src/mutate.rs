@@ -281,10 +281,10 @@ pub fn apply_request(
     let started = std::time::Instant::now();
     let outcome = match &guard {
         None => store
-            .apply(&translation.mutations, now, None)
+            .apply(&translation.mutations, None)
             .map_err(OpsError::from),
         Some((guard, bundle_catalog, enforced)) => {
-            store.apply_checked(&translation.mutations, now, None, |snapshot| {
+            store.apply_checked(&translation.mutations, None, |snapshot| {
                 let view = view_of(snapshot, protected, now);
                 // A shape that cannot be built is not applied either: the reconcile
                 // reports why.

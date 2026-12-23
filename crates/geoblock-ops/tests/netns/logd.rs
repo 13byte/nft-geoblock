@@ -165,7 +165,6 @@ fn records_packets_with_their_country() {
             &[geoblock_state::Mutation::SetAllow(
                 geoblock_core::country::CountryCode::from_canonical("JP").unwrap(),
             )],
-            at(t0),
             None,
         )
         .unwrap();

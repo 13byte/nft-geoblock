@@ -127,11 +127,7 @@ fn tiers_drills_and_failures() {
     // Policy: JP allowed through the store (no apply yet).
     let mut store = Store::open(&ctx.settings).unwrap();
     store
-        .apply(
-            &[geoblock_state::Mutation::SetAllow(cc("JP"))],
-            at(t0),
-            None,
-        )
+        .apply(&[geoblock_state::Mutation::SetAllow(cc("JP"))], None)
         .unwrap();
     drop(store);
 
