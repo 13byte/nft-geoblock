@@ -1,0 +1,92 @@
+# Contract: the table nft-geoblock 5.0.1 (layout 3) applies for the dataset of
+#   tests/netns/availability_probe.py bundle a with KR protected, US allowed and every other
+#   country blocked: the output of its `render`, unchanged. What the first command after an
+#   upgrade finds in the kernel (tests/netns/cli/ssh-in-force.sh). Fixed data: never regenerated
+#   with a later version.
+add table inet geoblock
+delete table inet geoblock
+table inet geoblock {
+	set always4 {
+		type ipv4_addr
+		flags interval
+		elements = {
+			198.18.16.0/21
+		}
+	}
+
+	set always6 {
+		type ipv6_addr
+		flags interval
+		elements = {
+			2001:db8:10::/48
+		}
+	}
+
+	set src4 {
+		type ipv4_addr
+		flags interval
+		elements = {
+			10.0.0.0/8,
+			169.254.0.0/16,
+			172.16.0.0/12,
+			192.168.0.0/16,
+			198.18.16.0/21,
+			198.18.32.0/20
+		}
+	}
+
+	set src6 {
+		type ipv6_addr
+		flags interval
+		elements = {
+			2001:db8:10::/48,
+			2001:db8:20::/48,
+			fc00::/7,
+			fe80::/10
+		}
+	}
+
+	chain allow4 {
+		ip daddr != 224.0.0.0/4 ct state new counter log prefix "GEOBLOCK-ACCEPT" group 4237
+		counter accept
+	}
+
+	chain dflt4 {
+		limit rate 50/second burst 100 packets counter log prefix "GEOBLOCK-DROP" group 4237
+		counter drop comment "nft-geoblock:policy=3ad190496d61c2837e0fcb76d63c96782a61c4646a37e41039862d4c79ca82ee family=4"
+	}
+
+	chain allow6 {
+		ip6 daddr != ff00::/8 ct state new counter log prefix "GEOBLOCK-ACCEPT" group 4237
+		counter accept
+	}
+
+	chain dflt6 {
+		limit rate 50/second burst 100 packets counter log prefix "GEOBLOCK-DROP" group 4237
+		counter drop comment "nft-geoblock:policy=3ad190496d61c2837e0fcb76d63c96782a61c4646a37e41039862d4c79ca82ee family=6"
+	}
+
+	chain early {
+		type filter hook prerouting priority raw; policy accept;
+		meta l4proto != tcp accept
+		tcp flags & (fin | syn | rst | ack) != syn accept
+		iifname "lo" accept
+		ip saddr @src4 accept
+		ip6 saddr @src6 accept
+		fib daddr type != local accept
+		meta nfproto ipv4 goto dflt4
+		goto dflt6
+	}
+
+	chain input {
+		type filter hook input priority filter - 5; policy accept;
+		ct state established,related accept comment "nft-geoblock:dataset=dc56d2879afabfb09a7798e1ad69280ce6f3631a68d96cb5316a4ac123670b27 layout=3"
+		ip saddr @always4 goto allow4
+		ip6 saddr @always6 goto allow6
+		iifname "lo" accept
+		ip saddr @src4 goto allow4
+		ip6 saddr @src6 goto allow6
+		meta nfproto ipv4 goto dflt4
+		goto dflt6
+	}
+}

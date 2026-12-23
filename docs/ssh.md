@@ -65,8 +65,9 @@ values (client address and port, server address and port) are an established TCP
   `update --no-apply`, or a `block` with `--allow-lockout` that was saved but not applied
   (`saved_not_applied`). Allow the source, or repeat with `--allow-lockout`.
 - Without a table of this tool, and with the rescue table, every source counts as accepted.
-- When the kernel cannot be read, or its table is of another layout (before the first
-  reconcile after an upgrade), the stored policy stands for it.
+- The table 5.0.1 wrote (layout 3) is judged like one of this version, so the first command
+  after an upgrade is checked too. When the kernel cannot be read, or its table is of any other
+  layout, the stored policy stands for it.
 - Never locked out: sessions from a protected country, from the private networks, and
   loopback sessions (a loopback source or the host's own address). The dataset is consulted
   only when a source needs a country lookup: its country index file, or its ranges when that

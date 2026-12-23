@@ -779,6 +779,14 @@ fn a_report_taken_during_an_apply_shows_drift_only_when_there_is_one() {
     }
 }
 
+/// The addresses an `ssh_lockout` refusal names.
+fn locked_out(error: &OpsError) -> Vec<&str> {
+    let OpsError::SshLockout { sessions } = error else {
+        panic!("{error}");
+    };
+    sessions.iter().map(|s| s.address.as_str()).collect()
+}
+
 /// The stored policy no longer allows US, the table still does, in both families: an unrelated
 /// command would be the one that shuts the sessions out.
 #[test]
@@ -805,11 +813,7 @@ fn a_session_is_judged_by_the_table_in_the_kernel() {
     let before = fingerprint(&env.ctx);
     let error = request(&env, allow("JP", None), t + 120).unwrap_err();
     // DE is dropped by the table in force already.
-    let OpsError::SshLockout { sessions } = &error else {
-        panic!("{error}");
-    };
-    let named: Vec<&str> = sessions.iter().map(|s| s.address.as_str()).collect();
-    assert_eq!(named, sources[..2]);
+    assert_eq!(locked_out(&error), sources[..2]);
     assert_eq!(fingerprint(&env.ctx), before);
     assert!(reachable("198.18.32.10") && reachable("2001:db8:20::10"));
 
@@ -823,8 +827,8 @@ fn a_session_is_judged_by_the_table_in_the_kernel() {
     // elements.
     assert_eq!(calls, ["--version", "-s -t list table inet geoblock"]);
 
-    // A table of another layout, as the first command after an upgrade finds it, is not asked:
-    // the stored policy, whose temporary rule for US has expired again, stands for it.
+    // A table of layout 3, as the first command after an upgrade from 5.0.1 finds it, is asked
+    // like one of this version; the stored temporary rule for US has expired again.
     request(&env, allow("US", Some(60)), t + 120).unwrap();
     assert!(reachable("198.18.32.10"));
     sh(
@@ -834,9 +838,9 @@ fn a_session_is_judged_by_the_table_in_the_kernel() {
     assert_eq!(nft::markers(&listing.text).layout, Some(3));
     std::fs::remove_dir_all(&env.ctx.settings.proc_dir).unwrap();
     write_live(&env.ctx.settings.proc_dir, &sources.map(session)).unwrap();
-    let applied = request(&env, allow("DE", None), t + 240).unwrap();
-    assert_eq!(applied.apply.mode, ApplyMode::Full);
-    assert!(!reachable("198.18.32.10") && reachable("198.18.80.10"));
+    let error = request(&env, allow("AU", None), t + 240).unwrap_err();
+    assert_eq!(locked_out(&error), sources[..2]);
+    assert!(reachable("198.18.32.10") && !reachable("198.18.80.10"));
     let _ = std::fs::remove_dir_all(&env.dir);
 }
 

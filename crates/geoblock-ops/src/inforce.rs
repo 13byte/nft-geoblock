@@ -7,22 +7,26 @@
 //! that shuts nobody out costs no kernel read. No table, and the rescue table (it accepts the
 //! sshd ports from every source), accept every session. The table of a policy is asked itself:
 //! the verdict of its default chain, and whether its `src<f>` set (the exceptions to the
-//! default) holds the address. The sets `near4` and `full4` decide nothing of their own (an
-//! address outside the first is not in `src4`, one in a network of the second is), so they are not
-//! asked. The stored policy is not consulted, because it may differ from the table: a temporary
-//! rule has expired, a dataset was published without an apply, an apply failed. `None` for
-//! a kernel that cannot be read and for a table of another layout, whose sets may mean something
-//! else: the caller then falls back to the stored policy.
+//! default) holds the address. That reading holds for every layout in `JUDGED_LAYOUTS`: 5.0.1
+//! wrote layout 3, and the first command after an upgrade finds its table. What layout 4 added
+//! decides nothing of its own (an address outside `near4` is in no other set, one in a network of
+//! `full4` is in `src4`), so it is not asked. The stored policy is not consulted, because it may differ from
+//! the table: a temporary rule has expired, a dataset was published without an apply, an apply
+//! failed. `None` for a kernel that cannot be read and for a table of any other layout, whose
+//! sets may mean something else: the caller then falls back to the stored policy.
 //! Must not: write anything.
 
 use geoblock_core::action::Verdict;
 use geoblock_core::compile::plan::SetName;
 use geoblock_core::net::{Addr, Family, parse_addr};
-use geoblock_core::script::LAYOUT_VERSION;
 use geoblock_kernel::nft;
 
 use crate::ctx::Ctx;
 use crate::sshguard::LockedOutSession;
+
+/// The layouts whose `src<f>` sets and default chains mean what this module reads in them. A
+/// new layout is added after checking that, an older one leaves when it does not hold.
+const JUDGED_LAYOUTS: [u32; 2] = [3, 4];
 
 /// What the kernel does with a new SSH connection.
 enum InForce {
@@ -40,7 +44,10 @@ fn observe(ctx: &Ctx) -> Option<InForce> {
     if markers.rescue {
         return Some(InForce::Open);
     }
-    if markers.layout != Some(LAYOUT_VERSION) {
+    if !markers
+        .layout
+        .is_some_and(|layout| JUDGED_LAYOUTS.contains(&layout))
+    {
         return None;
     }
     Some(InForce::Policy {

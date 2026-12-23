@@ -10,6 +10,8 @@
 #     published dataset) would drop it, and an unrelated policy command without
 #     --allow-lockout must be refused (exit 6, ssh_lockout) and leave the source reachable:
 #     expired  a temporary allow of US that has expired but was not reconciled yet;
+#     upgrade  the same with the table 5.0.1 wrote (layout 3, fixtures/table-5.0.1.nft), which
+#              the first command after an upgrade finds;
 #     dataset  a dataset published without an apply that moves the source into a blocked country;
 #     absent   the table is gone (deleted by hand, a boot that installed nothing);
 #     rescue   the rescue table is in force and accepts the sshd port from every source.
@@ -128,6 +130,10 @@ x expired-setup 0 ngbr allow US --duration 1m
 chk "${ok_env}"
 sleep 61
 held expired "${us}" allow BR
+
+# upgrade: the policy is still the expired one; the table is the one 5.0.1 applied for it.
+nft -f "${netns}/fixtures/table-5.0.1.nft"
+held upgrade "${us}" allow BR
 
 # dataset: every country but BR is allowed; the source is in no country, then BR's.
 nowhere=198.18.65.5

@@ -291,6 +291,9 @@ all four <- `geoblock-ops` <- `nft-geoblock`. `geoblock-core` does no I/O; `geob
   only rule text changes: `geoblock_ops::decide::plan` trusts a proof of the same layout, so
   without the bump a running host keeps its old table until a reboot or another change forces a
   full apply. (What depends on a log setting can go into `LogSettings::identity` instead.)
+  Add the new number to `geoblock_ops::inforce::JUDGED_LAYOUTS` when `src<f>` and the default
+  chains still mean the same, or teach that module the difference: the SSH pre-check reads the
+  table in the kernel, and after an upgrade that is one of the layout before.
   Re-bless the goldens (`GEOBLOCK_BLESS=1 cargo +1.100.1 test -p geoblock-core --test golden`),
   run `scripts/check.sh --netns`. The table and the log daemon meet in two places that must
   change together: the nflog prefixes (`NFLOG_PREFIX_ACCEPT`, `NFLOG_PREFIX_DROP` in
