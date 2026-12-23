@@ -5,7 +5,8 @@
 //! Outputs: the two packet logs (record schema: `geoblock_core::logline`; rotation:
 //! `files`); events of command `logd` in the operation log: `listen` (group, socket buffer),
 //! `index` whenever a country index is taken into use (its dataset SHA-256, where it came from,
-//! interval counts; `ok:false` with the error when the active dataset gives none), `lost`
+//! interval counts; `ok:false` with the error when the active dataset gives none, once: the next
+//! tries are silent until one succeeds), `lost`
 //! (`ok:false`, at most every `LOST_REPORT_INTERVAL`, only when something was lost since the
 //! last one: packets by sequence gap, overrun signals, failed writes, malformed datagrams; an
 //! event that could not be written, as on the same full disk, is tried again until it is);
@@ -18,7 +19,8 @@
 //! - the country of a source comes from the index of the ACTIVE dataset: the pointer is read
 //!   about once a second and a new bundle's index is loaded before the next datagram is
 //!   recorded; until a dataset exists every source is `UNKNOWN`; when a new index cannot be
-//!   loaded the previous one stays in use;
+//!   loaded the previous one stays in use, and loading is tried again every `INDEX_RETRY` (a
+//!   repaired bundle has the same name, so the pointer does not tell);
 //! - a failed write loses those records and is counted, it never ends the daemon; only a
 //!   failure of the listening socket does;
 //! - nothing here changes the kernel's tables: with no listener bound the kernel skips the log
@@ -63,6 +65,9 @@ pub const RECEIVE_BUFFER: usize = 8 << 20;
 const IDLE: Duration = Duration::from_secs(1);
 /// Least time between two `lost` events.
 pub const LOST_REPORT_INTERVAL: Duration = Duration::from_secs(10);
+
+/// How long after a failed load of the active dataset's index it is tried again.
+const INDEX_RETRY: Duration = Duration::from_secs(60);
 
 /// What a run did, returned when `stop` ended it.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize)]
@@ -120,16 +125,22 @@ struct ActiveIndex {
     index: Option<CountryIndex>,
     /// Target of `dataset-current` when the index was last (re)loaded or found unusable.
     pointer: Option<PathBuf>,
+    /// When the index of `pointer` could last not be loaded; `None` once it is.
+    failed_at: Option<Instant>,
 }
 
 impl ActiveIndex {
-    /// Load the index of the active dataset when the pointer changed since the last call.
+    /// Load the index of the active dataset when the pointer changed since the last call, or
+    /// when it could not be loaded `INDEX_RETRY` ago.
     fn refresh(&mut self, ctx: &Ctx, oplog: &mut OpLog, first: bool) {
         let pointer = std::fs::read_link(&ctx.settings.dataset_current).ok();
-        if !first && pointer == self.pointer {
+        let changed = first || pointer != self.pointer;
+        let retry = self.failed_at.is_some_and(|at| at.elapsed() >= INDEX_RETRY);
+        if !changed && !retry {
             return;
         }
         self.pointer = pointer;
+        self.failed_at = None;
         let started = Instant::now();
         match load_active_index(&ctx.settings) {
             Ok(loaded) => {
@@ -146,8 +157,11 @@ impl ActiveIndex {
             // Nothing published yet: not a failure, and nothing to look up in.
             Err(DatasetError::DatasetMissing) => {}
             Err(error) => {
-                let detail = failed(&OpsError::from(error));
-                oplog.step("index", false, started.elapsed(), &detail);
+                self.failed_at = Some(Instant::now());
+                if changed {
+                    let detail = failed(&OpsError::from(error));
+                    oplog.step("index", false, started.elapsed(), &detail);
+                }
             }
         }
     }
@@ -325,13 +339,16 @@ pub fn logd(ctx: &Ctx, stop: &dyn Fn() -> bool) -> Result<LogdReport, OpsError> 
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
-    use geoblock_state::OpLog;
+    use geoblock_core::canon::Sha256Hex;
+    use geoblock_dataset::{RawCountry, SourceInfo, Validators, encode_dataset, publish};
     use geoblock_state::oplog::{OpEvent, read_tail};
+    use geoblock_state::{OpLog, Store, WriterLock, clock};
 
     use super::{
-        ActiveIndex, Daemon, LOGD_COMMAND, LogFile, LogdDetail, Recorder, Tally, unreported,
+        ActiveIndex, Daemon, INDEX_RETRY, LOGD_COMMAND, LogFile, LogdDetail, Recorder, Tally,
+        unreported,
     };
     use crate::ctx::Ctx;
 
@@ -424,5 +441,72 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    fn publish_one(ctx: &Ctx) {
+        Store::create_or_migrate(&ctx.settings.db_path, false).unwrap();
+        let mut store = Store::open(&ctx.settings).unwrap();
+        let lock = WriterLock::acquire(&ctx.settings, Some(Duration::ZERO)).unwrap();
+        let encoded = encode_dataset(BTreeMap::from([(
+            "KR".to_owned(),
+            RawCountry {
+                v4: vec!["192.0.2.0/24".to_owned()],
+                v6: vec!["2001:db8::/32".to_owned()],
+            },
+        )]))
+        .unwrap();
+        let source = SourceInfo {
+            source_url: "https://example.invalid/dataset".to_owned(),
+            validators: Validators {
+                etag: Some("\"x\"".to_owned()),
+                ..Default::default()
+            },
+            raw_sha256: Sha256Hex::parse(&"a".repeat(64)).unwrap(),
+            compressed_sha256: None,
+            last_check: String::new(),
+        };
+        publish(
+            &ctx.settings,
+            &mut store,
+            &lock,
+            &encoded,
+            &source,
+            clock::now(),
+        )
+        .unwrap();
+    }
+
+    /// The daemon started while the active bundle was unreadable, and the bundle is restored
+    /// under the same name: same SHA-256, so the same pointer.
+    #[test]
+    fn a_repaired_dataset_is_taken_into_use_without_filling_the_log() {
+        let (_dir, ctx) = state("repaired");
+        publish_one(&ctx);
+        let bundle = std::fs::canonicalize(&ctx.settings.dataset_current).unwrap();
+        let aside = bundle.with_extension("aside");
+        std::fs::rename(&bundle, &aside).unwrap();
+
+        let mut oplog = OpLog::start(&ctx.settings, LOGD_COMMAND);
+        let mut active = ActiveIndex::default();
+        active.refresh(&ctx, &mut oplog, true);
+        // The time of a retry has come: moved back instead of waited for.
+        let due = |active: &mut ActiveIndex| {
+            active.failed_at = active.failed_at.unwrap().checked_sub(INDEX_RETRY);
+            assert!(active.failed_at.is_some());
+        };
+        for _ in 0..3 {
+            due(&mut active);
+            active.refresh(&ctx, &mut oplog, false);
+        }
+        assert!(active.index.is_none());
+        std::fs::rename(&aside, &bundle).unwrap();
+        active.refresh(&ctx, &mut oplog, false);
+        assert!(active.index.is_none(), "not before a retry is due");
+        due(&mut active);
+        active.refresh(&ctx, &mut oplog, false);
+        assert!(active.index.is_some(), "every source would stay UNKNOWN");
+        assert!(active.failed_at.is_none());
+        let seen: Vec<bool> = events(&ctx, "index").iter().map(|event| event.ok).collect();
+        assert_eq!(seen, [false, true], "one event per change");
     }
 }
