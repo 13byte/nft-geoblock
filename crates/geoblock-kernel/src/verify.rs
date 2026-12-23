@@ -88,7 +88,6 @@ pub struct ExpectedSet {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DeepStatus {
     pub matches: bool,
-    pub observed: BTreeMap<SetName, SetDigest>,
     pub mismatched: Vec<SetName>,
     pub interrupted_retries: u32,
     pub duration_ms: u64,
@@ -354,7 +353,6 @@ pub(crate) fn decide(
 /// `Netlink`, `OutputParse` (or `Io`) when the kernel cannot be read.
 pub fn deep(expected: &[ExpectedSet]) -> Result<DeepStatus, KernelError> {
     let started = Instant::now();
-    let mut observed = BTreeMap::new();
     let mut mismatched = Vec::new();
     let mut interrupted_retries = 0_u32;
     for set in expected {
@@ -370,9 +368,6 @@ pub fn deep(expected: &[ExpectedSet]) -> Result<DeepStatus, KernelError> {
                 }
                 Step::Mismatch => mismatched.push(set.name),
             }
-            if let Some(digest) = digest {
-                observed.insert(set.name, digest);
-            }
             break;
         }
     }
@@ -380,7 +375,6 @@ pub fn deep(expected: &[ExpectedSet]) -> Result<DeepStatus, KernelError> {
     mismatched.dedup();
     Ok(DeepStatus {
         matches: mismatched.is_empty(),
-        observed,
         mismatched,
         interrupted_retries,
         duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),

@@ -331,7 +331,6 @@ fn owned_table_netlink_listing_and_verification() {
         deep.mismatched,
         [SetName::Always4, SetName::Src4, SetName::Src6]
     );
-    assert!(!deep.observed.contains_key(&SetName::Src6));
     assert!(matches!(
         netlink::dump_set6(TABLE, "src6").unwrap_err(),
         KernelError::SetInvalid {
@@ -345,7 +344,6 @@ fn owned_table_netlink_listing_and_verification() {
     );
     let deep = verify::deep(&expected_sets()).unwrap();
     assert!(deep.mismatched.contains(&SetName::Always6));
-    assert!(!deep.observed.contains_key(&SetName::Always6));
     let missing = verify::shallow(&programs, &expected, None, Some(&counts));
     assert_eq!(missing.state, KernelState::Drift);
     assert!(
