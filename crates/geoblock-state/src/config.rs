@@ -24,7 +24,8 @@
 //! nothing. What leaves unclear which sshd a trusted file means is an error, because no other
 //! sshd may be asked for the ports to keep open: an invalid `programs.sshd`, `programs` that is
 //! no table or holds an unknown key, a key `sshd` anywhere but there, and in a file that is not TOML
-//! a line that sets `sshd` or `programs.sshd`. A `GEOBLOCK_SSHD` that is not empty settles it,
+//! a line that sets `sshd` or `programs.sshd` (also in an inline table `programs = { ... }`, or
+//! after a byte order mark). A `GEOBLOCK_SSHD` that is not empty settles it,
 //! and then none of these is an error.
 //! Must not: read the environment itself, resolve settings (that is `Settings::from_map`),
 //! write anything.
@@ -643,23 +644,28 @@ fn check_sshd(document: &Table) -> Result<(), String> {
 }
 
 /// Whether `line`, of a file that is not TOML, begins with the key `sshd` or `programs.sshd`,
-/// each part bare or quoted, and a blank or `=` after it.
+/// each part bare or quoted, and a blank or `=` after it, or gives `programs` an inline table
+/// with such a key `sshd`.
 fn sets_sshd(line: &str) -> bool {
     const BLANKS: [char; 2] = [' ', '\t'];
-    let part = |text: &str, name: &str| -> Option<String> {
+    /// What follows the key `name` at the start of `text`, without the blanks around it.
+    fn after<'a>(text: &'a str, name: &str) -> Option<&'a str> {
         ["", "\"", "'"].iter().find_map(|quote| {
-            text.strip_prefix(&format!("{quote}{name}{quote}"))
-                .map(str::to_owned)
+            text.trim_start_matches(BLANKS)
+                .strip_prefix(quote)?
+                .strip_prefix(name)?
+                .strip_prefix(quote)
         })
+    }
+    let is_sshd =
+        |text: &str| after(text, "sshd").is_some_and(|rest| rest.starts_with([' ', '\t', '=']));
+    let Some(rest) = after(line, "programs").map(|rest| rest.trim_start_matches(BLANKS)) else {
+        return is_sshd(line);
     };
-    let line = line.trim_start_matches(BLANKS);
-    let key = part(line, "programs")
-        .and_then(|rest| {
-            let name = rest.trim_start_matches(BLANKS).strip_prefix('.')?;
-            Some(name.trim_start_matches(BLANKS).to_owned())
-        })
-        .unwrap_or_else(|| line.to_owned());
-    part(&key, "sshd").is_some_and(|rest| rest.starts_with([' ', '\t', '=']))
+    match rest.strip_prefix('.') {
+        Some(name) => is_sshd(name),
+        None => rest.starts_with('=') && rest.split(['{', ',']).skip(1).any(is_sshd),
+    }
 }
 
 /// What the boot rescue can use of the file `env` locates (see the module contract): the
@@ -682,6 +688,8 @@ pub fn rescue_variables(
         Ok(document) => document,
         Err(message) => {
             let text = String::from_utf8_lossy(&content);
+            // TOML allows a byte order mark at the start.
+            let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
             return match text.lines().position(sets_sshd) {
                 Some(index) if !sshd_is_set => Err(invalid_config(
                     &path,
@@ -1222,6 +1230,38 @@ systemctl = "/opt/bin/systemctl"
         assert_eq!(load(&env).unwrap_err().code(), Code::InvalidConfig);
         let message = rescue_variables(&env).unwrap_err().to_string();
         assert!(message.contains("the sshd of line 3"), "{message}");
+    }
+
+    #[test]
+    fn a_line_that_sets_programs_sshd_is_seen_in_every_spelling() {
+        let dir = TempDir::new("config-rescue-spelling");
+        let file = dir.path().join("config.toml");
+        let env = map(&[("GEOBLOCK_CONFIG", &file.display().to_string())]);
+        for (line, sets) in [
+            ("programs = { sshd = \"/opt/sshd\" }", true),
+            (
+                "\"programs\"={nft = \"/opt/nft\",'sshd'=\"/opt/sshd\"}",
+                true,
+            ),
+            ("\u{feff}programs.sshd = \"/opt/sshd\"", true),
+            // The nearest lines that do not name an sshd.
+            ("programs = { nft = \"/opt/sshd\" }", false),
+            ("\u{feff}programs.nft = \"/opt/sshd\"", false),
+        ] {
+            // Alone the line is TOML and means what it says ...
+            write_config(&file, &format!("{line}\n"));
+            let variables = rescue_variables(&env).unwrap();
+            assert_eq!(variables.contains_key("GEOBLOCK_SSHD"), sets, "{line:?}");
+            // ... and in a file that is not TOML it leaves unclear which sshd is meant.
+            write_config(&file, &format!("{line}\nnot toml\n"));
+            match rescue_variables(&env) {
+                Ok(variables) => assert!(!sets && variables.is_empty(), "{line:?}"),
+                Err(error) => {
+                    assert!(sets, "{line:?}: {error}");
+                    assert!(error.to_string().contains("the sshd of line 1"), "{error}");
+                }
+            }
+        }
     }
 
     #[test]

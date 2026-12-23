@@ -18,7 +18,8 @@
 #     configured one: a shim (port 2222) that an invalid file names, together with the log
 #     directory of that file, or that the environment names next to a refused nft and a file
 #     with a misplaced `sshd`, gives a table that opens 2222 and not 22; without that
-#     variable the misplaced key, and an sshd that is refused in the file or not UTF-8 in the
+#     variable the misplaced key, an sshd set in an inline table or after a byte order mark in
+#     a file that is not TOML, and an sshd that is refused in the file or not UTF-8 in the
 #     environment, give exit 1 and no table. With the file repaired
 #     `reconcile` replaces the rescue table with the policy and status is healthy.
 #     Checked by listing markers and by real connections from the peer namespace with
@@ -279,6 +280,10 @@ if [[ "${variant}" == invalid ]]; then
     probe env-sshd-us-2222 198.18.32.9 198.18.0.1:2222 True
     nft delete table inet geoblock || true
     no_rescue boot-invalid-misplaced-sshd invalid_config paths.sshd -u GEOBLOCK_SSHD
+    write_config "programs = { sshd = \"${sshd}\" }" 'not toml'
+    no_rescue boot-invalid-inline-sshd invalid_config 'sshd of line 1' -u GEOBLOCK_SSHD
+    write_config $'\xef\xbb\xbf'"programs.sshd = \"${sshd}\"" 'not toml'
+    no_rescue boot-invalid-bom-sshd invalid_config 'sshd of line 1' -u GEOBLOCK_SSHD
     cp "${sshd}" "${state}/bin/loose-sshd"
     chmod 0777 "${state}/bin/loose-sshd"
     write_config "${good_config[@]}" '[programs]' "sshd = \"${state}/bin/loose-sshd\""

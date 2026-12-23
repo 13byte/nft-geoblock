@@ -112,7 +112,8 @@ sshd it asks for the ports:
 - None, when the configured one is not a usable program path, or when the file leaves unclear
   which one is meant: `programs` is not a table or holds an unknown key, a key `sshd` stands
   anywhere but directly in `[programs]`, or the file is not TOML and a line begins with the
-  key `sshd` (or `programs.sshd`). Boot then installs nothing and fails. A `GEOBLOCK_SSHD`
+  key `sshd` (or `programs.sshd`) or sets it in an inline table `programs = { ... }`; a byte
+  order mark before the first line changes nothing. Boot then installs nothing and fails. A `GEOBLOCK_SSHD`
   settles every doubt about the file.
 - The built-in `/usr/sbin/sshd`, when neither names one. That is also the case when no file is
   found, when others can write the file, when it is refused for another reason (its owner, its
