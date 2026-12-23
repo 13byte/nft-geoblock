@@ -1,7 +1,8 @@
 //! Contract: reconcile tiers, policy changes, expiry, drift drills, dataset change, a
-//! failing nft, and what a full apply compiles the table from (the country index file, or the
-//! ranges when the file is missing, damaged or cannot stand for them), driven through the
-//! public `geoblock-ops` API in a private namespace.
+//! failing nft, what a full apply compiles the table from (the country index file, or the
+//! ranges when the file is missing, damaged or cannot stand for them), and that the SSH
+//! pre-check judges live sessions by the table in the kernel, driven through the public
+//! `geoblock-ops` API in a private namespace.
 //! Invariants: every step leaves the foreign view byte-identical; verdicts are proven with
 //! real TCP connections from the peer namespace; nft writes are counted through the shim.
 
@@ -11,6 +12,8 @@ use geoblock_core::duration::DurationSpec;
 use geoblock_dataset::error::Code as DatasetCode;
 use geoblock_kernel::foreign::ForeignView;
 use geoblock_kernel::nft;
+use geoblock_kernel::sessions::SshSession;
+use geoblock_kernel::sessions::fixture::write_live;
 use geoblock_kernel::verify::KernelState;
 use geoblock_ops::Code;
 use geoblock_ops::{
@@ -21,7 +24,7 @@ use geoblock_state::oplog::OpEvent;
 use geoblock_state::runtime::{FIREWALL_DETAIL, FIREWALL_STATUS, LAST_ERROR};
 use geoblock_state::{Store, clock};
 
-use crate::support::{Env, Hook, at, enabled, listen, reachable, repo, sh};
+use crate::support::{Env, HOST4, HOST6, Hook, at, enabled, listen, reachable, repo, sh};
 
 pub const DATASET_A: [(&str, &[&str]); 6] = [
     ("AU", &["203.0.113.0/24", "2001:db8:60::/48"]),
@@ -750,4 +753,49 @@ fn a_report_taken_during_an_apply_shows_drift_only_when_there_is_one() {
         assert!(detail.contains("fingerprint"), "{detail}");
         assert!(!detail.contains("marker"), "an older proof: {detail}");
     }
+}
+
+/// The stored policy no longer allows US, the table still does, in both families: an unrelated
+/// command would be the one that shuts the sessions out.
+#[test]
+#[ignore = "kernel-changing: run through tests/netns/ops/run.sh"]
+fn a_session_is_judged_by_the_table_in_the_kernel() {
+    if !enabled() {
+        return;
+    }
+    let env = Env::new("in-force");
+    listen();
+    let t = clock::now().unix();
+    env.publish(&DATASET_A, "a", at(t));
+    request(&env, allow("US", Some(60)), t).unwrap();
+    let sources = ["198.18.32.5", "2001:db8:20::5", "198.18.80.5"];
+    let session = |client: &str| SshSession {
+        client: client.parse().unwrap(),
+        client_port: 50_000,
+        server: if client.contains(':') { HOST6 } else { HOST4 }
+            .parse()
+            .unwrap(),
+        server_port: 22,
+    };
+    write_live(&env.ctx.settings.proc_dir, &sources.map(session)).unwrap();
+    let before = fingerprint(&env.ctx);
+    let error = request(&env, allow("JP", None), t + 120).unwrap_err();
+    // DE is dropped by the table in force already.
+    let OpsError::SshLockout { sessions } = &error else {
+        panic!("{error}");
+    };
+    let named: Vec<&str> = sessions.iter().map(|s| s.address.as_str()).collect();
+    assert_eq!(named, sources[..2]);
+    assert_eq!(fingerprint(&env.ctx), before);
+    assert!(reachable("198.18.32.10") && reachable("2001:db8:20::10"));
+
+    // The kernel is asked only when the new table would drop a session.
+    std::fs::remove_dir_all(&env.ctx.settings.proc_dir).unwrap();
+    write_live(&env.ctx.settings.proc_dir, &[session("198.18.16.5")]).unwrap();
+    let _ = env.take_nft_calls();
+    request(&env, allow("JP", None), t + 120).unwrap();
+    let calls = env.take_nft_calls();
+    let first_apply = calls.iter().position(|call| call == "-f -");
+    assert_eq!(first_apply, Some(0), "{calls:?}");
+    let _ = std::fs::remove_dir_all(&env.dir);
 }

@@ -14,12 +14,13 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use geoblock_core::action::Verdict;
 use geoblock_core::canon::{Sha256Hex, sha256_hex};
 use geoblock_core::compile::plan::{SetName, compile};
 use geoblock_core::compile::render::{ManagementPorts, render_delete, render_full, render_rescue};
 use geoblock_core::country::{KR, ProtectedCountries};
 use geoblock_core::dataset::{CountryRanges, DatasetRanges};
-use geoblock_core::net::{Range4, Range6};
+use geoblock_core::net::{Family, Range4, Range6, parse_addr};
 use geoblock_core::rate::LogSettings;
 use geoblock_core::script::LAYOUT_VERSION;
 use geoblock_core::setdigest;
@@ -242,6 +243,20 @@ fn owned_table_netlink_listing_and_verification() {
         KernelState::Drift
     );
 
+    // Single addresses against the sets, and the verdict of what no set holds.
+    let holds = |set, address: &str| {
+        nft::owned_set_holds(&programs, set, parse_addr(address).unwrap()).unwrap()
+    };
+    assert!(holds(SetName::Src4, "198.51.100.200") && holds(SetName::Src4, "10.0.0.0"));
+    assert!(!holds(SetName::Src4, "192.0.2.1") && !holds(SetName::Src4, "9.255.255.255"));
+    assert!(holds(SetName::Src6, "2001:db8:3::7") && !holds(SetName::Src6, "2001:db8:9::7"));
+    for family in [Family::V4, Family::V6] {
+        assert_eq!(
+            nft::default_verdict(&before.text, family),
+            Some(Verdict::Accept)
+        );
+    }
+
     // A transaction changes the generation id; adding a rule changes the fingerprint, and
     // deleting it again restores it.
     sh("nft add rule inet geoblock deny4 counter drop comment \\\"drift\\\"");
@@ -339,7 +354,12 @@ fn owned_table_netlink_listing_and_verification() {
         missing.detail
     );
 
+    // A set that is gone is not one that does not hold the address.
+    let address = parse_addr("192.0.2.1").unwrap();
+    let six = parse_addr("2001:db8::1").unwrap();
+    assert!(nft::owned_set_holds(&programs, SetName::Always6, six).is_err());
     sh("nft delete table inet geoblock");
+    assert!(nft::owned_set_holds(&programs, SetName::Src4, address).is_err());
     assert_eq!(
         verify::shallow(&programs, &expected, None, Some(&counts)).state,
         KernelState::Unattached

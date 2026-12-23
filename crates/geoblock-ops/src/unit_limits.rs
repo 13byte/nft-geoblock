@@ -4,6 +4,8 @@
 //! program, request and lock wait runs into its full timeout (the sums below),
 //! plus an allowance for the work no timeout bounds (dataset load, compile and conversion,
 //! SQLite, element dumps), so systemd never kills a run that would still have ended by itself.
+//! The reads of the owned table by the SSH pre-check are not counted: they need a live session,
+//! and the units see none (their sandbox hides other processes).
 //! Must not: hold production code.
 
 use std::time::Duration;

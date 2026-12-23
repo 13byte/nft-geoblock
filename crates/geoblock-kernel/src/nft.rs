@@ -3,7 +3,8 @@
 //! constructor guarantees they name only `inet geoblock`), raw `nft` output.
 //! Outputs: apply/check results, the stateless owned listing and its fingerprint, rule
 //! counters, the table list, the input-hook base chains with nft's numeric priorities, and the
-//! markers parsed from a listing (pure).
+//! markers and the default verdicts parsed from a listing (pure), and whether a set of the
+//! owned table holds an address.
 //! Invariants: every write goes through `nft -f -` with an `NftScript`; listing reads use
 //! `-s -t` so packet traffic and set elements never change the fingerprint; a missing owned
 //! table is `None`/`TableAbsent`, distinct from any other `nft` failure.
@@ -13,8 +14,10 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use geoblock_core::action::Verdict;
 use geoblock_core::canon::{Sha256Hex, sha256_hex};
-use geoblock_core::net::Family;
+use geoblock_core::compile::plan::SetName;
+use geoblock_core::net::{Addr, Family};
 use geoblock_core::script::{NftScript, OWNED_TABLE_FAMILY, OWNED_TABLE_NAME, ScriptKind};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -192,6 +195,45 @@ pub fn list_owned(programs: &Programs) -> Result<Option<OwnedListing>, KernelErr
     let text = stable_listing(&utf8(output.stdout, "nft listing")?);
     let fingerprint = sha256_hex(text.as_bytes());
     Ok(Some(OwnedListing { text, fingerprint }))
+}
+
+/// Whether the element set `set` of the owned table holds `address` (`nft get element`).
+///
+/// # Errors
+/// Any `nft` failure, a missing table or set included.
+pub fn owned_set_holds(
+    programs: &Programs,
+    set: SetName,
+    address: Addr,
+) -> Result<bool, KernelError> {
+    let element = format!("{{ {address} }}");
+    let args = [
+        "get",
+        "element",
+        OWNED_TABLE_FAMILY,
+        OWNED_TABLE_NAME,
+        set.as_str(),
+        element.as_str(),
+    ];
+    let output = exec::run(&programs.nft, &args, None, READ_TIMEOUT)?;
+    if output.success() {
+        return Ok(true);
+    }
+    if reports_absent_element(&output.stderr) {
+        return Ok(false);
+    }
+    Err(exec::failure(
+        &programs.nft,
+        output.status,
+        &output.stderr,
+        &output.stdout,
+    ))
+}
+
+/// True when `nft get element` failed because the kernel has no such element. A missing table
+/// or set is found by nft itself, which words it without the first half.
+fn reports_absent_element(stderr: &[u8]) -> bool {
+    String::from_utf8_lossy(stderr).contains("Could not process rule: No such file or directory")
 }
 
 /// Per-chain counters of rules that carry a `counter`, chains sorted by name.
@@ -558,6 +600,28 @@ fn parse_policy_marker(body: &str) -> Option<(Sha256Hex, Family)> {
     Some((Sha256Hex::parse(sha).ok()?, family))
 }
 
+/// The verdict of the default chain of `family` in a listing of the owned table (pure): that of
+/// the rule carrying the family's policy marker. `None` without exactly one such rule.
+#[must_use]
+pub fn default_verdict(listing: &str, family: Family) -> Option<Verdict> {
+    let mut found = listing.lines().filter_map(|line| {
+        let (rule, comment) = line.split_once(" comment \"")?;
+        let body = comment.strip_suffix('"')?.strip_prefix(MARKER_PREFIX)?;
+        parse_policy_marker(body)
+            .filter(|(_, marked)| *marked == family)
+            .map(|_| rule)
+    });
+    let rule = found.next()?;
+    if found.next().is_some() {
+        return None;
+    }
+    match rule.split_whitespace().next_back()? {
+        "accept" => Some(Verdict::Accept),
+        "drop" => Some(Verdict::Drop),
+        _ => None,
+    }
+}
+
 /// Parses the owned markers from a listing (pure). Malformed markers are ignored; two markers
 /// of the same kind with different values yield `None` for that kind.
 #[must_use]
@@ -604,6 +668,32 @@ mod tests {
         format!(
             "table inet geoblock {{\n\tchain dflt4 {{\n\t\tcounter accept comment \"nft-geoblock:policy={policy4} family=4\"\n\t}}\n\n\tchain dflt6 {{\n\t\tcounter drop comment \"nft-geoblock:policy={policy6} family=6\"\n\t}}\n\n\tchain input {{\n\t\ttype filter hook input priority filter - 5; policy accept;\n\t\tct state established,related accept comment \"nft-geoblock:dataset={dataset} layout=1\"\n\t}}\n}}\n"
         )
+    }
+
+    #[test]
+    fn default_verdicts_are_those_of_the_marked_rules() {
+        let text = listing(A, B, B);
+        assert_eq!(default_verdict(&text, Family::V4), Some(Verdict::Accept));
+        assert_eq!(default_verdict(&text, Family::V6), Some(Verdict::Drop));
+        assert_eq!(
+            default_verdict("table inet geoblock {\n}\n", Family::V4),
+            None
+        );
+        let twice = format!("{text}{text}");
+        assert_eq!(default_verdict(&twice, Family::V4), None);
+        let limited = text.replace("counter accept", "limit rate 1/second");
+        assert_eq!(default_verdict(&limited, Family::V4), None);
+    }
+
+    /// The words of nft 1.1: the kernel has no such element, or nft no such set.
+    #[test]
+    fn a_missing_element_is_told_from_a_missing_set() {
+        assert!(reports_absent_element(
+            b"Error: Could not process rule: No such file or directory\nget element inet geoblock src4 { 198.51.100.1 }\n"
+        ));
+        assert!(!reports_absent_element(
+            b"Error: No such file or directory\nget element inet geoblock src4 { 198.51.100.1 }\n"
+        ));
     }
 
     #[test]

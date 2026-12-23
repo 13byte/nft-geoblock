@@ -1,8 +1,8 @@
 //! Contract: the SSH pre-check: which live SSH sessions of this host a table would lock out.
 //! Inputs: `Ctx` (the proc directory and the active dataset), the `Desired` state that names the
 //! dataset, the policy shape about to be enforced and, when one is enforced already, that shape.
-//! Outputs: `SshGuard` (the sessions' sources, read once), `SshGuard::check` (`ssh_lockout`
-//! naming every session the new shape would refuse), `SshGuard::verdicts` for `doctor`,
+//! Outputs: `SshGuard` (the sessions' sources, read once), `SshGuard::locked_out` (every session
+//! the new shape would refuse), `SshGuard::verdicts` for `doctor`,
 //! `SshGuard::into_index` (the country index, if it was opened, for the apply that follows).
 //! Invariants: a session is what `geoblock_kernel::sessions` reports (authenticated, its
 //! connection established); its source is judged as a NEW connection, by the reference model
@@ -165,20 +165,6 @@ impl SshGuard {
                 })
             })
             .collect()
-    }
-
-    /// `ssh_lockout` when `next` locks a session out (see `locked_out`).
-    pub(crate) fn check(
-        &self,
-        enforced: Option<&PolicyShape>,
-        next: &PolicyShape,
-    ) -> Result<(), OpsError> {
-        let sessions = self.locked_out(enforced, next);
-        if sessions.is_empty() {
-            Ok(())
-        } else {
-            Err(OpsError::SshLockout { sessions })
-        }
     }
 
     /// Every session source with the verdict `shape` gives a new connection from it.

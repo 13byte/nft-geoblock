@@ -1,0 +1,178 @@
+#!/usr/bin/env bash
+# Contract: SSH pre-check scenario of the CLI namespace suite: a policy command is judged
+#   against the table that is really in the kernel, not against the stored policy (docs/ssh.md:
+#   "Checked: every policy command", "a source that the table in force already drops ... does
+#   not hold later changes back"), with the real binary, a real kernel and real sessions (run
+#   through run-in-netns.sh; refuses the host namespaces).
+#   Inputs: $1 = nft-geoblock binary, $2 = results file (JSON lines appended by cli_helper.py expect).
+#   Topology, sessions and results: as tests/netns/cli/config.sh.
+#   Steps; in each a session's source is accepted by the kernel, the stored policy (or the
+#     published dataset) would drop it, and an unrelated policy command without
+#     --allow-lockout must be refused (exit 6, ssh_lockout) and leave the source reachable:
+#     expired  a temporary allow of US that has expired but was not reconciled yet;
+#     dataset  a dataset published without an apply that moves the source into a blocked country;
+#     absent   the table is gone (deleted by hand, a boot that installed nothing);
+#     rescue   the rescue table is in force and accepts the sshd port from every source.
+#     Then `block US --allow-lockout` is applied and an unrelated command is not refused: a
+#     source the table in force drops holds nothing back; and one that was stored while nft
+#     failed is not in force, so the next command is refused.
+#   Outputs: result lines on stdout and in $2, closed by `scenario-complete:ssh-in-force` (ok
+#     only when the foreign view never changed); exit 0 only when every result line of this
+#     scenario is ok, else 1.
+#   Must not: run outside a private namespace (checked); write outside its /tmp state dir and
+#     the directory of $2; reach the host's systemd (rust_state.sh shims).
+set -euo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+netns="$(cd "${here}/.." && pwd)"
+# shellcheck source=tests/netns/lib.sh
+source "${netns}/lib.sh"
+# shellcheck source=tests/netns/rust_state.sh
+source "${netns}/rust_state.sh"
+require_private_netns
+require_private_mountns
+
+bin="$(realpath -e -- "$1")"
+results="$2"
+results_before="$(wc -l 2> /dev/null < "${results}" || echo 0)"
+state="$(mktemp -d /tmp/ngbt-in-force.XXXXXX)"
+shells=()
+cleanup() {
+    local pid
+    for pid in "${shells[@]}"; do
+        kill "${pid}" 2>/dev/null || true
+    done
+    fake_host_down
+    rm -rf -- "${state}"
+}
+trap cleanup EXIT
+fake_host_up
+ngbr_setup "${state}" "${bin}"
+ngbr_foreign_setup
+ngbr_foreign_view > "${state}/foreign-baseline.txt"
+foreign_steps=0
+foreign_changed=()
+out="${state}/out.json"
+name="" want=0 got=0
+x() {
+    name="$1" want="$2"
+    shift 2
+    got=0
+    "$@" > "${out}" 2> "${state}/err.txt" || got=$?
+    foreign_steps=$(( foreign_steps + 1 ))
+    ngbr_foreign_same "${state}/foreign-baseline.txt" || foreign_changed+=("${name}")
+}
+chk() {
+    python3 "${here}/cli_helper.py" expect --results "${results}" "${name}" "${want}" "${got}" \
+        "${out}" "$@"
+}
+ok_env='d["schema"] == "geoblock.v1" and d["ok"] is True'
+# connects <source>: exit 0 when a new TCP connection from <source> (peer namespace) to the
+# fake host's session port is accepted.
+connects() {
+    ngbt_peer python3 -c 'import socket, sys
+s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+s.settimeout(1.0)
+s.bind((sys.argv[1], 0))
+try:
+    s.connect((sys.argv[2], 22))
+except OSError:
+    sys.exit(1)' "$1" "${NGBT_HOST4}"
+}
+# reach <name> <source>: a result line, ok when a new connection from <source> is accepted.
+reach() {
+    local ok=false
+    connects "$2" && ok=true
+    printf '{"check":"%s","ok":%s,"exit":0,"want_exit":0,"failed":[]}\n' "$1" "${ok}" |
+        tee -a "${results}"
+}
+coproc SESSIONS { python3 "${here}/cli_helper.py" sessions --address "${NGBT_HOST4}" --port 22; }
+read -r -t 10 listening <&"${SESSIONS[0]}"
+[[ "${listening}" == *listening* ]]
+# session <source>: see tests/netns/cli/config.sh.
+session() {
+    local line port
+    ngbt_peer python3 -c 'import socket, sys, time
+s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+s.bind((sys.argv[1], 0))
+s.connect((sys.argv[2], 22))
+time.sleep(600)' "$1" "${NGBT_HOST4}" &
+    shells+=("$!")
+    while read -r -t 10 line <&"${SESSIONS[0]}"; do
+        [[ "$(ngbr_get 'd["client"]' <<< "${line}")" == "$1" ]] && break
+    done
+    port="$(ngbr_get 'd["client_port"]' <<< "${line}")"
+    env SSH_CONNECTION="$1 ${port} ${NGBT_HOST4} 22" sleep 600 &
+    shells+=("$!")
+}
+# held <check> <address> <policy command...>: the command is refused for the session of <address>.
+held() {
+    local check="$1" address="$2"
+    shift 2
+    reach "${check}-reachable-before" "${address}"
+    x "${check}-refused" 6 ngbr "$@"
+    chk 'd["ok"] is False and d["error"]["code"] == "ssh_lockout"' \
+        "d['error']['detail']['sessions'][0]['address'] == '${address}'"
+    reach "${check}-reachable-after" "${address}"
+}
+sha_a="$(python3 "${netns}/availability_probe.py" bundle --out "${state}/bundles" --variant a |
+    ngbr_get 'd["sha256"]')"
+sha_b="$(python3 "${netns}/availability_probe.py" bundle --out "${state}/bundles" --variant b |
+    ngbr_get 'd["sha256"]')"
+ngbr_publish_bundle "${state}/bundles/${sha_a}" "${sha_a}"
+ngbr admin migrate-db > /dev/null
+
+# expired: US is let in by a temporary rule only; it ends, no reconcile has run yet.
+us=198.18.32.5
+session "${us}"
+x expired-setup 0 ngbr allow US --duration 1m
+chk "${ok_env}"
+sleep 61
+held expired "${us}" allow BR
+
+# dataset: every country but BR is allowed; the source is in no country, then BR's.
+nowhere=198.18.65.5
+x dataset-setup 0 ngbr allow-all
+chk "${ok_env}"
+x dataset-setup-block 0 ngbr block BR
+chk "${ok_env}"
+session "${nowhere}"
+ngbr_publish_bundle "${state}/bundles/${sha_b}" "${sha_b}"
+held dataset "${nowhere}" block CN
+
+# absent: US was blocked on purpose; then the table went away and US logged in.
+x absent-setup 0 ngbr block-all --allow-lockout
+chk "${ok_env}"
+nft delete table inet geoblock
+held absent "${us}" allow BR
+
+# rescue: a boot that cannot apply the policy lets every source in on the sshd port.
+nft delete table inet geoblock 2> /dev/null || true
+marker="$(ngbr config | ngbr_get '[e["value"] for e in d["data"]["entries"] if e["key"] == "paths.install_transaction"][0]')"
+touch "${marker}"
+x rescue-setup 0 ngbr admin boot-restore
+chk "${ok_env}" 'd["data"]["mode"] == "rescue"'
+rm -f -- "${marker}"
+held rescue "${us}" allow JP
+
+# The deliberate block: in force it holds nothing back, stored only it does not count.
+x deliberate-block 0 ngbr block US --allow-lockout
+chk "${ok_env}"
+x deliberate-later-change 0 ngbr allow BR
+chk "${ok_env}"
+x stored-setup 0 ngbr allow US
+chk "${ok_env}"
+printf '#!/usr/bin/env bash\n# Contract: test shim for nft: every apply fails, reads work.\n[[ "$*" == *"-f -"* ]] && exit 1\nexec %s "$@"\n' \
+    "$(command -v nft)" > "${state}/bin/nft-no-apply"
+chmod 0755 "${state}/bin/nft-no-apply"
+x stored-only-block 5 env GEOBLOCK_NFT="${state}/bin/nft-no-apply" "${bin}" block US \
+    --allow-lockout --json
+chk 'd["ok"] is False and d["error"]["code"] == "saved_not_applied"'
+held stored "${us}" allow JP
+
+exec {SESSIONS[1]}>&-
+python3 "${here}/cli_helper.py" complete --results "${results}" --scenario ssh-in-force \
+    --steps "${foreign_steps}" -- "${foreign_changed[@]}"
+# Judge the lines of this scenario only: a caller may collect several scenarios in one file.
+tail -n "+$(( results_before + 1 ))" "${results}" | python3 -c 'import json, sys
+lines = [json.loads(line) for line in sys.stdin]
+sys.exit(0 if lines and all(line["ok"] for line in lines) else 1)'

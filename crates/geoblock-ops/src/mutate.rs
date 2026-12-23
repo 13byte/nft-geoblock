@@ -10,9 +10,9 @@
 //! anything is opened (`PolicyRequest::check`, which the command also calls before it opens
 //! the operation log). Unless `allow_lockout`, the SSH pre-check (`sshguard`) runs inside the
 //! store transaction, on the rows as they would be committed: when the shape they lead to
-//! would drop new connections from the source of a live SSH session that the table in force
-//! accepts (`reconcile::enforced_shape`; any source, when nothing was ever applied), the
-//! transaction is rolled back and
+//! would drop new connections from the source of a live SSH session that the table in the
+//! kernel accepts (`inforce`; when the kernel cannot tell, one that the stored policy accepts,
+//! `reconcile::enforced_shape`), the transaction is rolled back and
 //! `ssh_lockout` returned: nothing is stored and the kernel is not touched. A request whose
 //! shape cannot be built, or one made before any dataset exists, is not checked: it cannot be
 //! applied either. (`translate`, pure): a single-country request names a catalog country
@@ -41,6 +41,7 @@ use serde::Serialize;
 use crate::ctx::Ctx;
 use crate::desired::{repaired_desired, view_of};
 use crate::error::OpsError;
+use crate::inforce;
 use crate::reconcile::{enforced_shape, reconcile_locked};
 use crate::record;
 use crate::report::{ApplyReport, ReconcileOptions, Steps};
@@ -288,9 +289,16 @@ pub fn apply_request(
                 let view = view_of(snapshot, protected, now);
                 // A shape that cannot be built is not applied either: the reconcile
                 // reports why.
-                match policy_shape(&view.actions, bundle_catalog, protected) {
-                    Ok(next) => guard.check(enforced.as_ref(), &next),
-                    Err(_) => Ok(()),
+                let Ok(next) = policy_shape(&view.actions, bundle_catalog, protected) else {
+                    return Ok(());
+                };
+                let dropped = guard.locked_out(None, &next);
+                let sessions = inforce::accepted_now(ctx, &dropped)
+                    .unwrap_or_else(|| guard.locked_out(enforced.as_ref(), &next));
+                if sessions.is_empty() {
+                    Ok(())
+                } else {
+                    Err(OpsError::SshLockout { sessions })
                 }
             })
         }

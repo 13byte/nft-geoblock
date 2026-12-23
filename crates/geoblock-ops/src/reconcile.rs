@@ -10,10 +10,10 @@
 //! `decide::plan`, the SSH pre-check when it is due, act. The pre-check (`sshguard`, skipped
 //! with `options.allow_lockout`) is due before an apply that enforces a protected set for the
 //! first time: nothing was ever applied on this host (no `active_policy_hash`), or the table
-//! in force was compiled for other protected countries. It fails with `ssh_lockout`, before
-//! the kernel is touched, when the table would drop new connections from the source of a live
-//! SSH session that the table in force (the stored policy under the protected countries of
-//! the proof; nothing, on a first apply) accepts. Every other apply (an expired rule, a new dataset, drift, a reboot) is never
+//! in force was compiled for other protected countries. It fails with `ssh_lockout`, before the kernel is touched, when the table would drop new connections from
+//! the source of a live SSH session that the stored policy under the protected countries of
+//! the proof (any source, on a first apply) and the table in the kernel accept (`inforce`; the
+//! former alone when the kernel cannot tell). Every other apply (an expired rule, a new dataset, drift, a reboot) is never
 //! held back by who is logged in. Every failure records the observed kernel state, its detail
 //! and `last_error`, then returns the error. Phase 2 runs when `options.deep`, when the proof has
 //! no `deep_at`, or when it is older than `reconcile_deep_interval`; a phase-2 failure is
@@ -42,6 +42,7 @@ use crate::decide::{self, Observed, Plan, Repair};
 use crate::deep;
 use crate::desired::{Desired, bound_desired, view_of};
 use crate::error::OpsError;
+use crate::inforce;
 use crate::record;
 use crate::report::{
     ApplyMode, ApplyReport, DeepReport, ReconcileOptions, ReconcileReport, Steps, VerifyTier,
@@ -87,10 +88,10 @@ fn first_apply_of_protected(ctx: &Ctx, store: &Store, proof: Option<&NftProof>) 
     !ever_applied(store) || proof.is_some_and(|proof| !proof.protects(&ctx.settings.protected))
 }
 
-/// The shape of the table in force: the stored policy under the protected countries the
-/// table was compiled for (those of `proof`; the configured ones when no proof says). `None`
-/// when nothing was ever applied, or when that shape cannot be told: the pre-check then
-/// judges every session by the new table alone.
+/// The stored policy under the protected countries the table in force was compiled for (those
+/// of `proof`; the configured ones when no proof says).
+/// `None` when nothing was ever applied, or when that shape cannot be told: every source then
+/// counts as accepted so far.
 pub(crate) fn enforced_shape(
     ctx: &Ctx,
     store: &Store,
@@ -317,7 +318,11 @@ fn phase1(
             || {
                 let guard = SshGuard::observe(ctx, desired)?;
                 let enforced = enforced_shape(ctx, store, proof.as_ref(), &desired.catalog, now);
-                guard.check(enforced.as_ref(), &desired.shape)?;
+                let dropped = guard.locked_out(enforced.as_ref(), &desired.shape);
+                let sessions = inforce::accepted_now(ctx, &dropped).unwrap_or(dropped);
+                if !sessions.is_empty() {
+                    return Err(OpsError::SshLockout { sessions });
+                }
                 Ok(guard)
             },
             |guard| StepDetail::SshChecked {

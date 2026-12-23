@@ -41,6 +41,7 @@ for name in \
     reconcile::interleaved_commits \
     reconcile::a_full_apply_reads_the_index_or_the_ranges \
     reconcile::a_report_taken_during_an_apply_shows_drift_only_when_there_is_one \
+    reconcile::a_session_is_judged_by_the_table_in_the_kernel \
     boot::rescue_when_absent_and_untouched_when_present \
     boot::a_first_boot_is_not_forced_past_a_live_session \
     boot::a_boot_without_a_configuration_installs_the_rescue_table_only \

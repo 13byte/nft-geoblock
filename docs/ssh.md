@@ -57,7 +57,14 @@ values (client address and port, server address and port) are an established TCP
 - Refused only when the change is what shuts the session out: a source that the table in
   force already drops (you blocked it on purpose with `--allow-lockout`) does not hold later
   changes back.
-- On a host where nothing is applied yet, every source counts as accepted.
+- The table in force is the one in the kernel, not the stored policy. A policy command is
+  therefore refused too when it would be the first to apply something that is stored already
+  and shuts the session out: a temporary allow that has expired, a dataset published with
+  `update --no-apply`, or a `block` with `--allow-lockout` that was saved but not applied
+  (`saved_not_applied`). Allow the source, or repeat with `--allow-lockout`.
+- Without a table of this tool, and with the rescue table, every source counts as accepted.
+- When the kernel cannot be read, or its table is of another layout (before the first
+  reconcile after an upgrade), the stored policy stands for it.
 - Never locked out: sessions from a protected country, from the private networks, and
   loopback sessions (a loopback source or the host's own address). The dataset is consulted
   only when a source needs a country lookup: its country index file, or its ranges when that

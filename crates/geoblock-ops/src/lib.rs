@@ -20,6 +20,7 @@ mod desired;
 mod doctor;
 mod error;
 mod explain;
+mod inforce;
 mod install;
 mod legacy;
 mod list;
