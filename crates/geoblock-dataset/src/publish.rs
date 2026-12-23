@@ -11,7 +11,8 @@
 //! staging directories; capture the baseline (pointer must be a symlink or absent, journal
 //! recovery + catalog repair, prior catalog); stage in `datasets/.bundle-XXXXXXXX` (files 0600,
 //! fsynced, directory fsynced) and rename to `datasets/<sha256>` (or reuse a valid existing
-//! bundle); validate; write the journal; switch `dataset-current` to the RELATIVE target by
+//! bundle, or swap places in one step with a damaged one, such as a killed removal leaves,
+//! which is then removed under the staging name); validate; write the journal; switch `dataset-current` to the RELATIVE target by
 //! atomic rename; validate through the pointer; `replace_countries`; prove the catalog; clear the
 //! journal. Any failure in that window restores pointer and catalog (writing the catalog only
 //! when it changed, so that a full disk does not stop the rollback), proves both, clears the
@@ -36,13 +37,13 @@ use geoblock_state::runtime::DATASET_FRESHNESS;
 use geoblock_state::{Settings, Store, WriterLock};
 use serde::{Deserialize, Serialize};
 
-use crate::bundle::{META_FILE, RANGES_FILE, validate_bundle};
+use crate::bundle::{META_FILE, RANGES_FILE, read_contents, validate_bundle};
 use crate::encode::EncodedDataset;
 use crate::error::DatasetError;
 use crate::fsutil::{
-    create_dir_all, fsync_dir, hidden_sibling, is_symlink, lexists, make_temp_dir, parent_of,
-    read_link_text, relpath, remove_file_if_present, remove_tree, rename, replace_symlink,
-    write_synced,
+    create_dir_all, exchange, fsync_dir, hidden_sibling, is_symlink, lexists, make_temp_dir,
+    parent_of, read_link_text, relpath, remove_file_if_present, remove_tree, rename,
+    replace_symlink, write_synced,
 };
 use crate::index::ensure_index;
 use crate::journal::{self, Journal};
@@ -482,14 +483,15 @@ fn stage_into(
             Err(DatasetError::invalid(
                 "dataset bundle path is not an immutable directory",
             ))
+        } else if validate_bundle(&final_path, datasets_dir, None).is_ok() {
+            remove_bundle_dir(datasets_dir, temporary).map(|()| false)
         } else {
-            validate_bundle(&final_path, datasets_dir, None)
-                .and_then(|_| remove_bundle_dir(datasets_dir, temporary))
+            replace_damaged(datasets_dir, temporary, &final_path, encoded).map(|()| true)
         };
         return reuse
-            .map(|()| Staged {
+            .map(|created| Staged {
                 path: final_path,
-                created: false,
+                created,
             })
             .map_err(|error| (error, None));
     }
@@ -501,6 +503,25 @@ fn stage_into(
         }),
         Err(error) => Err((error, Some(final_path))),
     }
+}
+
+/// Put the complete staged bundle `temporary` in the place of the damaged bundle at
+/// `final_path`, in one step: a crash leaves the damaged one or the new one there. The damaged
+/// one gets the staging name, under which this call or the next publication removes it.
+fn replace_damaged(
+    datasets_dir: &Path,
+    temporary: &Path,
+    final_path: &Path,
+    encoded: &EncodedDataset,
+) -> Result<(), DatasetError> {
+    if read_contents(temporary)?.0.sha256 != encoded.sha256 {
+        return Err(DatasetError::invalid("staged dataset bundle is invalid"));
+    }
+    exchange(temporary, final_path)?;
+    fsync_dir(datasets_dir)?;
+    checkpoint(Step::DamagedReplaced)?;
+    validate_bundle(final_path, datasets_dir, None)?;
+    remove_bundle_dir(datasets_dir, temporary)
 }
 
 /// Oracle `_restore_pointer`.

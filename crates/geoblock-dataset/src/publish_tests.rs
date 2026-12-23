@@ -654,3 +654,73 @@ fn a_publication_is_undone_when_the_datasets_directory_is_a_link() {
     assert_eq!(recovered.journal, JournalRecovery::RolledBack);
     assert_eq!(snapshot(&fx), before);
 }
+
+/// A bundle directory that a killed run left half removed (a rollback, a recovery and pruning
+/// all remove bundles file by file) does not stop the publication of the same dataset, and a
+/// crash or a failure at any step on the way leaves a state the next publication completes.
+#[test]
+fn a_half_removed_bundle_of_the_new_dataset_is_replaced() {
+    let (a, b) = (dataset_a(), dataset_b());
+    let half_removed = || {
+        let mut fx = Fixture::new("half-removed");
+        publish_ok(&mut fx, &a, "a");
+        let left = fx.settings.datasets_dir.join(b.sha256.as_str());
+        fs::create_dir(&left).expect("mkdir");
+        fs::write(left.join(RANGES_FILE), &b.json).expect("ranges");
+        fx
+    };
+    let complete = |fx: &mut Fixture, label: &str| {
+        publish_ok(fx, &b, "again");
+        let active = load_active_bundle(&fx.settings).expect(label);
+        assert_eq!(active.ranges, b.ranges, "{label}");
+        let names = snapshot(fx).datasets;
+        assert!(
+            names.iter().all(|name| !is_staging_name(name)),
+            "{label}: {names:?}"
+        );
+    };
+    complete(&mut half_removed(), "no failure");
+    for (step, forward) in [
+        (Step::StageWritten, false),
+        (Step::DamagedReplaced, false),
+        (Step::Staged, false),
+        (Step::JournalWritten, false),
+        (Step::PointerSwitched, true),
+        (Step::CatalogReplaced, true),
+    ] {
+        for mode in [Mode::Fail, Mode::Crash] {
+            let label = format!("{step:?} {mode:?}");
+            let mut fx = half_removed();
+            let before = snapshot(&fx);
+            let result = run_injected(&mut fx, &b, step, mode);
+            assert_eq!(result.is_none(), mode == Mode::Crash, "{label}");
+            if let Some(result) = result {
+                assert!(
+                    matches!(
+                        result,
+                        Err(DatasetError::PublicationFailed {
+                            rolled_back: true,
+                            ..
+                        })
+                    ),
+                    "{label}: {result:?}"
+                );
+            }
+            fx.reopen();
+            recover_publication(&fx.settings, &mut fx.store, &fx.lock).expect(&label);
+            let after = snapshot(&fx);
+            assert!(!after.journal, "{label}");
+            if forward && mode == Mode::Crash {
+                assert_eq!(after.link.as_deref(), Some(link_to(&b).as_str()), "{label}");
+                assert_eq!(after.catalog, b.ranges.catalog(), "{label}");
+            } else {
+                assert_eq!(
+                    (&after.link, &after.ranges, &after.catalog),
+                    (&before.link, &before.ranges, &before.catalog),
+                    "{label}"
+                );
+            }
+            complete(&mut fx, &label);
+        }
+    }
+}

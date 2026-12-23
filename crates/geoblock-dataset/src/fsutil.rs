@@ -12,6 +12,8 @@ use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Component, Path, PathBuf};
 
+use rustix::fs::{CWD, RenameFlags, renameat_with};
+
 use crate::error::DatasetError;
 
 /// `os.fsync` of a directory (oracle `_fsync_directory`).
@@ -40,6 +42,13 @@ pub(crate) fn write_synced(path: &Path, bytes: &[u8]) -> Result<(), DatasetError
 /// `rename(2)` with a contextual error.
 pub(crate) fn rename(from: &Path, to: &Path) -> Result<(), DatasetError> {
     fs::rename(from, to).map_err(|error| DatasetError::io("cannot rename to", to, error))
+}
+
+/// Swap two directories of one file system in one step (`renameat2`, `RENAME_EXCHANGE`): there
+/// is no moment at which either name is missing.
+pub(crate) fn exchange(one: &Path, other: &Path) -> Result<(), DatasetError> {
+    renameat_with(CWD, one, CWD, other, RenameFlags::EXCHANGE)
+        .map_err(|error| DatasetError::io("cannot exchange with", other, error.into()))
 }
 
 /// Write `bytes` durably to `path` through its sibling `temporary` and a rename. A failure
