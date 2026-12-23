@@ -405,8 +405,12 @@ fn capture_baseline(settings: &Settings, store: &mut Store) -> Result<Baseline, 
     let (prior_link, prior) = if is_symlink(pointer) {
         let prior = fs::canonicalize(pointer)
             .map_err(|error| DatasetError::io("cannot resolve", pointer, error))?;
-        // Recorded relative even for a hand-built absolute link (recovery compares relpaths).
-        (Some(relpath(&prior, parent_of(pointer))?), Some(prior))
+        // Recorded relative even for a hand-built absolute link, and below `datasets_dir` as
+        // configured even when that is a link: recovery compares this text with the pointer's.
+        let below = prior
+            .file_name()
+            .map_or_else(|| prior.clone(), |name| settings.datasets_dir.join(name));
+        (Some(relpath(&below, parent_of(pointer))?), Some(prior))
     } else if lexists(pointer) {
         return Err(DatasetError::invalid(
             "active dataset pointer is not a symlink",

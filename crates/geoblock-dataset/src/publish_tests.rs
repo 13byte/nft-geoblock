@@ -631,3 +631,26 @@ fn recovery_repairs_a_stale_store_catalog() {
     let again = recover_publication(&fx.settings, &mut fx.store, &fx.lock).expect("recover");
     assert!(!again.catalog_rewritten);
 }
+
+/// `datasets/` may be a link to a directory elsewhere (bundles are validated by their resolved
+/// path): an interrupted publication is undone there like anywhere else.
+#[test]
+fn a_publication_is_undone_when_the_datasets_directory_is_a_link() {
+    let mut fx = Fixture::new("linked-datasets");
+    let storage = fx.dir.join("storage/datasets");
+    fs::create_dir_all(&storage).expect("mkdir");
+    symlink(&storage, &fx.settings.datasets_dir).expect("symlink");
+    let (a, b) = (dataset_a(), dataset_b());
+    publish_ok(&mut fx, &a, "a");
+    let before = snapshot(&fx);
+    assert_eq!(before.link.as_deref(), Some(link_to(&a).as_str()));
+    run_injected(&mut fx, &b, Step::PointerSwitched, Mode::Fail)
+        .expect("no crash")
+        .expect_err("injected");
+    assert_eq!(snapshot(&fx), before);
+    assert!(run_injected(&mut fx, &b, Step::JournalWritten, Mode::Crash).is_none());
+    fx.reopen();
+    let recovered = recover_publication(&fx.settings, &mut fx.store, &fx.lock).expect("recover");
+    assert_eq!(recovered.journal, JournalRecovery::RolledBack);
+    assert_eq!(snapshot(&fx), before);
+}
